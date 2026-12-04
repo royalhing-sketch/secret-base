@@ -20,16 +20,28 @@ export class BootScene extends Phaser.Scene {
     this.load.image('room-art-research', './assets/rooms/room-research.png');
     this.load.image('room-art-hangar', './assets/rooms/room-hangar.png');
     this.load.image('room-art-factory', './assets/rooms/room-factory.png');
+
+    // 美術接入跟進：載入 4 種地下地質磚＋金剛狼單位 sprite
+    this.load.image('tile-art-soft', './assets/tiles/tile-soil-soft.png');
+    this.load.image('tile-art-hard', './assets/tiles/tile-soil-hard.png');
+    this.load.image('tile-art-rock', './assets/tiles/tile-rock.png');
+    this.load.image('tile-art-bedrock', './assets/tiles/tile-bedrock.png');
+    this.load.image('sprite-wolverine-art', './assets/sprites/sprite-wolverine.png');
   }
 
   public create(): void {
-    // 確保 5 間 AI 房間圖以 nearest-neighbour 顯示，保住像素風
+    // 確保所有 AI 美術貼圖以 nearest-neighbour 顯示，保住像素風
     for (const key of [
       'room-art-command',
       'room-art-power',
       'room-art-research',
       'room-art-hangar',
       'room-art-factory',
+      'tile-art-soft',
+      'tile-art-hard',
+      'tile-art-rock',
+      'tile-art-bedrock',
+      'sprite-wolverine-art',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);

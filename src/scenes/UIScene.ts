@@ -982,9 +982,17 @@ export class UIScene extends Phaser.Scene {
         const rowBg = this.add.rectangle(startX + 165, y + 16, 332, 48, PALETTE_HEX.SLATE_BLUE, 0.55);
         rowBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.8);
 
-        const portrait = this.add.image(startX + 20, y + 16, `portrait-${u.id}`).setDisplaySize(32, 32);
-        const animSpr = this.add.sprite(startX + 52, y + 16, `sprite-${u.id}-walk-0`).setDisplaySize(24, 24);
-        animSpr.play(`${u.id}-walk`);
+        const useWolvArt =
+          u.id === 'hero_wolverine' && this.textures.exists('sprite-wolverine-art');
+        const portrait = this.add
+          .image(startX + 20, y + 16, useWolvArt ? 'sprite-wolverine-art' : `portrait-${u.id}`)
+          .setDisplaySize(32, 32);
+        const animSpr = this.add
+          .sprite(startX + 52, y + 16, useWolvArt ? 'sprite-wolverine-art' : `sprite-${u.id}-walk-0`)
+          .setDisplaySize(28, 28);
+        if (!useWolvArt) {
+          animSpr.play(`${u.id}-walk`);
+        }
 
         const method = methodLabel[u.acquireMethod ?? 'event'] ?? '事件';
         const gate = u.unlockMission && u.unlockMission > 1 ? `・關${u.unlockMission}` : '';

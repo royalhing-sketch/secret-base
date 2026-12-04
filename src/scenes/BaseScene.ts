@@ -167,7 +167,7 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
-/** 美術接入試點：改用 AI 側面切開圖嘅 5 間房 */
+/** 美術接入試點：改用 AI 側面切開圖嘅 5 間房，各間僅裁走最外圍泥岩邊框，保留全部核心設備與人員 */
 const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'command',
   'power',
@@ -175,6 +175,14 @@ const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'hangar',
   'factory',
 ]);
+
+const AI_ROOM_CROP: Partial<Record<RoomId, { topFrac: number; bottomFrac: number }>> = {
+  command: { topFrac: 0.12, bottomFrac: 0.08 },
+  power: { topFrac: 0.04, bottomFrac: 0.04 },
+  research: { topFrac: 0.12, bottomFrac: 0.1 },
+  factory: { topFrac: 0.11, bottomFrac: 0.09 },
+  hangar: { topFrac: 0.08, bottomFrac: 0.04 },
+};
 
 const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
   dept_store: '百貨',
@@ -996,11 +1004,37 @@ export class BaseScene extends Phaser.Scene {
 
   private getGeologyTextureKey(geology: GeologyType): string {
     switch (geology) {
-      case 'soft': return 'tile-soft';
-      case 'hard': return 'tile-hard';
-      case 'rock': return 'tile-rock';
-      case 'bedrock': return 'tile-bedrock';
-      case 'excavated': return 'tile-excavated';
+      case 'soft':
+        return this.textures.exists('tile-art-soft') ? 'tile-art-soft' : 'tile-soft';
+      case 'hard':
+        return this.textures.exists('tile-art-hard') ? 'tile-art-hard' : 'tile-hard';
+      case 'rock':
+        return this.textures.exists('tile-art-rock') ? 'tile-art-rock' : 'tile-rock';
+      case 'bedrock':
+        return this.textures.exists('tile-art-bedrock') ? 'tile-art-bedrock' : 'tile-bedrock';
+      case 'excavated':
+        return 'tile-excavated';
+    }
+  }
+
+  private applyTileSpriteLayout(
+    sprite: Phaser.GameObjects.Image,
+    geology: GeologyType,
+    tx: number,
+    ty: number
+  ): void {
+    sprite.setDisplaySize(
+      GAME_CONSTANTS.CROSS_TILE_WIDTH,
+      GAME_CONSTANTS.CROSS_TILE_HEIGHT
+    );
+    if (geology === 'excavated') {
+      sprite.setFlip(false, false);
+      sprite.setAngle(0);
+    } else {
+      // 決定性翻轉打破相鄰地質磚重複接縫（保持像素對齊）
+      const hash = (tx * 7 + ty * 13) & 3;
+      sprite.setFlip((hash & 1) === 1, (hash & 2) === 2);
+      sprite.setAngle(0);
     }
   }
 
@@ -1195,13 +1229,15 @@ export class BaseScene extends Phaser.Scene {
       const structRow: (Phaser.GameObjects.Image | null)[] = [];
       for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
         const tileData = this.mapSystem.getTile(tx, ty);
+        const geology = tileData?.geology ?? 'bedrock';
         const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
         const sprite = this.add.image(
           pos.x,
           pos.y,
-          this.getGeologyTextureKey(tileData?.geology ?? 'bedrock')
+          this.getGeologyTextureKey(geology)
         );
         sprite.setOrigin(0.5, 0.5);
+        this.applyTileSpriteLayout(sprite, geology, tx, ty);
         sprite.setDepth(1000 + ty);
         spriteRow.push(sprite);
         structRow.push(null);
@@ -1216,6 +1252,7 @@ export class BaseScene extends Phaser.Scene {
     const sprite = this.tileSprites[ty]?.[tx];
     if (!tileData || !sprite) return;
     sprite.setTexture(this.getGeologyTextureKey(tileData.geology));
+    this.applyTileSpriteLayout(sprite, tileData.geology, tx, ty);
 
     const existingStruct = this.structureSprites[ty]?.[tx] ?? null;
     if (tileData.structure === 'none') {
@@ -1261,36 +1298,45 @@ export class BaseScene extends Phaser.Scene {
         const centerY =
           this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * th + boxH / 2;
 
+        // 暗鋼鐵切開房間底板（兩側如有餘白自然呈現艙壁，唔會露出泥土或留黑洞）
+        const backdrop = this.add.rectangle(
+          centerX,
+          centerY,
+          boxW,
+          boxH,
+          PALETTE_HEX.DEEP_NAVY,
+          1
+        );
+        backdrop.setOrigin(0.5, 0.5);
+        const floorBar = this.add.rectangle(
+          centerX,
+          centerY + boxH / 2 - 2,
+          boxW,
+          3,
+          PALETTE_HEX.SLATE_BLUE,
+          1
+        );
+        floorBar.setOrigin(0.5, 0.5);
+        this.roomVisualLayer.add([backdrop, floorBar]);
+
+        // 僅裁走原圖最外圍泥岩邊，再按房間長方形完整 contain-fit 縮放，確保重點設備零遺失
         const img = this.add.image(centerX, centerY, artKey);
         img.setOrigin(0.5, 0.5);
 
         const srcW = img.width || 480;
         const srcH = img.height || 320;
-        const targetAspect = boxW / boxH;
-        const srcAspect = srcW / srcH;
+        const margin = AI_ROOM_CROP[room.type] ?? { topFrac: 0.06, bottomFrac: 0.06 };
+        const cropY = Math.round(srcH * margin.topFrac);
+        const cropH = Math.round(srcH * (1 - margin.topFrac - margin.bottomFrac));
+        const cropW = srcW;
 
-        let cropW = srcW;
-        let cropH = srcH;
-        let scale = 1;
-        if (srcAspect > targetAspect) {
-          cropH = srcH;
-          cropW = srcH * targetAspect;
-          scale = boxH / srcH;
-        } else {
-          cropW = srcW;
-          cropH = srcW / targetAspect;
-          scale = boxW / srcW;
-        }
-        const cropX = (srcW - cropW) / 2;
-        const cropY = (srcH - cropH) / 2;
+        const scale = Math.min((boxW - 2) / cropW, (boxH - 2) / cropH);
+        const cropCenterY = cropY + cropH / 2;
+        const offsetY = (cropCenterY - srcH / 2) * scale;
 
         img.setScale(scale);
-        img.setCrop(
-          Math.round(cropX),
-          Math.round(cropY),
-          Math.round(cropW),
-          Math.round(cropH)
-        );
+        img.setCrop(0, cropY, cropW, cropH);
+        img.setPosition(centerX, centerY - offsetY);
         this.roomVisualLayer.add(img);
 
         // 房間細框線，清晰區分相鄰房間與樓板
@@ -1403,10 +1449,19 @@ export class BaseScene extends Phaser.Scene {
       this.mapOriginX,
       this.mapOriginY
     );
-    this.testUnit = this.add.sprite(startPos.x, startPos.y + 8, 'unit-test-0');
+    const useWolv = this.textures.exists('sprite-wolverine-art');
+    this.testUnit = this.add.sprite(
+      startPos.x,
+      startPos.y + 14,
+      useWolv ? 'sprite-wolverine-art' : 'unit-test-0'
+    );
     this.testUnit.setOrigin(0.5, 1);
     this.testUnit.setDepth(this.testUnit.y + 5000);
-    this.testUnit.play('unit-idle');
+    if (useWolv) {
+      this.testUnit.setDisplaySize(34, 34);
+    } else {
+      this.testUnit.play('unit-idle');
+    }
   }
 
   private setupCamera(): void {
@@ -1685,13 +1740,13 @@ export class BaseScene extends Phaser.Scene {
       this.testUnit.x,
       this.testUnit.y,
       targetWorld.x,
-      targetWorld.y + 8
+      targetWorld.y + 14
     );
     const duration = Math.max(120, Math.min(1200, (dist / 180) * 1000));
     this.moveTween = this.tweens.add({
       targets: this.testUnit,
       x: targetWorld.x,
-      y: targetWorld.y + 8,
+      y: targetWorld.y + 14,
       duration,
       ease: 'Sine.easeInOut',
       onComplete: () => {
