@@ -167,22 +167,15 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
-/** 美術接入試點：改用 AI 側面切開圖嘅 5 間房，各間僅裁走最外圍泥岩邊框，保留全部核心設備與人員 */
+/** 路線 A 統一工業像素畫風房間（6 間核心房：司令／動力／研究／工場／倉庫／格納庫） */
 const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'command',
   'power',
   'research',
   'hangar',
   'factory',
+  'warehouse',
 ]);
-
-const AI_ROOM_CROP: Partial<Record<RoomId, { topFrac: number; bottomFrac: number }>> = {
-  command: { topFrac: 0.12, bottomFrac: 0.08 },
-  power: { topFrac: 0.04, bottomFrac: 0.04 },
-  research: { topFrac: 0.12, bottomFrac: 0.1 },
-  factory: { topFrac: 0.11, bottomFrac: 0.09 },
-  hangar: { topFrac: 0.08, bottomFrac: 0.04 },
-};
 
 const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
   dept_store: '百貨',
@@ -1345,51 +1338,16 @@ export class BaseScene extends Phaser.Scene {
         const centerY =
           this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * th + boxH / 2;
 
-        // 暗鋼鐵切開房間底板（兩側如有餘白自然呈現艙壁，唔會露出泥土或留黑洞）
-        const backdrop = this.add.rectangle(
-          centerX,
-          centerY,
-          boxW,
-          boxH,
-          PALETTE_HEX.DEEP_NAVY,
-          1
-        );
-        backdrop.setOrigin(0.5, 0.5);
-        const floorBar = this.add.rectangle(
-          centerX,
-          centerY + boxH / 2 - 2,
-          boxW,
-          3,
-          PALETTE_HEX.SLATE_BLUE,
-          1
-        );
-        floorBar.setOrigin(0.5, 0.5);
-        this.roomVisualLayer.add([backdrop, floorBar]);
-
-        // 僅裁走原圖最外圍泥岩邊，再按房間長方形完整 contain-fit 縮放，確保重點設備零遺失
+        // 路線 A 統一無泥邊房間圖：按房間實際長方形貼滿顯示（零黑邊、零裁走重點）
         const img = this.add.image(centerX, centerY, artKey);
         img.setOrigin(0.5, 0.5);
-
-        const srcW = img.width || 480;
-        const srcH = img.height || 320;
-        const margin = AI_ROOM_CROP[room.type] ?? { topFrac: 0.06, bottomFrac: 0.06 };
-        const cropY = Math.round(srcH * margin.topFrac);
-        const cropH = Math.round(srcH * (1 - margin.topFrac - margin.bottomFrac));
-        const cropW = srcW;
-
-        const scale = Math.min((boxW - 2) / cropW, (boxH - 2) / cropH);
-        const cropCenterY = cropY + cropH / 2;
-        const offsetY = (cropCenterY - srcH / 2) * scale;
-
-        img.setScale(scale);
-        img.setCrop(0, cropY, cropW, cropH);
-        img.setPosition(centerX, centerY - offsetY);
+        img.setDisplaySize(boxW, boxH);
         this.roomVisualLayer.add(img);
 
-        // 房間細框線，清晰區分相鄰房間與樓板
+        // 細鋼構外框線，與相鄰走廊樓板無縫銜接
         const frame = this.add.rectangle(centerX, centerY, boxW - 1, boxH - 1);
         frame.setOrigin(0.5, 0.5);
-        frame.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 0.75);
+        frame.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.9);
         this.roomVisualLayer.add(frame);
       }
 

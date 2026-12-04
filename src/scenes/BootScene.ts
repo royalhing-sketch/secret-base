@@ -14,12 +14,13 @@ export class BootScene extends Phaser.Scene {
   }
 
   public preload(): void {
-    // 美術接入試點：載入 5 間 AI 像素風側面切開房間圖
+    // 路線 A 統一工業像素畫風房間切開圖（6 間核心房）
     this.load.image('room-art-command', './assets/rooms/room-command.png');
     this.load.image('room-art-power', './assets/rooms/room-power.png');
     this.load.image('room-art-research', './assets/rooms/room-research.png');
     this.load.image('room-art-hangar', './assets/rooms/room-hangar.png');
     this.load.image('room-art-factory', './assets/rooms/room-factory.png');
+    this.load.image('room-art-warehouse', './assets/rooms/room-warehouse.png');
 
     // 美術接入跟進：載入 4 種地下地質磚＋金剛狼單位 sprite
     this.load.image('tile-art-soft', './assets/tiles/tile-soil-soft.png');
@@ -37,6 +38,7 @@ export class BootScene extends Phaser.Scene {
       'room-art-research',
       'room-art-hangar',
       'room-art-factory',
+      'room-art-warehouse',
       'tile-art-soft',
       'tile-art-hard',
       'tile-art-rock',

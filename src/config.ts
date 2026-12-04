@@ -49,10 +49,10 @@ export const GAME_CONSTANTS = {
   MAP_HEIGHT: 24,
   TILE_WIDTH: 48,
   TILE_HEIGHT: 24,
-  /** 剖面圖（Cross-Section View — 路線 A 大比例微縮模型規格） */
+  /** 剖面圖（Cross-Section View — 路線 A 大比例微縮模型規格，72x72 正方形 1:1 對應地質磚與 2x2 格納庫） */
   CROSS_TILE_WIDTH: 72,
-  CROSS_TILE_HEIGHT: 56,
-  SURFACE_STRIP_HEIGHT: 120,
+  CROSS_TILE_HEIGHT: 72,
+  SURFACE_STRIP_HEIGHT: 128,
   MAX_SPRITES: 150,
   SPEED_MULTIPLIERS: {
     SLOW: 0.5,
