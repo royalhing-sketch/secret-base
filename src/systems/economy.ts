@@ -1,13 +1,290 @@
+import { PHASE1_FOOD_RECIPES, GoodsDefinition } from '../data/goods';
+import { ALL_ROOMS } from '../data/rooms';
+import type { RoomInstance } from './roomSystem';
+
 /**
- * 經濟系統（資金／糧食／薪金／保養）— 預留 T3 實作
+ * 經濟系統（設計文件 §4、§6.1、§14 Phase 1）
+ * 涵蓋：資金／糧食／彈藥／商品上限、農田每 5 日補糧、工場生產 2 種食糧、
+ * 定期薪金與設施保養費扣除、糧食短缺反逆度懲罰、以及資金 < 0 破產失敗。
  */
+
+export const ECONOMY_LIMITS = {
+  MAX_FUNDS: 99_999_999,
+  MAX_FOOD: 9_999,
+  MAX_AMMO: 999,
+  MAX_GOODS: 999,
+  MAX_FARMS: 10, // 設計文件 §5.2：地上偽裝上限 10
+  FARM_COST: 1000, // 設計文件 §6.1：農田成本 1,000 萬元
+  FARM_BUILD_HOURS: 12, // 設計文件 §6.1：農田建造 12h
+  FARM_SUPPLY_FOOD: 500, // 設計文件 §6.1：每塊每次供 500t
+  FARM_SUPPLY_INTERVAL_DAYS: 5, // 設計文件 §4、§10：每 5 日補給一次
+  FOOD_PER_STAFF_PER_DAY: 10, // 每人每日耗糧 (t)
+  BASE_STAFF_COUNT: 5, // Phase 1 起手團隊（司令 1＋博士 2＋作業員 2）
+  BASE_DAILY_SALARY: 1200, // 博士＋作業員定期薪金（雇用費 1/10 基準）
+} as const;
+
+export interface FarmQueueItem {
+  id: number;
+  remainingHours: number;
+  totalHours: number;
+}
+
 export interface EconomyState {
   funds: number;
   food: number;
   ammo: number;
   goods: number;
+  staffCount: number;
+  dailySalary: number;
+  dailyMaintenance: number;
+  dailyFoodConsumption: number;
+  farmCount: number;
+  farmQueue: FarmQueueItem[];
+  activeFoodRecipeId: string | null;
+  factoryFoodProgressHours: number;
+  foodShortage: boolean;
+  loyaltyPenalty: number;
+  bankrupt: boolean;
+  bankruptReason: string | null;
+  lastDayProcessed: number;
 }
 
-export function createInitialEconomy(funds = 10000, food = 500): EconomyState {
-  return { funds, food, ammo: 0, goods: 0 };
+export interface EconomyTickResult {
+  daySettled: boolean;
+  bankruptTriggered: boolean;
+  events: string[];
+}
+
+export class EconomySystem {
+  public state: EconomyState;
+  private nextFarmId = 1;
+
+  constructor(startingFunds = 10000, startingFood = 500) {
+    this.state = {
+      funds: startingFunds,
+      food: startingFood,
+      ammo: 0,
+      goods: 0,
+      staffCount: ECONOMY_LIMITS.BASE_STAFF_COUNT,
+      dailySalary: ECONOMY_LIMITS.BASE_DAILY_SALARY,
+      dailyMaintenance: 0,
+      dailyFoodConsumption:
+        ECONOMY_LIMITS.BASE_STAFF_COUNT * ECONOMY_LIMITS.FOOD_PER_STAFF_PER_DAY,
+      farmCount: 0,
+      farmQueue: [],
+      activeFoodRecipeId: PHASE1_FOOD_RECIPES[0]?.id ?? null,
+      factoryFoodProgressHours: 0,
+      foodShortage: false,
+      loyaltyPenalty: 0,
+      bankrupt: false,
+      bankruptReason: null,
+      lastDayProcessed: 1,
+    };
+  }
+
+  public addFunds(delta: number): void {
+    this.state.funds = Math.min(
+      ECONOMY_LIMITS.MAX_FUNDS,
+      this.state.funds + delta
+    );
+  }
+
+  public spendFunds(cost: number): boolean {
+    if (this.state.bankrupt || this.state.funds < cost) {
+      return false;
+    }
+    this.state.funds -= cost;
+    return true;
+  }
+
+  public calculateDailyMaintenance(rooms: RoomInstance[]): number {
+    let total = 0;
+    for (const room of rooms) {
+      if (room.status === 'constructing') {
+        continue;
+      }
+      const def = ALL_ROOMS[room.type];
+      total += Math.max(10, Math.floor(def.cost * 0.1));
+    }
+    total += this.state.farmCount * 50;
+    return total;
+  }
+
+  public buildFarm(): { ok: boolean; message: string } {
+    if (this.state.bankrupt) {
+      return { ok: false, message: '基地已破產，無法再建造設施。' };
+    }
+    const totalFarms = this.state.farmCount + this.state.farmQueue.length;
+    if (totalFarms >= ECONOMY_LIMITS.MAX_FARMS) {
+      return {
+        ok: false,
+        message: `地上偽裝設施（農田）已達上限 ${ECONOMY_LIMITS.MAX_FARMS} 塊。`,
+      };
+    }
+    if (this.state.funds < ECONOMY_LIMITS.FARM_COST) {
+      return {
+        ok: false,
+        message: `資金不足：建造農田需要 ${ECONOMY_LIMITS.FARM_COST} 萬元。`,
+      };
+    }
+
+    this.state.funds -= ECONOMY_LIMITS.FARM_COST;
+    this.state.farmQueue.push({
+      id: this.nextFarmId,
+      remainingHours: ECONOMY_LIMITS.FARM_BUILD_HOURS,
+      totalHours: ECONOMY_LIMITS.FARM_BUILD_HOURS,
+    });
+    this.nextFarmId += 1;
+
+    return {
+      ok: true,
+      message: `開始於地上建造【農田】（-${ECONOMY_LIMITS.FARM_COST} 萬元，需時 ${ECONOMY_LIMITS.FARM_BUILD_HOURS}h，每 5 日供糧 500t）。`,
+    };
+  }
+
+  public cycleFoodRecipe(): { recipe: GoodsDefinition | null; message: string } {
+    const ids: Array<string | null> = [
+      ...PHASE1_FOOD_RECIPES.map((r) => r.id),
+      null,
+    ];
+    const currentIdx = ids.indexOf(this.state.activeFoodRecipeId);
+    const nextId = ids[(currentIdx + 1) % ids.length] ?? null;
+    this.state.activeFoodRecipeId = nextId;
+    this.state.factoryFoodProgressHours = 0;
+
+    if (!nextId) {
+      return { recipe: null, message: '工場食糧生產已暫停。' };
+    }
+    const recipe = PHASE1_FOOD_RECIPES.find((r) => r.id === nextId) ?? null;
+    return {
+      recipe,
+      message: recipe
+        ? `工場切換生產：【${recipe.name}】（成本 ${recipe.productionCost} 萬／${recipe.productionHours}h）。`
+        : '工場食糧生產已暫停。',
+    };
+  }
+
+  public getActiveFoodRecipe(): GoodsDefinition | null {
+    if (!this.state.activeFoodRecipeId) {
+      return null;
+    }
+    return (
+      PHASE1_FOOD_RECIPES.find((r) => r.id === this.state.activeFoodRecipeId) ??
+      null
+    );
+  }
+
+  /**
+   * 推進經濟時間（建造農田、工場生產食糧、每日薪金／保養／耗糧結算、每 5 日農田補糧、破產判定）
+   */
+  public advance(
+    deltaGameHours: number,
+    totalGameHours: number,
+    rooms: RoomInstance[]
+  ): EconomyTickResult {
+    const events: string[] = [];
+    this.state.dailyMaintenance = this.calculateDailyMaintenance(rooms);
+    this.state.dailyFoodConsumption =
+      this.state.staffCount * ECONOMY_LIMITS.FOOD_PER_STAFF_PER_DAY;
+
+    if (this.state.bankrupt || deltaGameHours <= 0) {
+      return { daySettled: false, bankruptTriggered: false, events };
+    }
+
+    // 1. 推進農田建造隊列
+    if (this.state.farmQueue.length > 0) {
+      const remaining: FarmQueueItem[] = [];
+      for (const item of this.state.farmQueue) {
+        item.remainingHours = Math.max(0, item.remainingHours - deltaGameHours);
+        if (item.remainingHours <= 0) {
+          this.state.farmCount += 1;
+          events.push(
+            `地上【農田】完工！目前 ${this.state.farmCount} 塊（每 5 日供糧 ${this.state.farmCount * ECONOMY_LIMITS.FARM_SUPPLY_FOOD}t）。`
+          );
+        } else {
+          remaining.push(item);
+        }
+      }
+      this.state.farmQueue = remaining;
+      this.state.dailyMaintenance = this.calculateDailyMaintenance(rooms);
+    }
+
+    // 2. 工場生產食糧（必須有至少 1 間已通電運作中嘅工場）
+    const activeFactories = rooms.filter(
+      (r) => r.type === 'factory' && r.status === 'operational'
+    ).length;
+    const recipe = this.getActiveFoodRecipe();
+    if (activeFactories > 0 && recipe) {
+      this.state.factoryFoodProgressHours += deltaGameHours * activeFactories;
+      while (this.state.factoryFoodProgressHours >= recipe.productionHours) {
+        if (this.state.funds >= recipe.productionCost) {
+          this.state.factoryFoodProgressHours -= recipe.productionHours;
+          this.state.funds -= recipe.productionCost;
+          this.state.food = Math.min(
+            ECONOMY_LIMITS.MAX_FOOD,
+            this.state.food + recipe.batchOutput
+          );
+          events.push(
+            `工場完成生產【${recipe.name}】：糧食 +${recipe.batchOutput}t（-${recipe.productionCost} 萬）。`
+          );
+        } else {
+          this.state.factoryFoodProgressHours = recipe.productionHours;
+          break;
+        }
+      }
+    }
+
+    // 3. 跨日結算（每 24 遊戲小時）
+    const currentDay = Math.floor(totalGameHours / 24) + 1;
+    let daySettled = false;
+    let bankruptTriggered = false;
+
+    while (this.state.lastDayProcessed < currentDay && !this.state.bankrupt) {
+      this.state.lastDayProcessed += 1;
+      daySettled = true;
+      const day = this.state.lastDayProcessed;
+
+      // 每 5 日農田補糧（Day 5, 10, 15...）
+      if (
+        day % ECONOMY_LIMITS.FARM_SUPPLY_INTERVAL_DAYS === 0 &&
+        this.state.farmCount > 0
+      ) {
+        const gain = this.state.farmCount * ECONOMY_LIMITS.FARM_SUPPLY_FOOD;
+        this.state.food = Math.min(ECONOMY_LIMITS.MAX_FOOD, this.state.food + gain);
+        events.push(`Day ${day} 農田收成：糧食 +${gain}t！`);
+      }
+
+      // 扣除每日耗糧
+      this.state.food = Math.max(
+        0,
+        this.state.food - this.state.dailyFoodConsumption
+      );
+      if (this.state.food <= 0) {
+        this.state.foodShortage = true;
+        this.state.loyaltyPenalty = Math.min(100, this.state.loyaltyPenalty + 5);
+        events.push(
+          `⚠ Day ${day} 糧食短缺！全體人員反逆度上升（累計懲罰 +${this.state.loyaltyPenalty}）。`
+        );
+      } else {
+        this.state.foodShortage = false;
+      }
+
+      // 扣除每日薪金＋設施保養費
+      const expense = this.state.dailySalary + this.state.dailyMaintenance;
+      this.state.funds -= expense;
+      events.push(
+        `Day ${day} 財務結算：薪金 -${this.state.dailySalary} 萬、保養 -${this.state.dailyMaintenance} 萬（餘額 ${this.state.funds.toLocaleString()} 萬）。`
+      );
+
+      // 破產判定（設計文件 §2、§4：資金 < 0 即破產失敗）
+      if (this.state.funds < 0) {
+        this.state.bankrupt = true;
+        bankruptTriggered = true;
+        this.state.bankruptReason = `Day ${day} 資金跌至 ${this.state.funds.toLocaleString()} 萬元，基地無法支付薪金與保養費，宣告破產！`;
+        events.push(`💀 破產失敗：${this.state.bankruptReason}`);
+      }
+    }
+
+    return { daySettled, bankruptTriggered, events };
+  }
 }

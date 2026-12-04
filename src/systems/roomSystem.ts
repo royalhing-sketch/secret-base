@@ -1,13 +1,14 @@
-import { PHASE1_ROOMS, Phase1RoomId, RoomDefinition } from '../data/rooms';
+import { ALL_ROOMS, RoomDefinition, RoomId, TRAP_DEFS, TrapId } from '../data/rooms';
 import { MapSystem } from './mapSystem';
 
 export const MAX_UNDERGROUND_ROOMS = 60; // 設計文件 §5.2
+export const MAX_TRAPS = 20; // 設計文件 §5.2：陷阱合計 20
 
 export type RoomStatus = 'constructing' | 'operational' | 'unpowered';
 
 export interface RoomInstance {
   id: number;
-  type: Phase1RoomId;
+  type: RoomId;
   tx: number;
   ty: number;
   width: number;
@@ -18,8 +19,14 @@ export interface RoomInstance {
   totalBuildHours: number;
   powered: boolean;
   status: RoomStatus;
-  /** 模擬研究／生產運作狀態：供電中為 true，斷動力即刻暫停為 false */
   workActive: boolean;
+}
+
+export interface TrapInstance {
+  id: number;
+  type: TrapId;
+  tx: number;
+  ty: number;
 }
 
 export interface RoomActionResult {
@@ -39,7 +46,9 @@ export interface PowerNetworkSummary {
 
 export class RoomSystem {
   public readonly rooms: RoomInstance[] = [];
+  public readonly traps: TrapInstance[] = [];
   private nextRoomId = 1;
+  private nextTrapId = 1;
 
   public getRoomAt(tx: number, ty: number): RoomInstance | null {
     for (const room of this.rooms) {
@@ -55,20 +64,29 @@ export class RoomSystem {
     return null;
   }
 
-  public getRepairCost(type: Phase1RoomId): number {
-    // 設計文件 §5.2：修理費＝建造費一半
-    return Math.floor(PHASE1_ROOMS[type].cost / 2);
+  public getTrapAt(tx: number, ty: number): TrapInstance | null {
+    return this.traps.find((t) => t.tx === tx && t.ty === ty) ?? null;
+  }
+
+  public getRepairCost(type: RoomId): number {
+    return Math.floor(ALL_ROOMS[type].cost / 2);
   }
 
   public getBuildQueue(): RoomInstance[] {
     return this.rooms.filter((r) => r.status === 'constructing');
   }
 
+  public getAuxPowerCount(): number {
+    return this.rooms.filter(
+      (r) => r.type === 'aux_power' && r.status !== 'constructing'
+    ).length;
+  }
+
   /**
-   * 建造 6 種基礎房間之一（設計文件 §5.3）
+   * 建造全部 12 種地下房間之一（設計文件 §5.3）
    */
   public buildRoom(
-    type: Phase1RoomId,
+    type: RoomId,
     tx: number,
     ty: number,
     map: MapSystem,
@@ -81,15 +99,14 @@ export class RoomSystem {
       };
     }
 
-    const def: RoomDefinition = PHASE1_ROOMS[type];
+    const def: RoomDefinition = ALL_ROOMS[type];
     if (currentFunds < def.cost) {
       return {
         ok: false,
-        message: `資金不足：建造${def.name}需要 ${def.cost} 萬元。`,
+        message: `資金不足：建造${def.name}需要 ${def.cost.toLocaleString()} 萬元。`,
       };
     }
 
-    // 檢查所有佔用格必須為已挖掘、無樓梯／電梯、無其他房間
     for (let dx = 0; dx < def.width; dx += 1) {
       for (let dy = 0; dy < def.height; dy += 1) {
         const cx = tx + dx;
@@ -98,10 +115,9 @@ export class RoomSystem {
         if (!tile || tile.geology !== 'excavated') {
           return {
             ok: false,
-            message: `${def.name}（1x${def.width}）需要連續 ${def.width} 格已挖掘空間。`,
+            message: `${def.name}（${def.height}x${def.width}）需要對應已挖掘空間。`,
           };
         }
-        // 設計文件 §5.4：通路上面可以直接起其他建築；樓梯／電梯上面唔可以
         if (tile.structure === 'stairs' || tile.structure === 'elevator') {
           return {
             ok: false,
@@ -141,26 +157,56 @@ export class RoomSystem {
     const timeNote = instant ? '即時完工（0h）' : `建造需時 ${def.buildHours}h`;
     return {
       ok: true,
-      message: `開始建造【${def.name}】於 (${tx}, ${ty})（-${def.cost} 萬元，${timeNote}）。`,
+      message: `開始建造【${def.name}】於 (${tx}, ${ty})（-${def.cost.toLocaleString()} 萬元，${timeNote}）。`,
       fundsDelta: -def.cost,
       affectedRoom: room,
     };
   }
 
   /**
-   * 推進建造隊列倒數（以遊戲小時為單位）
-   * 回傳今次完成建造嘅房間清單
+   * 放置陷阱（設計文件 §5.4：傷害／捕獲／即死，上限合計 20）
    */
-  public advanceBuildQueue(deltaGameHours: number, map: MapSystem): RoomInstance[] {
-    if (deltaGameHours <= 0) {
-      return [];
+  public buildTrap(
+    type: TrapId,
+    tx: number,
+    ty: number,
+    map: MapSystem,
+    currentFunds: number
+  ): RoomActionResult {
+    if (this.traps.length >= MAX_TRAPS) {
+      return { ok: false, message: `陷阱數量已達上限（${MAX_TRAPS} 個）。` };
     }
+    const def = TRAP_DEFS[type];
+    if (currentFunds < def.cost) {
+      return {
+        ok: false,
+        message: `資金不足：放置${def.name}需要 ${def.cost.toLocaleString()} 萬元。`,
+      };
+    }
+    const tile = map.getTile(tx, ty);
+    if (!tile || tile.geology !== 'excavated') {
+      return { ok: false, message: '陷阱必須放置喺已挖掘空間。' };
+    }
+    if (this.getRoomAt(tx, ty) !== null || this.getTrapAt(tx, ty) !== null) {
+      return { ok: false, message: '該格已有房間或陷阱。' };
+    }
+
+    this.traps.push({ id: this.nextTrapId, type, tx, ty });
+    this.nextTrapId += 1;
+
+    return {
+      ok: true,
+      message: `已於 (${tx}, ${ty}) 放置【${def.name}】（-${def.cost.toLocaleString()} 萬，${this.traps.length}/${MAX_TRAPS}）。`,
+      fundsDelta: -def.cost,
+    };
+  }
+
+  public advanceBuildQueue(deltaGameHours: number, map: MapSystem): RoomInstance[] {
+    if (deltaGameHours <= 0) return [];
 
     const completed: RoomInstance[] = [];
     for (const room of this.rooms) {
-      if (room.status !== 'constructing') {
-        continue;
-      }
+      if (room.status !== 'constructing') continue;
       room.remainingBuildHours = Math.max(0, room.remainingBuildHours - deltaGameHours);
       if (room.remainingBuildHours <= 0) {
         room.status = 'operational';
@@ -174,9 +220,6 @@ export class RoomSystem {
     return completed;
   }
 
-  /**
-   * 測試用受損功能（方便 T2 階段驗證修理費用為建造費一半）
-   */
   public damageRoomAt(tx: number, ty: number, amount = 50): RoomActionResult {
     const room = this.getRoomAt(tx, ty);
     if (!room) {
@@ -186,24 +229,21 @@ export class RoomSystem {
       return { ok: false, message: '建造中嘅房間暫不進行受損測試。' };
     }
     room.hp = Math.max(10, room.hp - amount);
-    const def = PHASE1_ROOMS[room.type];
+    const def = ALL_ROOMS[room.type];
     const repairCost = this.getRepairCost(room.type);
     return {
       ok: true,
-      message: `【${def.name}】受損（HP ${room.hp}/${room.maxHp}），修理費為建造費一半（${repairCost} 萬元）。`,
+      message: `【${def.name}】受損（HP ${room.hp}/${room.maxHp}），修理費為建造費一半（${repairCost.toLocaleString()} 萬元）。`,
       affectedRoom: room,
     };
   }
 
-  /**
-   * 修理房間（設計文件 §5.2：修理費＝建造費一半）
-   */
   public repairRoomAt(tx: number, ty: number, currentFunds: number): RoomActionResult {
     const room = this.getRoomAt(tx, ty);
     if (!room) {
       return { ok: false, message: '請點擊受損房間進行修理。' };
     }
-    const def = PHASE1_ROOMS[room.type];
+    const def = ALL_ROOMS[room.type];
     if (room.status === 'constructing') {
       return { ok: false, message: `【${def.name}】仍在建造中，無需修理。` };
     }
@@ -215,30 +255,25 @@ export class RoomSystem {
     if (currentFunds < repairCost) {
       return {
         ok: false,
-        message: `資金不足：修理【${def.name}】需要 ${repairCost} 萬元（建造費一半）。`,
+        message: `資金不足：修理【${def.name}】需要 ${repairCost.toLocaleString()} 萬元（建造費一半）。`,
       };
     }
 
     room.hp = room.maxHp;
     return {
       ok: true,
-      message: `已修理【${def.name}】至滿血（-${repairCost} 萬元，為建造費 ${def.cost} 萬之一半）。`,
+      message: `已修理【${def.name}】至滿血（-${repairCost.toLocaleString()} 萬元，為建造費一半）。`,
       fundsDelta: -repairCost,
       affectedRoom: room,
     };
   }
 
-  /**
-   * 削除房間（或通路結構），並即時重算全基地動力連通
-   */
   public demolishAt(tx: number, ty: number, map: MapSystem): RoomActionResult {
     const room = this.getRoomAt(tx, ty);
     if (room) {
       const idx = this.rooms.indexOf(room);
-      if (idx >= 0) {
-        this.rooms.splice(idx, 1);
-      }
-      const def = PHASE1_ROOMS[room.type];
+      if (idx >= 0) this.rooms.splice(idx, 1);
+      const def = ALL_ROOMS[room.type];
       const summary = this.recomputePower(map);
       const pauseNote =
         summary.unpoweredRooms > 0
@@ -251,7 +286,16 @@ export class RoomSystem {
       };
     }
 
-    // 若無房間但有通路／樓梯，允許拆除（方便測試切斷動力橋接）
+    const trap = this.getTrapAt(tx, ty);
+    if (trap) {
+      const idx = this.traps.indexOf(trap);
+      if (idx >= 0) this.traps.splice(idx, 1);
+      return {
+        ok: true,
+        message: `已拆除陷阱【${TRAP_DEFS[trap.type].name}】(${tx}, ${ty})。`,
+      };
+    }
+
     const tile = map.getTile(tx, ty);
     if (tile && tile.structure !== 'none') {
       const prev = tile.structure;
@@ -268,33 +312,28 @@ export class RoomSystem {
       };
     }
 
-    return { ok: false, message: '該格沒有可削除嘅房間或結構。' };
+    return { ok: false, message: '該格沒有可削除嘅房間、陷阱或結構。' };
   }
 
-  /**
-   * 全基地動力連通檢查（設計文件 §5.3、§5.5）：
-   * 由所有已完工嘅「動力室」出發做四向 BFS，經過相鄰已完工房間或通路／樓梯／電梯傳導動力。
-   * 凡 requiresPower === true 且未能連通動力室嘅房間，一律停運（unpowered），研究／生產即刻暫停。
-   */
   public recomputePower(map: MapSystem): PowerNetworkSummary {
     const poweredCoords = new Set<string>();
     const queue: Array<{ tx: number; ty: number }> = [];
-
     const keyOf = (tx: number, ty: number): string => `${tx},${ty}`;
 
     const isConductive = (tx: number, ty: number): boolean => {
       const room = this.getRoomAt(tx, ty);
-      if (room && room.status !== 'constructing') {
-        return true;
-      }
+      if (room && room.status !== 'constructing') return true;
       const tile = map.getTile(tx, ty);
       return tile !== null && tile.structure !== 'none';
     };
 
     let hasPowerSource = false;
     for (const room of this.rooms) {
-      if (room.type === 'power' && room.status !== 'constructing') {
-        hasPowerSource = true;
+      if (
+        (room.type === 'power' || room.type === 'aux_power') &&
+        room.status !== 'constructing'
+      ) {
+        if (room.type === 'power') hasPowerSource = true;
         for (let dx = 0; dx < room.width; dx += 1) {
           for (let dy = 0; dy < room.height; dy += 1) {
             const cx = room.tx + dx;
@@ -318,16 +357,12 @@ export class RoomSystem {
 
     while (queue.length > 0) {
       const curr = queue.shift();
-      if (!curr) {
-        break;
-      }
+      if (!curr) break;
       for (const d of dirs) {
         const nx = curr.tx + d.dx;
         const ny = curr.ty + d.dy;
         const nk = keyOf(nx, ny);
-        if (poweredCoords.has(nk)) {
-          continue;
-        }
+        if (poweredCoords.has(nk)) continue;
         if (isConductive(nx, ny)) {
           poweredCoords.add(nk);
           queue.push({ tx: nx, ty: ny });
@@ -347,7 +382,7 @@ export class RoomSystem {
         continue;
       }
 
-      const def = PHASE1_ROOMS[room.type];
+      const def = ALL_ROOMS[room.type];
       let connected = false;
       for (let dx = 0; dx < room.width; dx += 1) {
         for (let dy = 0; dy < room.height; dy += 1) {
@@ -359,13 +394,12 @@ export class RoomSystem {
       }
 
       if (!def.requiresPower) {
-        room.powered = room.type === 'power' ? true : connected;
+        room.powered =
+          room.type === 'power' || room.type === 'aux_power' ? true : connected;
         room.status = 'operational';
         room.workActive = room.powered;
-        if (room.powered) {
-          poweredRooms += 1;
-        }
-      } else if (connected) {
+        if (room.powered) poweredRooms += 1;
+      } else if (connected && hasPowerSource) {
         room.powered = true;
         room.status = 'operational';
         room.workActive = room.type === 'research' || room.type === 'factory';
@@ -375,12 +409,8 @@ export class RoomSystem {
         room.status = 'unpowered';
         room.workActive = false;
         unpoweredRooms += 1;
-        if (room.type === 'research') {
-          researchPaused = true;
-        }
-        if (room.type === 'factory') {
-          productionPaused = true;
-        }
+        if (room.type === 'research') researchPaused = true;
+        if (room.type === 'factory') productionPaused = true;
       }
     }
 

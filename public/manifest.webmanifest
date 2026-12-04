@@ -1,0 +1,16 @@
+{
+  "name": "秘密基地 — Secret Base",
+  "short_name": "秘密基地",
+  "description": "16-bit 等角地下秘密基地經營＋即時戰略網頁遊戲",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0d0e15",
+  "theme_color": "#1b2236",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
