@@ -1,10 +1,11 @@
 import Phaser from 'phaser';
 import {
+  crossTileToWorld,
   GAME_CONSTANTS,
   PALETTE,
+  PALETTE_HEX,
   TileCoord,
-  tileToWorld,
-  worldToTile,
+  worldToCrossTile,
 } from '../config';
 import { EVENT_POOL } from '../data/events';
 import { FactionId, MERCHANDISE_RECIPES } from '../data/goods';
@@ -166,6 +167,22 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
+const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
+  dept_store: '百貨',
+  farm: '農田',
+  hospital: '醫院',
+  broadcast: '放送',
+  onsen: '溫泉',
+};
+
+const TURRET_SHORT_LABEL: Record<TurretId, string> = {
+  machine_gun: '機槍',
+  laser: '鐳射',
+  missile: '導彈',
+  drill_bomb: '鑽地',
+  shield: '防護',
+};
+
 /**
  * BaseScene：完整版（T0–T13 全系統整合：含巨大兵器＋格納庫、粒子特效、4 格像素動畫、WebAudio SFX、過場橫幅與存讀檔）。
  */
@@ -188,7 +205,10 @@ export class BaseScene extends Phaser.Scene {
 
   private tileSprites: Phaser.GameObjects.Image[][] = [];
   private structureSprites: (Phaser.GameObjects.Image | null)[][] = [];
+  private surfaceBgLayer!: Phaser.GameObjects.Container;
+  private surfaceObjectLayer!: Phaser.GameObjects.Container;
   private roomVisualLayer!: Phaser.GameObjects.Container;
+  private lastFarmVisualSig = -1;
 
   private hoverMarker!: Phaser.GameObjects.Image;
   private targetMarker!: Phaser.GameObjects.Image;
@@ -269,7 +289,12 @@ export class BaseScene extends Phaser.Scene {
     this.enemyAISystem = new EnemyAISystem(mission.id);
     this.syncPersonnelToEconomy();
 
-    this.buildIsoMap();
+    this.buildSurfaceBackdrop();
+    this.buildCrossSectionMap();
+    this.surfaceObjectLayer = this.add.container(0, 0);
+    this.surfaceObjectLayer.setDepth(3500);
+    this.rebuildSurfaceVisuals();
+
     this.roomVisualLayer = this.add.container(0, 0);
     this.roomVisualLayer.setDepth(4000);
 
@@ -326,7 +351,7 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private spawnPixelBurst(tx: number, ty: number, key: string, count = 6): void {
-    const pos = tileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
     for (let i = 0; i < count; i += 1) {
       const p = this.add.image(pos.x, pos.y - 4, key);
       p.setDepth(9600);
@@ -415,6 +440,13 @@ export class BaseScene extends Phaser.Scene {
       this.gameHours,
       this.roomSystem.rooms
     );
+
+    const farmSig =
+      this.economySystem.state.farmCount * 100 +
+      this.economySystem.state.farmQueue.length;
+    if (farmSig !== this.lastFarmVisualSig) {
+      this.rebuildSurfaceVisuals();
+    }
 
     if (econResult.daySettled) {
       const currentDay = Math.floor(this.gameHours / 24) + 1;
@@ -560,6 +592,7 @@ export class BaseScene extends Phaser.Scene {
     this.personnelSystem.faction = this.faction;
     this.personnelSystem.roster = [...data.personnel];
     this.syncPersonnelToEconomy();
+    this.rebuildSurfaceVisuals();
 
     this.lastMessage = `已成功讀取存檔（第 ${this.missionId} 關 Day ${Math.floor(this.gameHours / 24) + 1}，資金 ${this.economySystem.state.funds.toLocaleString()} 萬）。`;
     audioSystem.playSfx('click');
@@ -585,7 +618,10 @@ export class BaseScene extends Phaser.Scene {
   };
   private readonly onBuildFarm = (): void => {
     const res = this.economySystem.buildFarm();
-    if (res.ok) audioSystem.playSfx('build');
+    if (res.ok) {
+      audioSystem.playSfx('build');
+      this.rebuildSurfaceVisuals();
+    }
     this.lastMessage = res.message;
     this.emitHudState();
   };
@@ -603,12 +639,14 @@ export class BaseScene extends Phaser.Scene {
     if (res.ok) {
       if (res.fundsDelta) this.economySystem.addFunds(res.fundsDelta);
       audioSystem.playSfx('build');
+      this.rebuildSurfaceVisuals();
     }
     this.lastMessage = res.message;
     this.emitHudState();
   };
   private readonly onDemolishSurface = (): void => {
     const res = this.facilitySystem.demolishLastSurface();
+    if (res.ok) this.rebuildSurfaceVisuals();
     this.lastMessage = res.message;
     this.emitHudState();
   };
@@ -617,12 +655,14 @@ export class BaseScene extends Phaser.Scene {
     if (res.ok) {
       if (res.fundsDelta) this.economySystem.addFunds(res.fundsDelta);
       audioSystem.playSfx('build');
+      this.rebuildSurfaceVisuals();
     }
     this.lastMessage = res.message;
     this.emitHudState();
   };
   private readonly onDemolishTurret = (): void => {
     const res = this.facilitySystem.demolishLastTurret();
+    if (res.ok) this.rebuildSurfaceVisuals();
     this.lastMessage = res.message;
     this.emitHudState();
   };
@@ -932,7 +972,190 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
-  private buildIsoMap(): void {
+  /**
+   * 地面帶背景（天空＋像素雲＋遠景剪影＋草地／表土分界線＋地下層數標尺）
+   * 嚴格使用 PALETTE_HEX 16 色色板。
+   */
+  private buildSurfaceBackdrop(): void {
+    this.surfaceBgLayer = this.add.container(0, 0);
+    this.surfaceBgLayer.setDepth(500);
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const totalW = this.mapSystem.width * tw;
+    const surfH = GAME_CONSTANTS.SURFACE_STRIP_HEIGHT;
+    const ox = this.mapOriginX;
+    const oy = this.mapOriginY;
+
+    const g = this.add.graphics();
+    // 天空分層（嚴格 16 色）
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+    g.fillRect(ox, oy, totalW, 14);
+    g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+    g.fillRect(ox, oy + 14, totalW, surfH - 26);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.35);
+    g.fillRect(ox, oy + surfH - 24, totalW, 12);
+
+    // 像素白雲
+    const cloudXs = [45, 195, 350, 540, 710, 865];
+    for (let i = 0; i < cloudXs.length; i += 1) {
+      const cx = ox + cloudXs[i]!;
+      const cy = oy + (i % 2 === 0 ? 18 : 26);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(cx - 4, cy + 5, 44, 5);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(cx, cy, 36, 7);
+      g.fillRect(cx + 8, cy - 4, 18, 5);
+    }
+
+    // 遠景山丘與城市輪廓剪影
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.75);
+    for (let x = 0; x < totalW; x += 64) {
+      const hillH = 12 + ((x * 7) % 14);
+      g.fillRect(ox + x, oy + surfH - 12 - hillH, 48, hillH);
+    }
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.75);
+    for (let x = 24; x < totalW; x += 96) {
+      g.fillRect(ox + x, oy + surfH - 22, 16, 10);
+      g.fillRect(ox + x + 18, oy + surfH - 26, 12, 14);
+    }
+
+    // 地面草地帶與表土分界（地上／地下一眼分清）
+    g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+    g.fillRect(ox, oy + surfH - 12, totalW, 5);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.55);
+    for (let x = 8; x < totalW; x += 28) {
+      g.fillRect(ox + x, oy + surfH - 11, 6, 2);
+    }
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+    g.fillRect(ox, oy + surfH - 7, totalW, 3);
+    g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
+    g.fillRect(ox, oy + surfH - 4, totalW, 2);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(ox, oy + surfH - 2, totalW, 2);
+
+    // 基地整體外框線
+    const totalH = surfH + this.mapSystem.height * th;
+    g.lineStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
+    g.strokeRect(ox - 1, oy - 1, totalW + 2, totalH + 2);
+    this.surfaceBgLayer.add(g);
+
+    // 地面分區標示
+    const tagStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontFamily: 'monospace',
+      fontSize: '10px',
+      color: PALETTE.PURE_WHITE,
+      backgroundColor: PALETTE.DEEP_NAVY,
+      padding: { x: 4, y: 1 },
+    };
+    const leftTag = this.add.text(ox + tw * 5.5, oy + 4, '▲ 地上偽裝設施區 (上限10)', tagStyle).setOrigin(0.5, 0);
+    const midTag = this.add.text(ox + tw * 12, oy + 4, '▼ 秘密基地入口', {
+      ...tagStyle,
+      color: PALETTE.GOLD_BRIGHT,
+    }).setOrigin(0.5, 0);
+    const rightTag = this.add.text(ox + tw * 18.5, oy + 4, '▲ 地上防禦砲台區 (上限10)', tagStyle).setOrigin(0.5, 0);
+    this.surfaceBgLayer.add([leftTag, midTag, rightTag]);
+
+    // 地下樓層深度標尺（B1–B22，畫喺左側剛石邊界上）
+    const floorLayer = this.add.container(0, 0);
+    floorLayer.setDepth(3200);
+    for (let ty = 1; ty < this.mapSystem.height - 1; ty += 1) {
+      const pos = crossTileToWorld(0, ty, ox, oy);
+      const lbl = this.add.text(pos.x, pos.y, `B${ty}`, {
+        fontFamily: 'monospace',
+        fontSize: '9px',
+        color: PALETTE.SILVER_MIST,
+        backgroundColor: PALETTE.VOID_BLACK,
+        padding: { x: 2, y: 0 },
+      });
+      lbl.setOrigin(0.5, 0.5);
+      floorLayer.add(lbl);
+    }
+  }
+
+  /**
+   * 渲染地面帶設施（百貨店／農田／醫院／放送局／溫泉）＋砲台（5 種）＋未建空地裝飾
+   */
+  private rebuildSurfaceVisuals(): void {
+    this.surfaceObjectLayer.removeAll(true);
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+
+    // 組合所有地上偽裝設施（FacilitySystem.surface + EconomySystem 農田／建造中農田）
+    const surfaceEntries: Array<{ type: SurfaceFacilityId; constructing: boolean }> = [];
+    for (const s of this.facilitySystem.surface) {
+      surfaceEntries.push({ type: s.type, constructing: false });
+    }
+    for (let i = 0; i < this.economySystem.state.farmCount; i += 1) {
+      surfaceEntries.push({ type: 'farm', constructing: false });
+    }
+    for (let i = 0; i < this.economySystem.state.farmQueue.length; i += 1) {
+      surfaceEntries.push({ type: 'farm', constructing: true });
+    }
+
+    this.lastFarmVisualSig =
+      this.economySystem.state.farmCount * 100 +
+      this.economySystem.state.farmQueue.length;
+
+    // 左側邊緣樹（tx = 0）與右側邊緣樹（tx = 23）
+    const leftEdgeTree = this.add.image(ox + tw * 0.5, groundY, 'surf-empty-0').setOrigin(0.5, 1);
+    const rightEdgeTree = this.add.image(ox + tw * 23.5, groundY, 'surf-empty-2').setOrigin(0.5, 1);
+    this.surfaceObjectLayer.add([leftEdgeTree, rightEdgeTree]);
+
+    // 左區 10 個地上設施位（tx = 1..10）
+    for (let slot = 0; slot < MAX_SURFACE_FACILITIES; slot += 1) {
+      const cx = ox + (1 + slot) * tw + tw / 2;
+      const entry = surfaceEntries[slot];
+      if (entry) {
+        const img = this.add.image(cx, groundY, `surf-${entry.type}`).setOrigin(0.5, 1);
+        if (entry.constructing) {
+          img.setAlpha(0.7);
+        }
+        const badgeText = entry.constructing
+          ? `${SURFACE_SHORT_LABEL[entry.type]}*`
+          : SURFACE_SHORT_LABEL[entry.type];
+        const lbl = this.add.text(cx, groundY + 1, badgeText, {
+          fontFamily: 'monospace',
+          fontSize: '9px',
+          color: entry.constructing ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE,
+          backgroundColor: PALETTE.VOID_BLACK,
+          padding: { x: 2, y: 0 },
+        }).setOrigin(0.5, 0);
+        this.surfaceObjectLayer.add([img, lbl]);
+      } else {
+        const decor = this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1);
+        this.surfaceObjectLayer.add(decor);
+      }
+    }
+
+    // 中央基地秘密入口（tx = 11..12）
+    const entrance = this.add.image(ox + 12 * tw, groundY, 'surf-entrance').setOrigin(0.5, 1);
+    this.surfaceObjectLayer.add(entrance);
+
+    // 右區 10 個砲台位（tx = 13..22）
+    for (let slot = 0; slot < MAX_TURRETS; slot += 1) {
+      const cx = ox + (13 + slot) * tw + tw / 2;
+      const turret = this.facilitySystem.turrets[slot];
+      if (turret) {
+        const img = this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1);
+        const lbl = this.add.text(cx, groundY + 1, TURRET_SHORT_LABEL[turret.type], {
+          fontFamily: 'monospace',
+          fontSize: '9px',
+          color: PALETTE.CYBER_CYAN,
+          backgroundColor: PALETTE.VOID_BLACK,
+          padding: { x: 2, y: 0 },
+        }).setOrigin(0.5, 0);
+        this.surfaceObjectLayer.add([img, lbl]);
+      } else {
+        const decor = this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1);
+        this.surfaceObjectLayer.add(decor);
+      }
+    }
+  }
+
+  private buildCrossSectionMap(): void {
     this.tileSprites = [];
     this.structureSprites = [];
     for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
@@ -940,14 +1163,14 @@ export class BaseScene extends Phaser.Scene {
       const structRow: (Phaser.GameObjects.Image | null)[] = [];
       for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
         const tileData = this.mapSystem.getTile(tx, ty);
-        const pos = tileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+        const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
         const sprite = this.add.image(
           pos.x,
           pos.y,
           this.getGeologyTextureKey(tileData?.geology ?? 'bedrock')
         );
         sprite.setOrigin(0.5, 0.5);
-        sprite.setDepth(pos.y);
+        sprite.setDepth(1000 + ty);
         spriteRow.push(sprite);
         structRow.push(null);
       }
@@ -975,10 +1198,10 @@ export class BaseScene extends Phaser.Scene {
     if (existingStruct) {
       existingStruct.setTexture(structKey);
     } else {
-      const pos = tileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+      const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
       const structImg = this.add.image(pos.x, pos.y, structKey);
       structImg.setOrigin(0.5, 0.5);
-      structImg.setDepth(pos.y + 50);
+      structImg.setDepth(2000 + ty);
       if (this.structureSprites[ty]) this.structureSprites[ty][tx] = structImg;
     }
   }
@@ -987,8 +1210,8 @@ export class BaseScene extends Phaser.Scene {
     this.roomVisualLayer.removeAll(true);
 
     for (const trap of this.roomSystem.traps) {
-      const pos = tileToWorld(trap.tx, trap.ty, this.mapOriginX, this.mapOriginY);
-      const img = this.add.image(pos.x, pos.y - 1, `trap-${trap.type}`);
+      const pos = crossTileToWorld(trap.tx, trap.ty, this.mapOriginX, this.mapOriginY);
+      const img = this.add.image(pos.x, pos.y, `trap-${trap.type}`);
       img.setOrigin(0.5, 0.5);
       this.roomVisualLayer.add(img);
     }
@@ -997,33 +1220,33 @@ export class BaseScene extends Phaser.Scene {
       const roomTex = `room-${room.type}`;
       for (let dx = 0; dx < room.width; dx += 1) {
         for (let dy = 0; dy < room.height; dy += 1) {
-          const pos = tileToWorld(
+          const pos = crossTileToWorld(
             room.tx + dx,
             room.ty + dy,
             this.mapOriginX,
             this.mapOriginY
           );
-          const tileImg = this.add.image(pos.x, pos.y - 2, roomTex);
+          const tileImg = this.add.image(pos.x, pos.y, roomTex);
           tileImg.setOrigin(0.5, 0.5);
           this.roomVisualLayer.add(tileImg);
 
           if (room.status === 'constructing') {
-            const ov = this.add.image(pos.x, pos.y - 2, 'room-constructing');
+            const ov = this.add.image(pos.x, pos.y, 'room-constructing');
             ov.setOrigin(0.5, 0.5);
             this.roomVisualLayer.add(ov);
           } else if (room.status === 'unpowered') {
-            const ov = this.add.image(pos.x, pos.y - 2, 'room-unpowered');
+            const ov = this.add.image(pos.x, pos.y, 'room-unpowered');
             ov.setOrigin(0.5, 0.5);
             this.roomVisualLayer.add(ov);
           } else if (room.hp < room.maxHp) {
-            const ov = this.add.image(pos.x, pos.y - 2, 'room-damaged');
+            const ov = this.add.image(pos.x, pos.y, 'room-damaged');
             ov.setOrigin(0.5, 0.5);
             this.roomVisualLayer.add(ov);
           }
         }
       }
 
-      const midPos = tileToWorld(
+      const midPos = crossTileToWorld(
         room.tx + (room.width - 1) / 2,
         room.ty + (room.height - 1) / 2,
         this.mapOriginX,
@@ -1043,7 +1266,7 @@ export class BaseScene extends Phaser.Scene {
         color = PALETTE.AMBER_ORANGE;
       }
 
-      const label = this.add.text(midPos.x, midPos.y - 12, badge, {
+      const label = this.add.text(midPos.x, midPos.y, badge, {
         fontFamily: 'monospace',
         fontSize: '10px',
         color,
@@ -1056,8 +1279,8 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private spawnTreasureEffect(tx: number, ty: number): void {
-    const pos = tileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
-    const icon = this.add.image(pos.x, pos.y - 8, 'icon-treasure');
+    const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const icon = this.add.image(pos.x, pos.y - 6, 'icon-treasure');
     icon.setDepth(9500);
     this.spawnPixelBurst(tx, ty, 'fx-gold', 8);
     audioSystem.playSfx('treasure');
@@ -1084,23 +1307,33 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private createTestUnit(): void {
-    const startPos = tileToWorld(
+    const startPos = crossTileToWorld(
       this.unitTile.tx,
       this.unitTile.ty,
       this.mapOriginX,
       this.mapOriginY
     );
-    this.testUnit = this.add.sprite(startPos.x, startPos.y - 6, 'unit-test-0');
-    this.testUnit.setOrigin(0.5, 0.75);
+    this.testUnit = this.add.sprite(startPos.x, startPos.y + 8, 'unit-test-0');
+    this.testUnit.setOrigin(0.5, 1);
     this.testUnit.setDepth(this.testUnit.y + 5000);
     this.testUnit.play('unit-idle');
   }
 
   private setupCamera(): void {
-    const center = tileToWorld(12, 12, this.mapOriginX, this.mapOriginY);
+    const totalW = this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const totalH =
+      GAME_CONSTANTS.SURFACE_STRIP_HEIGHT +
+      this.mapSystem.height * GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const cam = this.cameras.main;
-    cam.centerOn(center.x, center.y);
-    cam.setZoom(1.25);
+
+    // 按桌面中間可視區域計預設 zoom，確保地面帶＋地下剖面一開波睇得晒
+    const availW = Math.max(480, this.scale.width - 440);
+    const availH = Math.max(360, this.scale.height - 100);
+    const fitZoom = Math.min(availW / totalW, availH / totalH);
+    const defaultZoom = Phaser.Math.Clamp(Number(fitZoom.toFixed(2)), 0.72, 1.15);
+
+    cam.setZoom(defaultZoom);
+    cam.centerOn(this.mapOriginX + totalW / 2, this.mapOriginY + totalH / 2);
   }
 
   private setupInput(): void {
@@ -1151,7 +1384,7 @@ export class BaseScene extends Phaser.Scene {
       }
       const tile = this.pointerToTile(pointer);
       if (this.mapSystem.isPointerAllowed(tile.tx, tile.ty)) {
-        const pos = tileToWorld(tile.tx, tile.ty, this.mapOriginX, this.mapOriginY);
+        const pos = crossTileToWorld(tile.tx, tile.ty, this.mapOriginX, this.mapOriginY);
         this.hoverMarker.setPosition(pos.x, pos.y);
         this.hoverMarker.setVisible(true);
         this.lastHoverCoord = tile;
@@ -1331,16 +1564,16 @@ export class BaseScene extends Phaser.Scene {
 
   private pointerToTile(pointer: Phaser.Input.Pointer): TileCoord {
     const worldPoint = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
-    return worldToTile(
+    return worldToCrossTile(
       worldPoint.x,
-      worldPoint.y + GAME_CONSTANTS.TILE_HEIGHT / 2,
+      worldPoint.y,
       this.mapOriginX,
       this.mapOriginY
     );
   }
 
   private moveUnitTo(target: TileCoord): void {
-    const targetWorld = tileToWorld(target.tx, target.ty, this.mapOriginX, this.mapOriginY);
+    const targetWorld = crossTileToWorld(target.tx, target.ty, this.mapOriginX, this.mapOriginY);
     this.targetMarker.setPosition(targetWorld.x, targetWorld.y);
     this.targetMarker.setVisible(true);
 
@@ -1353,13 +1586,13 @@ export class BaseScene extends Phaser.Scene {
       this.testUnit.x,
       this.testUnit.y,
       targetWorld.x,
-      targetWorld.y - 6
+      targetWorld.y + 8
     );
     const duration = Math.max(120, Math.min(1200, (dist / 180) * 1000));
     this.moveTween = this.tweens.add({
       targets: this.testUnit,
       x: targetWorld.x,
-      y: targetWorld.y - 6,
+      y: targetWorld.y + 8,
       duration,
       ease: 'Sine.easeInOut',
       onComplete: () => {

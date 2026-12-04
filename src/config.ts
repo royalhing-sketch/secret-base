@@ -49,6 +49,10 @@ export const GAME_CONSTANTS = {
   MAP_HEIGHT: 24,
   TILE_WIDTH: 48,
   TILE_HEIGHT: 24,
+  /** 剖面圖（Cross-Section View）正交格尺寸與地面帶高度 */
+  CROSS_TILE_WIDTH: 40,
+  CROSS_TILE_HEIGHT: 28,
+  SURFACE_STRIP_HEIGHT: 84, // 約等於 3 層地下樓層高度
   MAX_SPRITES: 150,
   SPEED_MULTIPLIERS: {
     SLOW: 0.5,
@@ -111,4 +115,38 @@ export function isValidTile(tx: number, ty: number): boolean {
     tx < GAME_CONSTANTS.MAP_WIDTH &&
     ty < GAME_CONSTANTS.MAP_HEIGHT
   );
+}
+
+/**
+ * 剖面圖正交座標換算：格子 (tx, ty) → 世界座標中心點 (x, y)
+ * tx = 橫向位置（左→右）；ty = 地下深度（上淺→下深）；上方保留地面帶高度。
+ */
+export function crossTileToWorld(
+  tx: number,
+  ty: number,
+  originX = 0,
+  originY = 0
+): WorldPoint {
+  const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+  const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+  return {
+    x: originX + tx * tw + tw / 2,
+    y: originY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + ty * th + th / 2,
+  };
+}
+
+/**
+ * 剖面圖正交座標反算：世界座標 (wx, wy) → 格子座標 (tx, ty)
+ */
+export function worldToCrossTile(
+  wx: number,
+  wy: number,
+  originX = 0,
+  originY = 0
+): TileCoord {
+  const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+  const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+  const tx = Math.floor((wx - originX) / tw);
+  const ty = Math.floor((wy - originY - GAME_CONSTANTS.SURFACE_STRIP_HEIGHT) / th);
+  return { tx, ty };
 }

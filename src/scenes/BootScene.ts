@@ -2,9 +2,10 @@ import Phaser from 'phaser';
 import { GAME_CONSTANTS, PALETTE_HEX } from '../config';
 
 /**
- * BootScene（T12 美術最終版）：
- * 嚴格限定使用 PALETTE 16 色色板，生成高精細 16-bit 地磚、全部 12 種地下房間、
- * 3 種陷阱、4 格像素動畫測試單位、32x32 正邪角色立繪與粒子特效材質。
+ * BootScene（剖面圖 P1 美術版）：
+ * 嚴格限定使用 PALETTE 16 色色板，生成 16-bit 平面剖面圖地質格、通路／樓梯／垂直電梯井、
+ * 全部 12 種地下房間、3 種陷阱、5 種地面偽裝設施＋5 種防禦砲台＋地面裝飾、
+ * 4 格像素動畫測試單位、32x32 正邪角色立繪與粒子特效材質。
  */
 export class BootScene extends Phaser.Scene {
   constructor() {
@@ -12,20 +13,20 @@ export class BootScene extends Phaser.Scene {
   }
 
   public create(): void {
-    // 地質圖塊
-    this.createGeologyTile('tile-soft', PALETTE_HEX.EARTH_MID, PALETTE_HEX.EARTH_DARK, PALETTE_HEX.EARTH_LIGHT);
-    this.createGeologyTile('tile-hard', PALETTE_HEX.EARTH_DARK, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.ROCK_DARK);
-    this.createGeologyTile('tile-rock', PALETTE_HEX.ROCK_DARK, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.STEEL_GRAY);
-    this.createGeologyTile('tile-bedrock', PALETTE_HEX.DEEP_NAVY, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.SLATE_BLUE);
-    this.createGeologyTile('tile-excavated', PALETTE_HEX.EARTH_LIGHT, PALETTE_HEX.EARTH_MID, PALETTE_HEX.SILVER_MIST);
+    // 地下剖面圖地質圖塊（40x28 正交矩形）
+    this.createCrossGeologyTile('tile-soft', PALETTE_HEX.EARTH_MID, PALETTE_HEX.EARTH_DARK, PALETTE_HEX.EARTH_LIGHT);
+    this.createCrossGeologyTile('tile-hard', PALETTE_HEX.EARTH_DARK, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.ROCK_DARK);
+    this.createCrossGeologyTile('tile-rock', PALETTE_HEX.ROCK_DARK, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.STEEL_GRAY);
+    this.createCrossGeologyTile('tile-bedrock', PALETTE_HEX.DEEP_NAVY, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.SLATE_BLUE);
+    this.createExcavatedTile();
 
-    // 通路／樓梯／電梯／寶箱
+    // 通路／樓梯／電梯井／寶箱
     this.createCorridorTexture();
     this.createStairsTexture();
     this.createElevatorTexture();
     this.createTreasureIconTexture();
 
-    // 全部 12 種地下房間（T12 精緻雙層高光＋邊框，嚴格 16 色）
+    // 全部 12 種地下房間（P1 剖面基礎框架，嚴格 16 色）
     this.createRoomTile('room-command', PALETTE_HEX.CRIMSON_RED, PALETTE_HEX.GOLD_BRIGHT);
     this.createRoomTile('room-power', PALETTE_HEX.AMBER_ORANGE, PALETTE_HEX.GOLD_BRIGHT);
     this.createRoomTile('room-research', PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.PURE_WHITE);
@@ -39,19 +40,24 @@ export class BootScene extends Phaser.Scene {
     this.createRoomTile('room-aux_power', PALETTE_HEX.GOLD_BRIGHT, PALETTE_HEX.CYBER_CYAN);
     this.createRoomTile('room-hangar', PALETTE_HEX.ROYAL_PURPLE, PALETTE_HEX.SILVER_MIST);
 
-    // 3 種陷阱
+    // 3 種陷阱（地板剖面）
     this.createTrapTexture('trap-damage_trap', PALETTE_HEX.CRIMSON_RED);
     this.createTrapTexture('trap-capture_trap', PALETTE_HEX.ROYAL_PURPLE);
     this.createTrapTexture('trap-instakill_trap', PALETTE_HEX.AMBER_ORANGE);
 
-    // 狀態疊加層與游標
-    this.createIsoOutlineTexture('room-constructing', PALETTE_HEX.AMBER_ORANGE, 0.35);
+    // 狀態疊加層與游標（正交矩形）
+    this.createConstructingOverlay();
     this.createUnpoweredOverlay();
-    this.createIsoOutlineTexture('room-damaged', PALETTE_HEX.CRIMSON_RED, 0.2);
-    this.createIsoOutlineTexture('tile-hover', PALETTE_HEX.CYBER_CYAN, 0.25);
-    this.createIsoOutlineTexture('tile-target', PALETTE_HEX.GOLD_BRIGHT, 0.3);
+    this.createDamagedOverlay();
+    this.createRectOutlineTexture('tile-hover', PALETTE_HEX.CYBER_CYAN, 0.22);
+    this.createRectOutlineTexture('tile-target', PALETTE_HEX.GOLD_BRIGHT, 0.28);
 
-    // T12：4 格像素角色動畫、32x32 陣營立繪、粒子方塊
+    // 地面帶設施（5 種）＋砲台（5 種）＋地面空地裝飾＋基地入口
+    this.createSurfaceFacilityTextures();
+    this.createTurretTextures();
+    this.createSurfaceDecorTextures();
+
+    // 4 格像素角色動畫、32x32 陣營立繪、粒子方塊
     this.createAnimatedUnitTextures();
     this.createPortraitTexture('portrait-justice', PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.CRIMSON_RED, PALETTE_HEX.GOLD_BRIGHT);
     this.createPortraitTexture('portrait-evil', PALETTE_HEX.ROYAL_PURPLE, PALETTE_HEX.GOLD_BRIGHT, PALETTE_HEX.CRIMSON_RED);
@@ -81,7 +87,6 @@ export class BootScene extends Phaser.Scene {
     crestColor: number
   ): void {
     const g = this.add.graphics();
-    // 背景框
     g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
     g.fillRect(0, 0, 32, 32);
     g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
@@ -89,28 +94,23 @@ export class BootScene extends Phaser.Scene {
     g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
     g.fillRect(2, 2, 28, 12);
 
-    // 肩甲與胸甲
     g.fillStyle(armorColor, 1);
     g.fillRect(5, 22, 22, 9);
     g.fillStyle(crestColor, 1);
     g.fillRect(13, 24, 6, 4);
 
-    // 頭盔輪廓
     g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
     g.fillRect(8, 5, 16, 17);
     g.fillStyle(armorColor, 1);
     g.fillRect(9, 6, 14, 15);
-    // 頭頂高光與徽章
     g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
     g.fillRect(11, 7, 10, 3);
     g.fillStyle(crestColor, 1);
     g.fillRect(14, 4, 4, 4);
-    // 護目鏡
     g.fillStyle(visorColor, 1);
     g.fillRect(10, 12, 12, 4);
     g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
     g.fillRect(11, 13, 4, 1);
-    // 面罩下巴
     g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
     g.fillRect(12, 17, 8, 3);
 
@@ -132,7 +132,6 @@ export class BootScene extends Phaser.Scene {
       g.fillRect(4, 6 + bob, 8, 2);
       g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
       g.fillRect(6, 9 + bob, 4, 2);
-      // 雙腳步幅交替
       g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
       if (frame === 1) {
         g.fillRect(3, 12, 4, 3);
@@ -163,206 +162,788 @@ export class BootScene extends Phaser.Scene {
     });
   }
 
-  private createGeologyTile(
+  /**
+   * 剖面圖地質磚（40x28 正交矩形，帶地層紋理與樓層分隔線）
+   */
+  private createCrossGeologyTile(
     key: string,
     fillColor: number,
     borderColor: number,
     accentColor: number
   ): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
 
     const g = this.add.graphics();
     g.fillStyle(fillColor, 1);
-    g.beginPath();
-    g.moveTo(hw, 0);
-    g.lineTo(w, hh);
-    g.lineTo(hw, h);
-    g.lineTo(0, hh);
-    g.closePath();
-    g.fillPath();
+    g.fillRect(0, 0, w, h);
 
-    g.fillStyle(accentColor, 0.72);
     if (key === 'tile-soft') {
-      g.fillRect(hw - 6, hh - 2, 3, 2);
-      g.fillRect(hw + 4, hh + 1, 3, 2);
-      g.fillRect(hw - 1, hh + 3, 2, 2);
+      // 軟土：泥塊＋細石粒
+      g.fillStyle(borderColor, 0.7);
+      g.fillRect(3, 6, 8, 3);
+      g.fillRect(22, 14, 10, 3);
+      g.fillRect(9, 20, 7, 3);
+      g.fillStyle(accentColor, 0.8);
+      g.fillRect(15, 5, 4, 2);
+      g.fillRect(31, 9, 3, 2);
+      g.fillRect(5, 15, 3, 2);
+      g.fillRect(26, 22, 4, 2);
     } else if (key === 'tile-hard') {
-      g.fillRect(hw - 8, hh - 1, 7, 2);
-      g.fillRect(hw + 1, hh + 2, 8, 2);
-      g.fillRect(hw - 4, hh - 5, 6, 2);
+      // 硬土：深層岩土紋＋裂紋
+      g.fillStyle(accentColor, 0.85);
+      g.fillRect(2, 4, 15, 4);
+      g.fillRect(20, 12, 17, 4);
+      g.fillRect(5, 20, 14, 3);
+      g.fillStyle(borderColor, 0.9);
+      g.fillRect(17, 8, 2, 7);
+      g.fillRect(28, 17, 6, 2);
     } else if (key === 'tile-rock') {
-      g.fillRect(hw - 5, hh - 4, 10, 4);
-      g.fillRect(hw - 8, hh, 6, 3);
-      g.fillRect(hw + 2, hh + 1, 6, 3);
+      // 岩石：灰黑巨岩塊（不可挖）
+      g.fillStyle(accentColor, 0.9);
+      g.fillRect(2, 2, 16, 11);
+      g.fillRect(20, 4, 17, 10);
+      g.fillRect(4, 15, 19, 10);
+      g.fillRect(25, 16, 13, 9);
+      g.fillStyle(borderColor, 1);
+      g.fillRect(18, 0, 2, h);
+      g.fillRect(0, 13, w, 2);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.55);
+      g.fillRect(3, 3, 8, 2);
+      g.fillRect(21, 5, 9, 2);
     } else if (key === 'tile-bedrock') {
-      g.fillRect(hw - 6, hh - 2, 12, 4);
-    } else if (key === 'tile-excavated') {
-      g.fillRect(hw - 2, hh - 1, 4, 2);
+      // 剛石邊界：厚重岩層外殼
+      g.fillStyle(accentColor, 0.85);
+      g.fillRect(1, 2, 18, 10);
+      g.fillRect(21, 2, 18, 10);
+      g.fillRect(10, 15, 20, 10);
+      g.fillStyle(borderColor, 0.95);
+      g.fillRect(0, 12, w, 2);
+      g.fillRect(19, 0, 2, 13);
+      g.fillRect(9, 13, 2, 15);
+      g.fillRect(30, 13, 2, 15);
     }
 
-    g.lineStyle(1, borderColor, 0.95);
-    g.beginPath();
-    g.moveTo(hw, 0);
-    g.lineTo(w, hh);
-    g.lineTo(hw, h);
-    g.lineTo(0, hh);
-    g.closePath();
-    g.strokePath();
+    // 樓層橫向地層線＋微弱格線
+    g.fillStyle(borderColor, 0.85);
+    g.fillRect(0, h - 1, w, 1);
+    g.fillStyle(borderColor, 0.35);
+    g.fillRect(w - 1, 0, 1, h);
 
     g.generateTexture(key, w, h);
     g.destroy();
   }
 
+  /**
+   * 已挖掘但未起房嘅空房間（地板＋後牆＋樑柱，同未挖掘泥土一眼分清）
+   */
+  private createExcavatedTile(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const g = this.add.graphics();
+
+    // 內部後牆
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    g.fillRect(0, 0, w, h);
+    // 後牆水平磚紋
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.45);
+    g.fillRect(2, 5, w - 4, 2);
+    g.fillRect(2, 12, w - 4, 2);
+    g.fillRect(2, 19, w - 4, 2);
+    // 兩側鋼柱
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.9);
+    g.fillRect(0, 2, 2, h - 6);
+    g.fillRect(w - 2, 2, 2, h - 6);
+    // 天花樑
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, 0, w, 2);
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.7);
+    g.fillRect(0, 2, w, 1);
+    // 地板樓板（清晰分層）
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+    g.fillRect(0, h - 4, w, 3);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.85);
+    g.fillRect(0, h - 4, w, 1);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, h - 1, w, 1);
+
+    g.generateTexture('tile-excavated', w, h);
+    g.destroy();
+  }
+
+  /**
+   * 地下通路（剖面走廊：燈管＋金屬地板＋牆板）
+   */
+  private createCorridorTexture(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const g = this.add.graphics();
+
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+    g.fillRect(0, 2, w, h - 6);
+    // 牆面壁板線
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    g.fillRect(4, 6, 12, 13);
+    g.fillRect(24, 6, 12, 13);
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.8);
+    g.fillRect(18, 4, 4, 18);
+    // 天花照明燈
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, 0, w, 2);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    g.fillRect(14, 2, 12, 2);
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+    g.fillRect(16, 2, 8, 1);
+    // 走廊光亮地板
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+    g.fillRect(0, h - 4, w, 2);
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+    g.fillRect(0, h - 2, w, 1);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, h - 1, w, 1);
+
+    g.generateTexture('struct-corridor', w, h);
+    g.destroy();
+  }
+
+  /**
+   * 樓梯（剖面斜梯級＋扶手）
+   */
+  private createStairsTexture(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const g = this.add.graphics();
+
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    g.fillRect(0, 0, w, h);
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+    g.fillRect(0, 0, 2, h);
+    g.fillRect(w - 2, 0, 2, h);
+
+    // 斜向梯級（左下→右上）
+    const steps = 6;
+    for (let i = 0; i < steps; i += 1) {
+      const sx = 4 + i * 5;
+      const sy = h - 6 - i * 3;
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(sx, sy + 2, 7, h - sy - 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(sx, sy, 7, 2);
+    }
+    // 扶手
+    g.lineStyle(2, PALETTE_HEX.SILVER_MIST, 1);
+    g.lineBetween(4, h - 11, w - 4, 3);
+
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, h - 1, w, 1);
+
+    g.generateTexture('struct-stairs', w, h);
+    g.destroy();
+  }
+
+  /**
+   * 電梯（垂直升降井道＋導軌＋升降機廂，縱向相連自然形成垂直井）
+   */
+  private createElevatorTexture(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const g = this.add.graphics();
+
+    // 井道外牆
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+    g.fillRect(0, 0, w, h);
+    // 井道內腔
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(5, 0, w - 10, h);
+    // 兩條垂直導軌（貫穿上下）
+    g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+    g.fillRect(8, 0, 2, h);
+    g.fillRect(w - 10, 0, 2, h);
+    // 中央鋼纜
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+    g.fillRect(w / 2 - 1, 0, 2, h);
+    // 紫色動力結構橫樑＋升降門框
+    g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+    g.fillRect(11, 4, w - 22, h - 8);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+    g.fillRect(13, 6, w - 26, h - 12);
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    g.fillRect(w / 2 - 1, 6, 2, h - 12);
+    // 樓層指示燈
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    g.fillRect(w / 2 - 2, 2, 4, 2);
+
+    g.generateTexture('struct-elevator', w, h);
+    g.destroy();
+  }
+
+  /**
+   * P1 房間基礎剖面磚（40x28 正交，完整切開外框＋色系內部；P2 將加上 12 種獨立內部擺設）
+   */
   private createRoomTile(key: string, bodyColor: number, accentColor: number): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
 
     const g = this.add.graphics();
+    // 外牆鋼構
     g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
-    g.beginPath();
-    g.moveTo(hw, 1);
-    g.lineTo(w - 2, hh);
-    g.lineTo(hw, h - 1);
-    g.lineTo(2, hh);
-    g.closePath();
-    g.fillPath();
-
-    g.fillStyle(bodyColor, 1);
-    g.beginPath();
-    g.moveTo(hw, 4);
-    g.lineTo(w - 7, hh);
-    g.lineTo(hw, h - 4);
-    g.lineTo(7, hh);
-    g.closePath();
-    g.fillPath();
-
-    // 16-bit 立體屋頂高光線與徽章
+    g.fillRect(0, 0, w, h);
+    // 切開內部背牆
+    g.fillStyle(bodyColor, 0.85);
+    g.fillRect(2, 3, w - 4, h - 7);
+    // 內部暗部陰影
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.35);
+    g.fillRect(2, 3, w - 4, 5);
+    // 設備輪廓高光條
     g.fillStyle(accentColor, 1);
-    g.fillRect(hw - 5, hh - 2, 10, 4);
-    g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.85);
-    g.fillRect(hw - 3, hh - 1, 4, 2);
-
-    g.lineStyle(1, PALETTE_HEX.PURE_WHITE, 0.9);
-    g.beginPath();
-    g.moveTo(hw, 1);
-    g.lineTo(w - 2, hh);
-    g.lineTo(hw, h - 1);
-    g.lineTo(2, hh);
-    g.closePath();
-    g.strokePath();
+    g.fillRect(6, 10, w - 12, 8);
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.8);
+    g.fillRect(8, 11, 8, 2);
+    // 天花與地板
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, 0, w, 2);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+    g.fillRect(0, h - 4, w, 2);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(0, h - 2, w, 2);
+    // 外框高光
+    g.lineStyle(1, PALETTE_HEX.PURE_WHITE, 0.7);
+    g.strokeRect(0.5, 0.5, w - 1, h - 1);
 
     g.generateTexture(key, w, h);
     g.destroy();
   }
 
   private createTrapTexture(key: string, color: number): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
-
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const g = this.add.graphics();
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.85);
-    g.fillRect(hw - 7, hh - 4, 14, 8);
+    // 裝喺地板上嘅陷阱裝置
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+    g.fillRect(8, h - 11, w - 16, 8);
     g.fillStyle(color, 1);
-    g.fillRect(hw - 5, hh - 2, 10, 4);
+    g.fillRect(10, h - 9, w - 20, 4);
     g.lineStyle(1, PALETTE_HEX.GOLD_BRIGHT, 1);
-    g.strokeRect(hw - 7, hh - 4, 14, 8);
+    g.strokeRect(8, h - 11, w - 16, 8);
     g.generateTexture(key, w, h);
     g.destroy();
   }
 
-  private createUnpoweredOverlay(): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
-
+  private createConstructingOverlay(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const g = this.add.graphics();
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.55);
-    g.beginPath();
-    g.moveTo(hw, 1);
-    g.lineTo(w - 2, hh);
-    g.lineTo(hw, h - 1);
-    g.lineTo(2, hh);
-    g.closePath();
-    g.fillPath();
+    g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.35);
+    g.fillRect(0, 0, w, h);
+    // 鷹架斜撐
+    g.lineStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.95);
+    g.strokeRect(1, 1, w - 2, h - 2);
+    g.lineBetween(2, h - 2, w / 2, 2);
+    g.lineBetween(w / 2, h - 2, w - 2, 2);
+    g.generateTexture('room-constructing', w, h);
+    g.destroy();
+  }
 
+  private createUnpoweredOverlay(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const g = this.add.graphics();
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.6);
+    g.fillRect(0, 0, w, h);
     g.lineStyle(2, PALETTE_HEX.CRIMSON_RED, 1);
-    g.lineBetween(hw - 7, hh - 4, hw + 7, hh + 4);
-    g.lineBetween(hw + 7, hh - 4, hw - 7, hh + 4);
-
+    g.strokeRect(1, 1, w - 2, h - 2);
+    g.lineBetween(10, 6, w - 10, h - 6);
+    g.lineBetween(w - 10, 6, 10, h - 6);
     g.generateTexture('room-unpowered', w, h);
     g.destroy();
   }
 
-  private createCorridorTexture(): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
+  private createDamagedOverlay(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const g = this.add.graphics();
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.beginPath();
-    g.moveTo(hw, 2);
-    g.lineTo(w - 4, hh);
-    g.lineTo(hw, h - 2);
-    g.lineTo(4, hh);
-    g.closePath();
-    g.fillPath();
-    g.lineStyle(2, PALETTE_HEX.SILVER_MIST, 1);
-    g.lineBetween(10, hh, w - 10, hh);
-    g.generateTexture('struct-corridor', w, h);
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 0.25);
+    g.fillRect(0, 0, w, h);
+    g.lineStyle(2, PALETTE_HEX.CRIMSON_RED, 1);
+    g.strokeRect(1, 1, w - 2, h - 2);
+    // 裂紋
+    g.lineBetween(8, 3, 14, 12);
+    g.lineBetween(14, 12, 10, 21);
+    g.lineBetween(28, 6, 23, 16);
+    g.generateTexture('room-damaged', w, h);
     g.destroy();
   }
 
-  private createStairsTexture(): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
+  private createRectOutlineTexture(key: string, color: number, fillAlpha: number): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const g = this.add.graphics();
-    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-    g.beginPath();
-    g.moveTo(hw, 3);
-    g.lineTo(w - 6, hh);
-    g.lineTo(hw, h - 3);
-    g.lineTo(6, hh);
-    g.closePath();
-    g.fillPath();
-    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
-    g.fillRect(hw - 8, hh - 4, 16, 2);
-    g.fillRect(hw - 6, hh - 1, 12, 2);
-    g.fillRect(hw - 4, hh + 2, 8, 2);
-    g.generateTexture('struct-stairs', w, h);
+    g.fillStyle(color, fillAlpha);
+    g.fillRect(1, 1, w - 2, h - 2);
+    g.lineStyle(2, color, 1);
+    g.strokeRect(1, 1, w - 2, h - 2);
+    g.generateTexture(key, w, h);
     g.destroy();
   }
 
-  private createElevatorTexture(): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
-    const g = this.add.graphics();
-    g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
-    g.beginPath();
-    g.moveTo(hw, 2);
-    g.lineTo(w - 6, hh);
-    g.lineTo(hw, h - 2);
-    g.lineTo(6, hh);
-    g.closePath();
-    g.fillPath();
-    g.lineStyle(2, PALETTE_HEX.CYBER_CYAN, 1);
-    g.strokePath();
-    g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
-    g.fillRect(hw - 3, hh - 4, 6, 8);
-    g.generateTexture('struct-elevator', w, h);
-    g.destroy();
+  /**
+   * 5 種地上偽裝設施像素建築（40x56，嚴格 16 色）
+   */
+  private createSurfaceFacilityTextures(): void {
+    const w = 40;
+    const h = 56;
+
+    // 1. 百貨店：招牌＋櫥窗＋條紋雨篷＋人流
+    {
+      const g = this.add.graphics();
+      // 屋頂招牌
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(7, 4, 26, 10);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(8, 5, 24, 8);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(11, 7, 4, 4);
+      g.fillRect(18, 7, 4, 4);
+      g.fillRect(25, 7, 4, 4);
+      // 大樓主體
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(3, 13, 34, 43);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(4, 14, 32, 41);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(4, 14, 32, 4);
+      // 上層櫥窗
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(7, 20, 8, 7);
+      g.fillRect(16, 20, 8, 7);
+      g.fillRect(25, 20, 8, 7);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(8, 21, 3, 2);
+      g.fillRect(17, 21, 3, 2);
+      g.fillRect(26, 21, 3, 2);
+      // 紅白條紋遮陽篷
+      for (let x = 5; x < 35; x += 6) {
+        g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+        g.fillRect(x, 30, 3, 4);
+        g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+        g.fillRect(x + 3, 30, 3, 4);
+      }
+      // 地下大櫥窗＋入口
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(6, 36, 9, 10);
+      g.fillRect(25, 36, 9, 10);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(16, 36, 8, 19);
+      // 門口細小人流剪影
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(11, 49, 3, 6);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(27, 49, 3, 6);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(11, 47, 3, 2);
+      g.fillRect(27, 47, 3, 2);
+      g.generateTexture('surf-dept_store', w, h);
+      g.destroy();
+    }
+
+    // 2. 農田：紅頂穀倉＋田壟＋翠綠／金黃作物＋木圍欄
+    {
+      const g = this.add.graphics();
+      // 小穀倉（左後方）
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(3, 22, 16, 18);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(4, 24, 14, 15);
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(2, 21, 18, 4);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(8, 29, 6, 8);
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(10, 31, 2, 6);
+      // 作物田壟（右方＋前景）
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(2, 39, 36, 16);
+      g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
+      g.fillRect(3, 41, 34, 3);
+      g.fillRect(3, 46, 34, 3);
+      g.fillRect(3, 51, 34, 3);
+      // 作物行
+      for (let x = 4; x <= 32; x += 6) {
+        g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+        g.fillRect(x, 37, 4, 4);
+        g.fillRect(x + 1, 42, 4, 4);
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        g.fillRect(x, 47, 4, 4);
+      }
+      // 木圍欄
+      g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+      g.fillRect(20, 34, 18, 2);
+      g.fillRect(21, 32, 2, 7);
+      g.fillRect(28, 32, 2, 7);
+      g.fillRect(35, 32, 2, 7);
+      g.generateTexture('surf-farm', w, h);
+      g.destroy();
+    }
+
+    // 3. 醫院：白色建築＋紅十字標誌＋玻璃窗＋急症入口
+    {
+      const g = this.add.graphics();
+      // 主建築
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(3, 12, 34, 44);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(4, 13, 32, 42);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(4, 13, 32, 4);
+      // 顯眼紅十字標誌（頂部中央）
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(18, 17, 4, 12);
+      g.fillRect(14, 21, 12, 4);
+      // 病房窗戶
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(6, 20, 6, 6);
+      g.fillRect(28, 20, 6, 6);
+      g.fillRect(6, 31, 6, 6);
+      g.fillRect(14, 31, 12, 6);
+      g.fillRect(28, 31, 6, 6);
+      // 入口雨篷＋大門
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(12, 41, 16, 3);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(15, 44, 10, 11);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(17, 46, 6, 7);
+      g.generateTexture('surf-hospital', w, h);
+      g.destroy();
+    }
+
+    // 4. 放送局：演播室＋高聳天線塔＋發射訊號波＋紅閃燈
+    {
+      const g = this.add.graphics();
+      // 天線塔訊號波
+      g.lineStyle(1, PALETTE_HEX.CYBER_CYAN, 1);
+      g.strokeCircle(20, 7, 5);
+      g.lineStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9);
+      g.strokeCircle(20, 7, 9);
+      // 高聳鐵塔
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(18, 4, 4, 4);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(19, 8, 2, 24);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(16, 15, 8, 2);
+      g.fillRect(14, 22, 12, 2);
+      g.fillRect(12, 29, 16, 2);
+      g.lineStyle(1, PALETTE_HEX.SILVER_MIST, 1);
+      g.lineBetween(19, 9, 12, 32);
+      g.lineBetween(20, 9, 28, 32);
+      // 放送局大樓底座
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(4, 31, 32, 25);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(5, 32, 30, 23);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(8, 36, 24, 6);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(8, 45, 8, 4);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(20, 45, 10, 10);
+      g.generateTexture('surf-broadcast', w, h);
+      g.destroy();
+    }
+
+    // 5. 溫泉：傳統瓦頂木亭＋岩石溫泉池＋升起蒸氣
+    {
+      const g = this.add.graphics();
+      // 升起嘅白色蒸氣
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.9);
+      g.fillRect(11, 8, 3, 6);
+      g.fillRect(13, 12, 3, 5);
+      g.fillRect(24, 6, 3, 7);
+      g.fillRect(22, 11, 3, 5);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.8);
+      g.fillRect(17, 13, 3, 6);
+      // 和風瓦頂涼亭
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(2, 22, 36, 7);
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(4, 23, 32, 5);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(8, 19, 24, 4);
+      // 木柱
+      g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
+      g.fillRect(6, 29, 4, 15);
+      g.fillRect(30, 29, 4, 15);
+      // 暖簾（紅色溫泉布簾）
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(13, 29, 14, 7);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(17, 31, 6, 3);
+      // 岩石浴池＋青藍溫泉水
+      g.fillStyle(PALETTE_HEX.ROCK_DARK, 1);
+      g.fillRect(2, 42, 36, 14);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(4, 41, 8, 6);
+      g.fillRect(28, 41, 8, 6);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(7, 45, 26, 8);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(10, 47, 8, 2);
+      g.fillRect(22, 49, 7, 2);
+      g.generateTexture('surf-onsen', w, h);
+      g.destroy();
+    }
+  }
+
+  /**
+   * 5 種防禦砲台像素圖（40x56，嚴格 16 色）
+   */
+  private createTurretTextures(): void {
+    const w = 40;
+    const h = 56;
+
+    // 1. 機槍塔：裝甲碉堡底座＋雙管機槍＋彈鏈
+    {
+      const g = this.add.graphics();
+      // 底座碉堡
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(5, 37, 30, 19);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(6, 38, 28, 17);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(8, 40, 24, 5);
+      // 旋轉砲塔頭
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(10, 26, 18, 12);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(12, 28, 14, 8);
+      // 雙管機槍斜指右上
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(24, 24, 14, 3);
+      g.fillRect(24, 29, 14, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(36, 24, 3, 3);
+      // 橙色彈鏈
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(8, 32, 4, 8);
+      g.generateTexture('turret-machine_gun', w, h);
+      g.destroy();
+    }
+
+    // 2. 鐳射槍塔：科技底座＋發光青色聚能鏡＋能量線圈
+    {
+      const g = this.add.graphics();
+      // 底座
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(6, 38, 28, 18);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(7, 39, 26, 16);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(10, 44, 20, 3);
+      // 能量支柱＋線圈
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(15, 24, 10, 15);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(13, 27, 14, 2);
+      g.fillRect(13, 32, 14, 2);
+      // 鐳射發射鏡頭
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(11, 14, 18, 12);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(13, 16, 14, 8);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(16, 18, 8, 4);
+      // 預備光束尖端
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.9);
+      g.fillRect(27, 18, 11, 3);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(27, 19, 9, 1);
+      g.generateTexture('turret-laser', w, h);
+      g.destroy();
+    }
+
+    // 3. 導彈塔：重裝發射井＋紅金彈頭導彈巢
+    {
+      const g = this.add.graphics();
+      // 底座
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(4, 38, 32, 18);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(5, 39, 30, 16);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(7, 50, 26, 3);
+      // 導彈發射箱
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(7, 18, 26, 21);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(8, 19, 24, 19);
+      // 4 枚紅頭導彈
+      const slots: Array<[number, number]> = [
+        [11, 21],
+        [22, 21],
+        [11, 30],
+        [22, 30],
+      ];
+      for (const [mx, my] of slots) {
+        g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+        g.fillRect(mx - 1, my - 1, 8, 7);
+        g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+        g.fillRect(mx, my, 6, 5);
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        g.fillRect(mx + 2, my + 1, 2, 2);
+      }
+      // 頂部雷達天線
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(19, 11, 2, 7);
+      g.fillRect(15, 11, 10, 2);
+      g.generateTexture('turret-missile', w, h);
+      g.destroy();
+    }
+
+    // 4. 鑽地彈塔：巨型炮管朝天＋紫色重型穩定架＋鑽頭彈
+    {
+      const g = this.add.graphics();
+      // 重型底座＋穩定腳
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(3, 40, 34, 16);
+      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      g.fillRect(4, 41, 32, 14);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(7, 43, 26, 6);
+      // 垂直朝天巨炮管
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(13, 12, 14, 30);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(14, 13, 12, 28);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(16, 13, 4, 28);
+      // 炮口朝天露出金色鑽頭彈尖
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(16, 7, 8, 6);
+      g.fillRect(18, 3, 4, 4);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(19, 2, 2, 3);
+      // 兩側液壓支架
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(8, 30, 5, 11);
+      g.fillRect(27, 30, 5, 11);
+      g.generateTexture('turret-drill_bomb', w, h);
+      g.destroy();
+    }
+
+    // 5. 防護場：紫色核心塔＋半圓青色能量防護罩
+    {
+      const g = this.add.graphics();
+      // 半圓能量罩
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.25);
+      g.fillCircle(20, 42, 18);
+      g.lineStyle(2, PALETTE_HEX.CYBER_CYAN, 0.95);
+      g.strokeCircle(20, 42, 17);
+      g.lineStyle(1, PALETTE_HEX.PURE_WHITE, 0.85);
+      g.strokeCircle(20, 42, 14);
+      // 發射塔底座
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(11, 40, 18, 16);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(12, 41, 16, 14);
+      // 能量柱＋發光球核
+      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      g.fillRect(16, 28, 8, 14);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(15, 22, 10, 8);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(18, 24, 4, 4);
+      g.generateTexture('turret-shield', w, h);
+      g.destroy();
+    }
+  }
+
+  /**
+   * 地面空地裝飾（樹、路燈、圍欄）＋中央秘密基地偽裝入口
+   */
+  private createSurfaceDecorTextures(): void {
+    const w = 40;
+    const h = 56;
+
+    // 空地 0：像素大樹＋木欄
+    {
+      const g = this.add.graphics();
+      // 樹幹
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(12, 40, 5, 15);
+      // 樹冠
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(6, 25, 17, 16);
+      g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+      g.fillRect(7, 26, 15, 14);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.6);
+      g.fillRect(9, 28, 5, 4);
+      // 圍欄
+      g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+      g.fillRect(24, 47, 14, 2);
+      g.fillRect(26, 44, 2, 11);
+      g.fillRect(34, 44, 2, 11);
+      g.generateTexture('surf-empty-0', w, h);
+      g.destroy();
+    }
+
+    // 空地 1：路燈＋草叢
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(22, 26, 3, 29);
+      g.fillRect(17, 26, 8, 2);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(16, 28, 4, 3);
+      g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+      g.fillRect(5, 46, 12, 9);
+      g.fillRect(29, 48, 8, 7);
+      g.generateTexture('surf-empty-1', w, h);
+      g.destroy();
+    }
+
+    // 空地 2：雙樹＋鐵柵
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
+      g.fillRect(10, 44, 4, 11);
+      g.fillRect(28, 42, 4, 13);
+      g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+      g.fillRect(5, 32, 14, 13);
+      g.fillRect(23, 28, 14, 15);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(2, 50, 36, 2);
+      g.generateTexture('surf-empty-2', w, h);
+      g.destroy();
+    }
+
+    // 基地中央地面入口（80x56 佔兩格寬，偽裝機庫／升降門）
+    {
+      const g = this.add.graphics();
+      // 兩側小樹
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(6, 42, 4, 13);
+      g.fillRect(70, 42, 4, 13);
+      g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+      g.fillRect(2, 31, 12, 12);
+      g.fillRect(66, 31, 12, 12);
+      // 偽裝司令入口閘門
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(18, 34, 44, 22);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(19, 35, 42, 20);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(22, 38, 36, 4);
+      // 黃黑警戒條＋秘密閘門
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(24, 44, 32, 2);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(28, 46, 24, 9);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(38, 40, 4, 2);
+      g.generateTexture('surf-entrance', 80, h);
+      g.destroy();
+    }
   }
 
   private createTreasureIconTexture(): void {
@@ -377,26 +958,6 @@ export class BootScene extends Phaser.Scene {
     g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
     g.fillRect(7, 8, 2, 1);
     g.generateTexture('icon-treasure', 16, 16);
-    g.destroy();
-  }
-
-  private createIsoOutlineTexture(key: string, color: number, fillAlpha: number): void {
-    const w = GAME_CONSTANTS.TILE_WIDTH;
-    const h = GAME_CONSTANTS.TILE_HEIGHT;
-    const hw = w / 2;
-    const hh = h / 2;
-    const g = this.add.graphics();
-    g.fillStyle(color, fillAlpha);
-    g.beginPath();
-    g.moveTo(hw, 1);
-    g.lineTo(w - 1, hh);
-    g.lineTo(hw, h - 1);
-    g.lineTo(1, hh);
-    g.closePath();
-    g.fillPath();
-    g.lineStyle(2, color, 1);
-    g.strokePath();
-    g.generateTexture(key, w, h);
     g.destroy();
   }
 }
