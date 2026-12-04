@@ -406,7 +406,13 @@ export class BaseScene extends Phaser.Scene {
       if (res.id === 'res_ammo_mg') this.personnelSystem.applyResearchBuff(3, 0, 0);
       else if (res.id === 'res_giant_armor') this.personnelSystem.applyResearchBuff(6, 4, 0);
       else if (res.id === 'res_apex_99') this.personnelSystem.applyResearchBuff(20, 15, 30);
-      this.lastMessage = `🔬 研究完成：【${res.name}】— ${res.rewardSummary}！`;
+      if (res.unlockUnitId) {
+        const rec = this.personnelSystem.recruitExpandedUnit(res.unlockUnitId);
+        this.syncPersonnelToEconomy();
+        this.lastMessage = `🔬 研究完成：【${res.name}】— ${rec.message}`;
+      } else {
+        this.lastMessage = `🔬 研究完成：【${res.name}】— ${res.rewardSummary}！`;
+      }
       audioSystem.playSfx('victory');
     }
 
@@ -492,8 +498,9 @@ export class BaseScene extends Phaser.Scene {
 
   private tryTriggerDailyEvent(day: number): string | null {
     if (this.firedEventDays.has(day)) return null;
-    const fixed = EVENT_POOL.find((e) => e.triggerDay === day);
-    const randomPool = EVENT_POOL.filter((e) => !e.triggerDay);
+    const eligible = EVENT_POOL.filter((e) => (e.minMission ?? 1) <= this.missionId);
+    const fixed = eligible.find((e) => e.triggerDay === day);
+    const randomPool = eligible.filter((e) => !e.triggerDay);
     const chosen =
       fixed ??
       (this.rng() < 0.25
@@ -515,6 +522,10 @@ export class BaseScene extends Phaser.Scene {
     }
     if (chosen.recruitsDoctor) {
       this.personnelSystem.recruitProfessor('投靠原創教授');
+    }
+    if (chosen.recruitUnitId) {
+      this.personnelSystem.recruitExpandedUnit(chosen.recruitUnitId);
+      this.syncPersonnelToEconomy();
     }
 
     return `📢 事件【${chosen.title}】：${chosen.description}`;
@@ -763,7 +774,19 @@ export class BaseScene extends Phaser.Scene {
         this.personnelSystem.recruitProfessor('被拐教授');
         this.syncPersonnelToEconomy();
       }
-      if (res.enemyWeakened) this.sabotageBonus += 2;
+      if (res.enemyWeakened) {
+        this.sabotageBonus += 2;
+        // 諜報作戰成功時，有機會招募 R1 諜報反派（綠魔／洛基）
+        const espIds = ['villain_green_goblin', 'villain_loki'];
+        for (const eid of espIds) {
+          const rec = this.personnelSystem.recruitExpandedUnit(eid);
+          if (rec.ok) {
+            this.syncPersonnelToEconomy();
+            res.message = `${res.message} ${rec.message}`;
+            break;
+          }
+        }
+      }
       audioSystem.playSfx('treasure');
     } else {
       audioSystem.playSfx('alert');
@@ -1456,7 +1479,16 @@ export class BaseScene extends Phaser.Scene {
         this.spawnPixelBurst(tile.tx, tile.ty, 'fx-dirt', 6);
         audioSystem.playSfx('dig');
         if (res.fundsDelta) this.economySystem.addFunds(res.fundsDelta);
-        if (res.treasureFound) this.spawnTreasureEffect(tile.tx, tile.ty);
+        if (res.treasureFound) {
+          this.spawnTreasureEffect(tile.tx, tile.ty);
+          if (res.treasureFound.recruitUnitId) {
+            const rec = this.personnelSystem.recruitExpandedUnit(res.treasureFound.recruitUnitId);
+            if (rec.ok) {
+              this.syncPersonnelToEconomy();
+              res.message = `${res.message} ${rec.message}`;
+            }
+          }
+        }
       }
       this.lastMessage = res.message;
       this.emitHudState();

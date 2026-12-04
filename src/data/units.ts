@@ -28,6 +28,8 @@ export interface TransformationSpec {
   label: string; // 正義方「變身」／惡方「再改造」
 }
 
+export type AcquireMethod = 'starter' | 'research' | 'espionage' | 'treasure' | 'event';
+
 export interface UnitDefinition {
   id: string;
   name: string;
@@ -42,6 +44,9 @@ export interface UnitDefinition {
   atk: number;
   def: number;
   special: number;
+  specialName?: string;
+  acquireMethod?: AcquireMethod;
+  unlockMission?: number;
   hireCost: number;
   personality: PersonalityTier;
   doctorWeight?: number;
@@ -599,3 +604,222 @@ export function getRosterByFaction(faction: FactionId): UnitDefinition[] {
 }
 
 export const INITIAL_UNITS: UnitDefinition[] = [...JUSTICE_UNITS];
+
+/**
+ * R1 角色擴充：正派 5 名英雄（H01–H05）＋邪派 5 名反派（V01–V05）
+ * 嚴格沿用 UnitDefinition，現有 10 名基礎角色數據不變。
+ */
+export const R1_HERO_UNITS: UnitDefinition[] = [
+  {
+    id: 'hero_wolverine',
+    name: '金剛狼',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'none',
+    speed: 'fast',
+    level: 2,
+    maxHp: 128,
+    atk: 52,
+    def: 28,
+    special: 80,
+    specialName: '鋼爪・亂舞',
+    acquireMethod: 'treasure',
+    unlockMission: 1,
+    hireCost: 1200,
+    personality: 'good',
+  },
+  {
+    id: 'hero_iron_man',
+    name: '鐵甲奇俠',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'light',
+    speed: 'fast',
+    level: 2,
+    maxHp: 118,
+    atk: 50,
+    def: 32,
+    special: 84,
+    specialName: '荷電粒子砲',
+    acquireMethod: 'research',
+    unlockMission: 1,
+    hireCost: 1500,
+    personality: 'good',
+  },
+  {
+    id: 'hero_spider_man',
+    name: '蜘蛛俠',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'wind',
+    speed: 'superfast',
+    level: 2,
+    maxHp: 104,
+    atk: 46,
+    def: 24,
+    special: 76,
+    specialName: '蛛網・天羅',
+    acquireMethod: 'espionage',
+    unlockMission: 1,
+    hireCost: 1000,
+    personality: 'best',
+  },
+  {
+    id: 'hero_hulk',
+    name: '浩克',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'earth',
+    speed: 'normal',
+    level: 3,
+    maxHp: 140,
+    atk: 56,
+    def: 34,
+    special: 86,
+    specialName: '大地・崩擊',
+    acquireMethod: 'event',
+    unlockMission: 2,
+    hireCost: 1800,
+    personality: 'normal',
+  },
+  {
+    id: 'hero_captain_america',
+    name: '美國隊長',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'light',
+    speed: 'fast',
+    level: 2,
+    maxHp: 124,
+    atk: 48,
+    def: 34,
+    special: 78,
+    specialName: '星盾・迴旋',
+    acquireMethod: 'research',
+    unlockMission: 1,
+    hireCost: 1200,
+    personality: 'best',
+  },
+];
+
+export const R1_VILLAIN_UNITS: UnitDefinition[] = [
+  {
+    id: 'villain_thanos',
+    name: '薩諾斯',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'dark',
+    speed: 'normal',
+    level: 3,
+    maxHp: 140,
+    atk: 56,
+    def: 36,
+    special: 88,
+    specialName: '紫曜・響指',
+    acquireMethod: 'event',
+    unlockMission: 5,
+    hireCost: 2200,
+    personality: 'worst',
+  },
+  {
+    id: 'villain_green_goblin',
+    name: '綠魔',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'wind',
+    speed: 'superfast',
+    level: 2,
+    maxHp: 108,
+    atk: 48,
+    def: 22,
+    special: 78,
+    specialName: '滑翔・爆彈',
+    acquireMethod: 'espionage',
+    unlockMission: 1,
+    hireCost: 1200,
+    personality: 'worst',
+  },
+  {
+    id: 'villain_doctor_doom',
+    name: '末日博士',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'none',
+    speed: 'normal',
+    level: 3,
+    maxHp: 126,
+    atk: 52,
+    def: 34,
+    special: 85,
+    specialName: '鐵面・魔能',
+    acquireMethod: 'research',
+    unlockMission: 3,
+    hireCost: 1800,
+    personality: 'bad',
+  },
+  {
+    id: 'villain_magneto',
+    name: '萬磁王',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'none',
+    speed: 'fast',
+    level: 3,
+    maxHp: 116,
+    atk: 54,
+    def: 28,
+    special: 86,
+    specialName: '磁力・金屬',
+    acquireMethod: 'event',
+    unlockMission: 4,
+    hireCost: 1800,
+    personality: 'bad',
+  },
+  {
+    id: 'villain_loki',
+    name: '洛基',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'dark',
+    speed: 'fast',
+    level: 2,
+    maxHp: 106,
+    atk: 46,
+    def: 24,
+    special: 82,
+    specialName: '詭計・幻象',
+    acquireMethod: 'espionage',
+    unlockMission: 1,
+    hireCost: 1200,
+    personality: 'worst',
+  },
+];
+
+export const R1_ALL_UNITS: UnitDefinition[] = [
+  ...R1_HERO_UNITS,
+  ...R1_VILLAIN_UNITS,
+];
+
+export function findExpandedUnitById(id: string): UnitDefinition | undefined {
+  return R1_ALL_UNITS.find((u) => u.id === id);
+}

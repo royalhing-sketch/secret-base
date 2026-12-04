@@ -1,5 +1,6 @@
 import type { FactionId } from '../data/goods';
 import {
+  findExpandedUnitById,
   getRosterByFaction,
   SQUAD_COMBOS,
   SquadComboDef,
@@ -143,6 +144,54 @@ export class PersonnelSystem {
     };
     this.roster.push(prof);
     return prof;
+  }
+
+  /**
+   * 招募擴充角色（R1 等批次）：避免重複加入，依數據表初始化人員實例
+   */
+  public recruitExpandedUnit(unitId: string): {
+    ok: boolean;
+    unit?: PersonnelInstance;
+    message: string;
+  } {
+    const def = findExpandedUnitById(unitId);
+    if (!def) {
+      return { ok: false, message: `找不到角色定義：${unitId}` };
+    }
+    const existing = this.roster.find((u) => u.id === def.id);
+    if (existing) {
+      return { ok: false, unit: existing, message: `【${def.name}】已經喺基地名單內。` };
+    }
+    const inst: PersonnelInstance = {
+      id: def.id,
+      name: def.name,
+      category: def.category,
+      size: def.size,
+      flying: def.flying,
+      element: def.element,
+      speed: def.speed,
+      level: def.level,
+      hp: def.maxHp,
+      maxHp: def.maxHp,
+      atk: def.atk,
+      def: def.def,
+      special: def.special,
+      hireCost: def.hireCost,
+      personality: def.personality,
+      doctorWeight: def.doctorWeight ?? 0,
+      rebellion: 0,
+      assignedRoomId: null,
+      inSquad: def.category === 'hero',
+      active: true,
+      transformed: false,
+      transformation: def.transformation,
+    };
+    this.roster.push(inst);
+    return {
+      ok: true,
+      unit: inst,
+      message: `新戰力加入：【${def.name}】（必殺：${def.specialName ?? '無'}）已編入基地部隊！`,
+    };
   }
 
   /**

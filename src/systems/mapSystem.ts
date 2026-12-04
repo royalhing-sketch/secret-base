@@ -20,6 +20,7 @@ export interface TreasureReward {
   kind: TreasureKind;
   label: string;
   fundsDelta?: number;
+  recruitUnitId?: string;
 }
 
 export interface MapTile {
@@ -348,8 +349,9 @@ export class MapSystem {
       sampleRock.hiddenTreasure = null;
     }
 
-    // 隨機喺軟土／硬土埋藏寶箱（約 16 個）
+    // 隨機喺軟土／硬土埋藏寶箱（約 16 個，含 R1 寶箱英雄金剛狼）
     let placedSpecial = 1;
+    let placedWolverine = false;
     for (let ty = 1; ty < this.height - 1; ty += 1) {
       for (let tx = 1; tx < this.width - 1; tx += 1) {
         const cell = this.getTile(tx, ty);
@@ -375,10 +377,19 @@ export class MapSystem {
               fundsDelta: amount,
             };
           } else if (roll < 0.88) {
-            const hero =
-              ORIGINAL_HERO_REWARDS[Math.floor(rng() * ORIGINAL_HERO_REWARDS.length)] ??
-              '蒼穹騎士・零（情報）';
-            cell.hiddenTreasure = { kind: 'hero_intel', label: hero };
+            if (!placedWolverine) {
+              placedWolverine = true;
+              cell.hiddenTreasure = {
+                kind: 'hero_intel',
+                label: '金剛狼（X武器檔案・招募）',
+                recruitUnitId: 'hero_wolverine',
+              };
+            } else {
+              const hero =
+                ORIGINAL_HERO_REWARDS[Math.floor(rng() * ORIGINAL_HERO_REWARDS.length)] ??
+                '蒼穹騎士・零（情報）';
+              cell.hiddenTreasure = { kind: 'hero_intel', label: hero };
+            }
           } else {
             const giant =
               ORIGINAL_GIANT_REWARDS[Math.floor(rng() * ORIGINAL_GIANT_REWARDS.length)] ??

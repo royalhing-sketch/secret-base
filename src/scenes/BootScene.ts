@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { GAME_CONSTANTS, PALETTE_HEX } from '../config';
+import { generateR1RosterSprites } from '../graphics/rosterSprites';
 
 /**
  * BootScene（剖面圖 P1 美術版）：
@@ -57,8 +58,9 @@ export class BootScene extends Phaser.Scene {
     this.createTurretTextures();
     this.createSurfaceDecorTextures();
 
-    // 4 格像素角色動畫、32x32 陣營立繪、粒子方塊
+    // 4 格像素角色動畫、32x32 陣營立繪、R1 擴充角色精靈＋動畫＋頭像、粒子方塊
     this.createAnimatedUnitTextures();
+    generateR1RosterSprites(this);
     this.createPortraitTexture('portrait-justice', PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.CRIMSON_RED, PALETTE_HEX.GOLD_BRIGHT);
     this.createPortraitTexture('portrait-evil', PALETTE_HEX.ROYAL_PURPLE, PALETTE_HEX.GOLD_BRIGHT, PALETTE_HEX.CRIMSON_RED);
     this.createParticleTexture('fx-dirt', PALETTE_HEX.EARTH_LIGHT);

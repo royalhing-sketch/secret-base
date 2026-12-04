@@ -15,6 +15,8 @@ export interface ResearchProjectDef {
   cost: number;
   baseHours: number;
   rewardSummary: string;
+  unlockUnitId?: string;
+  minMission?: number;
 }
 
 export const RESEARCH_CATALOG: ResearchProjectDef[] = [
@@ -53,6 +55,40 @@ export const RESEARCH_CATALOG: ResearchProjectDef[] = [
     cost: 5000,
     baseHours: 48,
     rewardSummary: '終極強化：全體英雄／怪人攻防必殺大幅提升',
+  },
+  // R1 角色研發項目
+  {
+    id: 'res_r1_iron_man',
+    name: '動力裝甲研發（鐵甲奇俠）',
+    targetLevel: 12,
+    requiredDoctors: 2,
+    cost: 600,
+    baseHours: 8,
+    rewardSummary: '招募英雄【鐵甲奇俠】（必殺：荷電粒子砲）',
+    unlockUnitId: 'hero_iron_man',
+    minMission: 1,
+  },
+  {
+    id: 'res_r1_captain_america',
+    name: '超級士兵血清（美國隊長）',
+    targetLevel: 12,
+    requiredDoctors: 2,
+    cost: 600,
+    baseHours: 8,
+    rewardSummary: '招募英雄【美國隊長】（必殺：星盾・迴旋）',
+    unlockUnitId: 'hero_captain_america',
+    minMission: 1,
+  },
+  {
+    id: 'res_r1_doctor_doom',
+    name: '拉托維尼亞秘術（末日博士）',
+    targetLevel: 30,
+    requiredDoctors: 3,
+    cost: 1200,
+    baseHours: 12,
+    rewardSummary: '招募反派【末日博士】（必殺：鐵面・魔能）',
+    unlockUnitId: 'villain_doctor_doom',
+    minMission: 3,
   },
 ];
 

@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { PALETTE, PALETTE_HEX } from '../config';
 import { GIANT_WEAPONS } from '../data/giantWeapons';
-import { EVIL_UNITS, JUSTICE_UNITS, SQUAD_COMBOS } from '../data/units';
+import { EVIL_UNITS, JUSTICE_UNITS, R1_HERO_UNITS, R1_VILLAIN_UNITS, SQUAD_COMBOS } from '../data/units';
 import { audioSystem } from '../systems/audioSystem';
 import { RESEARCH_CATALOG } from '../systems/research';
 import type { BaseToolMode, GameSpeedMode, HudStatePayload } from './BaseScene';
@@ -923,12 +923,12 @@ export class UIScene extends Phaser.Scene {
     bg.setInteractive();
     this.bindUiHover(bg);
 
-    const card = this.add.rectangle(0, 0, 620, 410, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 740, 500, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setStrokeStyle(3, PALETTE_HEX.GOLD_BRIGHT, 1);
 
-    const title = this.add.text(0, -176, '📖 原創單位圖鑑（正邪全收錄 — 零授權 IP）', {
+    const title = this.add.text(0, -224, '📖 單位圖鑑（基礎陣容＋R1 擴充 10 名英雄／反派）', {
       fontFamily: 'monospace',
-      fontSize: '15px',
+      fontSize: '14px',
       color: PALETTE.GOLD_BRIGHT,
     });
     title.setOrigin(0.5, 0.5);
@@ -940,43 +940,88 @@ export class UIScene extends Phaser.Scene {
       .map((u) => `${u.name}(攻${u.atk}/防${u.def})`)
       .join('、');
     const giants = GIANT_WEAPONS.map(
-      (g) => `• ${g.name} [${g.flying ? '飛行' : '地面'}] HP${g.maxHp} 攻${g.atk} 防${g.def}`
-    ).join('\n');
+      (g) => `• ${g.name} [${g.flying ? '飛' : '地'}] HP${g.maxHp} 攻${g.atk}`
+    ).join('  ');
     const combos = SQUAD_COMBOS.map(
-      (c) => `• [${c.faction === 'justice' ? '正' : '惡'}] ${c.name}：${c.specialName} (×${c.bonusMultiplier})`
-    ).join('\n');
+      (c) => `[${c.faction === 'justice' ? '正' : '惡'}]${c.name}(×${c.bonusMultiplier})`
+    ).join('  ');
 
     const body = this.add.text(
-      -286,
-      -150,
-      `【正義方英雄】${jHeroes}\n\n` +
-        `【惡方怪人】${eHeroes}\n\n` +
-        `【巨大兵器全套】\n${giants}\n\n` +
-        `【部隊組合技】\n${combos}`,
+      -346,
+      -202,
+      `【初始英雄】${jHeroes}\n` +
+        `【初始怪人】${eHeroes}\n` +
+        `【巨大兵器】${giants}\n` +
+        `【組合技】${combos}`,
       {
         fontFamily: 'monospace',
-        fontSize: '10px',
-        color: PALETTE.PURE_WHITE,
-        wordWrap: { width: 572 },
-        lineSpacing: 3,
+        fontSize: '9px',
+        color: PALETTE.SILVER_MIST,
+        wordWrap: { width: 692 },
+        lineSpacing: 2,
       }
     );
 
-    const closeBtn = this.add.rectangle(0, 174, 140, 30, PALETTE_HEX.CYBER_CYAN, 1);
+    const r1Header = this.add.text(-346, -126, '★ R1 新增正派英雄（H01–H05）                ★ R1 新增邪派反派（V01–V05）', {
+      fontFamily: 'monospace',
+      fontSize: '11px',
+      color: PALETTE.CYBER_CYAN,
+    });
+
+    const methodLabel: Record<string, string> = {
+      research: '研究',
+      espionage: '諜報',
+      treasure: '寶箱',
+      event: '事件',
+    };
+
+    const r1Items: Phaser.GameObjects.GameObject[] = [];
+    const renderColumn = (list: typeof R1_HERO_UNITS, startX: number): void => {
+      list.forEach((u, idx) => {
+        const y = -94 + idx * 56;
+        const rowBg = this.add.rectangle(startX + 165, y + 16, 332, 48, PALETTE_HEX.SLATE_BLUE, 0.55);
+        rowBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.8);
+
+        const portrait = this.add.image(startX + 20, y + 16, `portrait-${u.id}`).setDisplaySize(32, 32);
+        const animSpr = this.add.sprite(startX + 52, y + 16, `sprite-${u.id}-walk-0`).setDisplaySize(24, 24);
+        animSpr.play(`${u.id}-walk`);
+
+        const method = methodLabel[u.acquireMethod ?? 'event'] ?? '事件';
+        const gate = u.unlockMission && u.unlockMission > 1 ? `・關${u.unlockMission}` : '';
+        const info = this.add.text(
+          startX + 70,
+          y - 2,
+          `${u.name} [${u.flying ? '飛行' : '地面'}]  取得:${method}${gate}\n` +
+            `HP${u.maxHp} 攻${u.atk} 防${u.def} 必殺${u.special}「${u.specialName ?? ''}」`,
+          {
+            fontFamily: 'monospace',
+            fontSize: '9px',
+            color: PALETTE.PURE_WHITE,
+            lineSpacing: 3,
+          }
+        );
+        r1Items.push(rowBg, portrait, animSpr, info);
+      });
+    };
+
+    renderColumn(R1_HERO_UNITS, -346);
+    renderColumn(R1_VILLAIN_UNITS, 10);
+
+    const closeBtn = this.add.rectangle(0, 222, 140, 30, PALETTE_HEX.CYBER_CYAN, 1);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     closeBtn.on('pointerdown', () => {
       this.codexOverlay.setVisible(false);
       this.registry.set('pointerOverUI', false);
     });
-    const closeTxt = this.add.text(0, 174, '關閉圖鑑', {
+    const closeTxt = this.add.text(0, 222, '關閉圖鑑', {
       fontFamily: 'monospace',
       fontSize: '12px',
       color: PALETTE.VOID_BLACK,
     });
     closeTxt.setOrigin(0.5, 0.5);
 
-    this.codexOverlay.add([bg, card, title, body, closeBtn, closeTxt]);
+    this.codexOverlay.add([bg, card, title, body, r1Header, ...r1Items, closeBtn, closeTxt]);
   }
 
   private createBankruptOverlay(): void {
