@@ -225,7 +225,16 @@ export class BaseScene extends Phaser.Scene {
   private surfaceBgLayer!: Phaser.GameObjects.Container;
   private surfaceObjectLayer!: Phaser.GameObjects.Container;
   private roomVisualLayer!: Phaser.GameObjects.Container;
+  private staffLayer!: Phaser.GameObjects.Container;
+  private ambientStaff: Array<{
+    sprite: Phaser.GameObjects.Image;
+    ty: number;
+    dir: 1 | -1;
+    speed: number;
+    pauseMs: number;
+  }> = [];
   private lastFarmVisualSig = -1;
+  private viewingSurface = false;
 
   private hoverMarker!: Phaser.GameObjects.Image;
   private targetMarker!: Phaser.GameObjects.Image;
@@ -315,6 +324,10 @@ export class BaseScene extends Phaser.Scene {
     this.roomVisualLayer = this.add.container(0, 0);
     this.roomVisualLayer.setDepth(4000);
 
+    this.staffLayer = this.add.container(0, 0);
+    this.staffLayer.setDepth(4600);
+    this.spawnAmbientStaff();
+
     this.createMarkers();
     this.createTestUnit();
     this.setupCamera();
@@ -362,6 +375,10 @@ export class BaseScene extends Phaser.Scene {
         this.rebuildRoomVisuals();
       }
       this.emitHudState();
+    }
+
+    if (!this.inBattle) {
+      this.updateAmbientStaff(delta);
     }
 
     this.testUnit.setDepth(this.testUnit.y + 5000);
@@ -937,6 +954,27 @@ export class BaseScene extends Phaser.Scene {
     const nextId = Math.min(5, this.missionId + 1);
     this.scene.restart({ faction: this.faction, missionId: nextId });
   };
+  private readonly onToggleSurfaceCamera = (): void => {
+    this.viewingSurface = !this.viewingSurface;
+    const cam = this.cameras.main;
+    const totalW = this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    if (this.viewingSurface) {
+      cam.pan(
+        this.mapOriginX + totalW / 2,
+        this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + 60,
+        350,
+        'Sine.easeInOut'
+      );
+    } else {
+      const center = crossTileToWorld(
+        this.unitTile.tx,
+        this.unitTile.ty,
+        this.mapOriginX,
+        this.mapOriginY
+      );
+      cam.pan(center.x, center.y, 350, 'Sine.easeInOut');
+    }
+  };
 
   private setupUiBridge(): void {
     this.game.events.on('hud:request', this.onHudRequest);
@@ -968,6 +1006,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('save:import', this.onImportSave);
     this.game.events.on('game:restart', this.onGameRestart);
     this.game.events.on('mission:next', this.onNextMission);
+    this.game.events.on('camera:toggleSurface', this.onToggleSurfaceCamera);
   }
 
   private teardownUiBridge(): void {
@@ -1000,6 +1039,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('save:import', this.onImportSave);
     this.game.events.off('game:restart', this.onGameRestart);
     this.game.events.off('mission:next', this.onNextMission);
+    this.game.events.off('camera:toggleSurface', this.onToggleSurfaceCamera);
   }
 
   private getGeologyTextureKey(geology: GeologyType): string {
@@ -1054,49 +1094,55 @@ export class BaseScene extends Phaser.Scene {
     const oy = this.mapOriginY;
 
     const g = this.add.graphics();
-    // 天空分層（嚴格 16 色）
+    // 路線 A 沉實工業陰天山谷背景（取代過於卡通嘅亮藍天）
     g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.fillRect(ox, oy, totalW, 14);
-    g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
-    g.fillRect(ox, oy + 14, totalW, surfH - 26);
-    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.35);
-    g.fillRect(ox, oy + surfH - 24, totalW, 12);
+    g.fillRect(ox, oy, totalW, 22);
+    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+    g.fillRect(ox, oy + 22, totalW, surfH - 42);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.55);
+    g.fillRect(ox, oy + surfH - 36, totalW, 20);
 
-    // 像素白雲
-    const cloudXs = [45, 195, 350, 540, 710, 865];
-    for (let i = 0; i < cloudXs.length; i += 1) {
-      const cx = ox + cloudXs[i]!;
-      const cy = oy + (i % 2 === 0 ? 18 : 26);
-      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
-      g.fillRect(cx - 4, cy + 5, 44, 5);
-      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
-      g.fillRect(cx, cy, 36, 7);
-      g.fillRect(cx + 8, cy - 4, 18, 5);
+    // 遠景山脈與工業設施輪廓
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.72);
+    for (let x = 0; x < totalW; x += 96) {
+      const hillH = 18 + ((x * 7) % 20);
+      g.fillRect(ox + x, oy + surfH - 18 - hillH, 76, hillH);
     }
-
-    // 遠景山丘與城市輪廓剪影
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.75);
-    for (let x = 0; x < totalW; x += 64) {
-      const hillH = 12 + ((x * 7) % 14);
-      g.fillRect(ox + x, oy + surfH - 12 - hillH, 48, hillH);
-    }
-    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.75);
-    for (let x = 24; x < totalW; x += 96) {
-      g.fillRect(ox + x, oy + surfH - 22, 16, 10);
-      g.fillRect(ox + x + 18, oy + surfH - 26, 12, 14);
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.45);
+    for (let x = 36; x < totalW; x += 144) {
+      g.fillRect(ox + x, oy + surfH - 34, 24, 16);
+      g.fillRect(ox + x + 28, oy + surfH - 40, 18, 22);
     }
 
-    // 地面草地帶與表土分界（地上／地下一眼分清）
-    g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
-    g.fillRect(ox, oy + surfH - 12, totalW, 5);
-    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.55);
-    for (let x = 8; x < totalW; x += 28) {
-      g.fillRect(ox + x, oy + surfH - 11, 6, 2);
-    }
-    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
-    g.fillRect(ox, oy + surfH - 7, totalW, 3);
+    // 左右山坡土堤斜坡（呼應路線 A 秘密基地藏於山谷感）
+    g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+    g.fillTriangle(ox, oy, ox + tw * 2.5, oy + surfH - 16, ox, oy + surfH - 16);
+    g.fillTriangle(
+      ox + totalW,
+      oy,
+      ox + totalW - tw * 2.5,
+      oy + surfH - 16,
+      ox + totalW,
+      oy + surfH - 16
+    );
+    g.fillStyle(PALETTE_HEX.EARTH_MID, 0.8);
+    g.fillTriangle(ox, oy + 12, ox + tw * 2.2, oy + surfH - 16, ox, oy + surfH - 16);
+    g.fillTriangle(
+      ox + totalW,
+      oy + 12,
+      ox + totalW - tw * 2.2,
+      oy + surfH - 16,
+      ox + totalW,
+      oy + surfH - 16
+    );
+
+    // 沉實地面草皮與厚表土層（地上／地下清晰分界）
+    g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 0.85);
+    g.fillRect(ox, oy + surfH - 16, totalW, 5);
     g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
-    g.fillRect(ox, oy + surfH - 4, totalW, 2);
+    g.fillRect(ox, oy + surfH - 11, totalW, 5);
+    g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+    g.fillRect(ox, oy + surfH - 6, totalW, 4);
     g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
     g.fillRect(ox, oy + surfH - 2, totalW, 2);
 
@@ -1166,8 +1212,9 @@ export class BaseScene extends Phaser.Scene {
       this.economySystem.state.farmQueue.length;
 
     // 左側邊緣樹（tx = 0）與右側邊緣樹（tx = 23）
-    const leftEdgeTree = this.add.image(ox + tw * 0.5, groundY, 'surf-empty-0').setOrigin(0.5, 1);
-    const rightEdgeTree = this.add.image(ox + tw * 23.5, groundY, 'surf-empty-2').setOrigin(0.5, 1);
+    const surfScale = 1.45;
+    const leftEdgeTree = this.add.image(ox + tw * 0.5, groundY, 'surf-empty-0').setOrigin(0.5, 1).setScale(surfScale);
+    const rightEdgeTree = this.add.image(ox + tw * 23.5, groundY, 'surf-empty-2').setOrigin(0.5, 1).setScale(surfScale);
     this.surfaceObjectLayer.add([leftEdgeTree, rightEdgeTree]);
 
     // 左區 10 個地上設施位（tx = 1..10）
@@ -1175,7 +1222,7 @@ export class BaseScene extends Phaser.Scene {
       const cx = ox + (1 + slot) * tw + tw / 2;
       const entry = surfaceEntries[slot];
       if (entry) {
-        const img = this.add.image(cx, groundY, `surf-${entry.type}`).setOrigin(0.5, 1);
+        const img = this.add.image(cx, groundY, `surf-${entry.type}`).setOrigin(0.5, 1).setScale(surfScale);
         if (entry.constructing) {
           img.setAlpha(0.7);
         }
@@ -1184,20 +1231,20 @@ export class BaseScene extends Phaser.Scene {
           : SURFACE_SHORT_LABEL[entry.type];
         const lbl = this.add.text(cx, groundY + 1, badgeText, {
           fontFamily: 'monospace',
-          fontSize: '9px',
+          fontSize: '10px',
           color: entry.constructing ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE,
           backgroundColor: PALETTE.VOID_BLACK,
-          padding: { x: 2, y: 0 },
+          padding: { x: 3, y: 0 },
         }).setOrigin(0.5, 0);
         this.surfaceObjectLayer.add([img, lbl]);
       } else {
-        const decor = this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1);
+        const decor = this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1).setScale(surfScale);
         this.surfaceObjectLayer.add(decor);
       }
     }
 
     // 中央基地秘密入口（tx = 11..12）
-    const entrance = this.add.image(ox + 12 * tw, groundY, 'surf-entrance').setOrigin(0.5, 1);
+    const entrance = this.add.image(ox + 12 * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
     this.surfaceObjectLayer.add(entrance);
 
     // 右區 10 個砲台位（tx = 13..22）
@@ -1205,17 +1252,17 @@ export class BaseScene extends Phaser.Scene {
       const cx = ox + (13 + slot) * tw + tw / 2;
       const turret = this.facilitySystem.turrets[slot];
       if (turret) {
-        const img = this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1);
+        const img = this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
         const lbl = this.add.text(cx, groundY + 1, TURRET_SHORT_LABEL[turret.type], {
           fontFamily: 'monospace',
-          fontSize: '9px',
+          fontSize: '10px',
           color: PALETTE.CYBER_CYAN,
           backgroundColor: PALETTE.VOID_BLACK,
-          padding: { x: 2, y: 0 },
+          padding: { x: 3, y: 0 },
         }).setOrigin(0.5, 0);
         this.surfaceObjectLayer.add([img, lbl]);
       } else {
-        const decor = this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1);
+        const decor = this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1).setScale(surfScale);
         this.surfaceObjectLayer.add(decor);
       }
     }
@@ -1442,6 +1489,61 @@ export class BaseScene extends Phaser.Scene {
     this.targetMarker.setDepth(8999);
   }
 
+  private spawnAmbientStaff(): void {
+    this.staffLayer.removeAll(true);
+    this.ambientStaff = [];
+
+    const keys = ['staff-worker', 'staff-scientist', 'staff-guard'];
+    const floors = [11, 12, 13, 11, 12, 13];
+    for (let i = 0; i < floors.length; i += 1) {
+      const ty = floors[i]!;
+      const tx = 11 + (i % 3);
+      const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+      const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
+      const spr = this.add.image(
+        pos.x + (i % 2 === 0 ? -12 : 12),
+        floorY,
+        keys[i % keys.length]!
+      );
+      spr.setOrigin(0.5, 1);
+      spr.setScale(1.25);
+      this.staffLayer.add(spr);
+      this.ambientStaff.push({
+        sprite: spr,
+        ty,
+        dir: i % 2 === 0 ? 1 : -1,
+        speed: 22 + (i % 3) * 8,
+        pauseMs: i * 400,
+      });
+    }
+  }
+
+  private updateAmbientStaff(delta: number): void {
+    const dt = delta / 1000;
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    for (const agent of this.ambientStaff) {
+      if (agent.pauseMs > 0) {
+        agent.pauseMs -= delta;
+        continue;
+      }
+      const nextX = agent.sprite.x + agent.dir * agent.speed * dt;
+      const lookAheadX = nextX + agent.dir * 12;
+      const nextTx = Math.floor((lookAheadX - this.mapOriginX) / tw);
+      if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+        agent.sprite.x = nextX;
+        agent.sprite.setFlipX(agent.dir < 0);
+        // 偶爾停低模擬操作儀器
+        if (this.rng() < 0.004) {
+          agent.pauseMs = 900 + this.rng() * 1400;
+        }
+      } else {
+        agent.dir = agent.dir === 1 ? -1 : 1;
+        agent.sprite.setFlipX(agent.dir < 0);
+        agent.pauseMs = 500 + this.rng() * 800;
+      }
+    }
+  }
+
   private createTestUnit(): void {
     const startPos = crossTileToWorld(
       this.unitTile.tx,
@@ -1450,35 +1552,28 @@ export class BaseScene extends Phaser.Scene {
       this.mapOriginY
     );
     const useWolv = this.textures.exists('sprite-wolverine-art');
+    const floorY = startPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
     this.testUnit = this.add.sprite(
       startPos.x,
-      startPos.y + 14,
+      floorY,
       useWolv ? 'sprite-wolverine-art' : 'unit-test-0'
     );
     this.testUnit.setOrigin(0.5, 1);
     this.testUnit.setDepth(this.testUnit.y + 5000);
     if (useWolv) {
-      this.testUnit.setDisplaySize(34, 34);
+      this.testUnit.setDisplaySize(44, 44);
     } else {
       this.testUnit.play('unit-idle');
     }
   }
 
   private setupCamera(): void {
-    const totalW = this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
-    const totalH =
-      GAME_CONSTANTS.SURFACE_STRIP_HEIGHT +
-      this.mapSystem.height * GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    // 路線 A 微縮模型近距離鏡頭：1:1 清晰像素比例，默認聚焦起手地下基地 (12, 12)
+    const startCenter = crossTileToWorld(12, 12, this.mapOriginX, this.mapOriginY);
     const cam = this.cameras.main;
-
-    // 按桌面中間可視區域計預設 zoom，確保地面帶＋地下剖面一開波睇得晒
-    const availW = Math.max(480, this.scale.width - 440);
-    const availH = Math.max(360, this.scale.height - 100);
-    const fitZoom = Math.min(availW / totalW, availH / totalH);
-    const defaultZoom = Phaser.Math.Clamp(Number(fitZoom.toFixed(2)), 0.72, 1.15);
-
-    cam.setZoom(defaultZoom);
-    cam.centerOn(this.mapOriginX + totalW / 2, this.mapOriginY + totalH / 2);
+    this.viewingSurface = false;
+    cam.setZoom(1.0);
+    cam.centerOn(startCenter.x, startCenter.y);
   }
 
   private setupInput(): void {
@@ -1568,7 +1663,7 @@ export class BaseScene extends Phaser.Scene {
       (_p: Phaser.Input.Pointer, _o: Phaser.GameObjects.GameObject[], _dx: number, deltaY: number) => {
         if (this.inBattle) return;
         const cam = this.cameras.main;
-        cam.setZoom(Phaser.Math.Clamp(cam.zoom - deltaY * 0.001, 0.6, 2.2));
+        cam.setZoom(Phaser.Math.Clamp(cam.zoom - deltaY * 0.001, 0.38, 2.0));
       }
     );
   }
@@ -1736,17 +1831,18 @@ export class BaseScene extends Phaser.Scene {
       this.moveTween = null;
     }
 
+    const floorY = targetWorld.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
     const dist = Phaser.Math.Distance.Between(
       this.testUnit.x,
       this.testUnit.y,
       targetWorld.x,
-      targetWorld.y + 14
+      floorY
     );
     const duration = Math.max(120, Math.min(1200, (dist / 180) * 1000));
     this.moveTween = this.tweens.add({
       targets: this.testUnit,
       x: targetWorld.x,
-      y: targetWorld.y + 14,
+      y: floorY,
       duration,
       ease: 'Sine.easeInOut',
       onComplete: () => {

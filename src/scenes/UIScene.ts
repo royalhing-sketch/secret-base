@@ -26,14 +26,14 @@ const STRUCTURE_LABELS: Record<StructureType, string> = {
 type RightTabId = 'build' | 'surface' | 'research' | 'giants' | 'strategy';
 
 const BASE_TOOLS: Array<{ tool: BaseToolMode; label: string }> = [
-  { tool: 'move', label: '[1] 移動單位' },
-  { tool: 'dig', label: '[2] 挖地' },
-  { tool: 'corridor', label: '[3] 通路 (0萬)' },
-  { tool: 'stairs', label: '[4] 樓梯 (10萬)' },
-  { tool: 'elevator', label: '[5] 電梯 (100萬)' },
-  { tool: 'repair', label: '[R] 修理（半價）' },
-  { tool: 'demolish', label: '[X] 削除房／陷阱' },
-  { tool: 'damage_test', label: '[T] 模擬受損' },
+  { tool: 'move', label: '[1]移' },
+  { tool: 'dig', label: '[2]挖地' },
+  { tool: 'corridor', label: '[3]通路' },
+  { tool: 'stairs', label: '[4]樓梯' },
+  { tool: 'elevator', label: '[5]電梯' },
+  { tool: 'repair', label: '[R]修' },
+  { tool: 'demolish', label: '[X]拆' },
+  { tool: 'damage_test', label: '[T]傷' },
 ];
 
 const ALL_ROOM_TOOLS: Array<{ tool: BaseToolMode; label: string }> = [
@@ -68,8 +68,16 @@ const SPEED_BUTTONS: Array<{ mode: GameSpeedMode; label: string }> = [
  * - T13：WebAudio SFX/BGM 開關、繁體／English 切換、新手教學彈窗、單位圖鑑彈窗
  */
 export class UIScene extends Phaser.Scene {
-  private activeTab: RightTabId = 'strategy';
+  private activeTab: RightTabId = 'build';
+  private drawerOpen = false;
   private lang: 'zh' | 'en' = 'zh';
+
+  private topBarBg!: Phaser.GameObjects.Rectangle;
+  private topBarRightGroup!: Phaser.GameObjects.Container;
+  private topDrawerBtnRects = new Map<RightTabId, Phaser.GameObjects.Rectangle>();
+  private topDrawerBtnTexts = new Map<RightTabId, Phaser.GameObjects.Text>();
+  private bottomDockBg!: Phaser.GameObjects.Rectangle;
+  private bottomToolGroup!: Phaser.GameObjects.Container;
 
   private titleText!: Phaser.GameObjects.Text;
   private statusText!: Phaser.GameObjects.Text;
@@ -79,7 +87,6 @@ export class UIScene extends Phaser.Scene {
   private portraitImg!: Phaser.GameObjects.Image;
   private sfxBtnText!: Phaser.GameObjects.Text;
   private bgmBtnText!: Phaser.GameObjects.Text;
-  private langBtnText!: Phaser.GameObjects.Text;
 
   private surfaceSummaryText!: Phaser.GameObjects.Text;
   private researchSummaryText!: Phaser.GameObjects.Text;
@@ -88,7 +95,6 @@ export class UIScene extends Phaser.Scene {
   private comboTransformText!: Phaser.GameObjects.Text;
   private evilOpsGroup!: Phaser.GameObjects.Container;
 
-  private paletteBar!: Phaser.GameObjects.Container;
   private rightPanel!: Phaser.GameObjects.Container;
   private tabContainers = new Map<RightTabId, Phaser.GameObjects.Container>();
   private tabRects = new Map<RightTabId, Phaser.GameObjects.Rectangle>();
@@ -104,7 +110,6 @@ export class UIScene extends Phaser.Scene {
   private clearDetailText!: Phaser.GameObjects.Text;
   private nextMissionBtn!: Phaser.GameObjects.Rectangle;
   private nextMissionBtnText!: Phaser.GameObjects.Text;
-  private logBg!: Phaser.GameObjects.Rectangle;
 
   private toolRects = new Map<BaseToolMode, Phaser.GameObjects.Rectangle>();
   private toolTexts = new Map<BaseToolMode, Phaser.GameObjects.Text>();
@@ -118,15 +123,19 @@ export class UIScene extends Phaser.Scene {
   public create(): void {
     this.registry.set('pointerOverUI', false);
 
-    this.createLeftPanel();
-    this.createPalettePreview();
+    this.createTopStatusBar();
     this.createRightTabbedPanel();
-    this.createBottomLogBar();
+    this.createBottomToolAndLogDock();
     this.createCutsceneBanner();
     this.createTutorialOverlay();
     this.createCodexOverlay();
     this.createBankruptOverlay();
     this.createMissionClearOverlay();
+
+    // 默認收合右側抽屜，將 90%+ 畫面還返畀秘密基地
+    this.drawerOpen = false;
+    this.rightPanel.setVisible(false);
+
     this.layoutResponsiveElements();
 
     this.game.events.on('hud:update', (payload: HudStatePayload) => {
@@ -140,7 +149,7 @@ export class UIScene extends Phaser.Scene {
       this.layoutResponsiveElements();
     });
 
-    this.switchRightTab('strategy');
+    this.switchRightTab('build');
     this.game.events.emit('hud:request');
   }
 
@@ -149,192 +158,241 @@ export class UIScene extends Phaser.Scene {
     obj.on('pointerout', () => this.registry.set('pointerOverUI', false));
   }
 
-  private createLeftPanel(): void {
-    const panelW = 294;
-    const panelH = 548;
+  private toggleDrawerTab(tab: RightTabId): void {
+    audioSystem.playSfx('click');
+    if (this.drawerOpen && this.activeTab === tab) {
+      this.drawerOpen = false;
+      this.rightPanel.setVisible(false);
+      this.registry.set('pointerOverUI', false);
+    } else {
+      this.drawerOpen = true;
+      this.rightPanel.setVisible(true);
+      this.switchRightTab(tab);
+    }
+    this.syncTopDrawerButtons();
+  }
 
-    const panelBg = this.add.rectangle(16, 16, panelW, panelH, PALETTE_HEX.DEEP_NAVY, 0.94);
-    panelBg.setOrigin(0, 0);
-    panelBg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
-    panelBg.setInteractive();
-    this.bindUiHover(panelBg);
+  private syncTopDrawerButtons(): void {
+    this.topDrawerBtnRects.forEach((r, id) => {
+      const isOpenTab = this.drawerOpen && this.activeTab === id;
+      r.setFillStyle(isOpenTab ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE, 1);
+      this.topDrawerBtnTexts.get(id)?.setColor(isOpenTab ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+    });
+  }
 
-    // T12 32x32 角色立繪
-    this.portraitImg = this.add.image(42, 40, 'portrait-justice');
-    this.portraitImg.setOrigin(0.5, 0.5);
+  /**
+   * Azito 風格頂部薄身金屬狀態欄（38px 高，全寬）
+   */
+  private createTopStatusBar(): void {
+    this.topBarBg = this.add.rectangle(0, 0, this.scale.width, 38, PALETTE_HEX.SLATE_BLUE, 0.96);
+    this.topBarBg.setOrigin(0, 0);
+    this.topBarBg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
+    this.topBarBg.setInteractive();
+    this.bindUiHover(this.topBarBg);
 
-    this.titleText = this.add.text(64, 24, '', {
+    // 陣營縮圖
+    this.portraitImg = this.add.image(20, 19, 'portrait-justice').setDisplaySize(26, 26);
+
+    // 凹陷金屬數據顯示格（時間／糧食／資金／座標）
+    const dataBg = this.add.rectangle(38, 5, 430, 28, PALETTE_HEX.VOID_BLACK, 0.92);
+    dataBg.setOrigin(0, 0);
+    dataBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
+
+    this.titleText = this.add.text(44, 7, '', {
       fontFamily: 'monospace',
-      fontSize: '12px',
+      fontSize: '10px',
       color: PALETTE.GOLD_BRIGHT,
     });
-
-    // T13 頂部快捷列：教學、圖鑑、音效、BGM、中/EN
-    const topMeta: Array<{
-      x: number;
-      w: number;
-      label: string;
-      onClick: () => void;
-      ref?: 'sfx' | 'bgm' | 'lang';
-    }> = [
-      {
-        x: 64,
-        w: 44,
-        label: '教學',
-        onClick: () => {
-          audioSystem.playSfx('click');
-          this.tutorialOverlay.setVisible(true);
-        },
-      },
-      {
-        x: 112,
-        w: 44,
-        label: '圖鑑',
-        onClick: () => {
-          audioSystem.playSfx('click');
-          this.codexOverlay.setVisible(true);
-        },
-      },
-      {
-        x: 160,
-        w: 42,
-        label: '聲ON',
-        ref: 'sfx',
-        onClick: () => {
-          const on = audioSystem.toggleMute();
-          this.sfxBtnText.setText(on ? '聲ON' : '靜音');
-        },
-      },
-      {
-        x: 206,
-        w: 44,
-        label: 'BGM',
-        ref: 'bgm',
-        onClick: () => {
-          const on = audioSystem.toggleBgm('base');
-          this.bgmBtnText.setText(on ? '♪ON' : 'BGM');
-        },
-      },
-      {
-        x: 254,
-        w: 42,
-        label: '中/EN',
-        ref: 'lang',
-        onClick: () => {
-          this.lang = this.lang === 'zh' ? 'en' : 'zh';
-          this.langBtnText.setText(this.lang === 'zh' ? '中/EN' : 'EN/中');
-          this.game.events.emit('hud:request');
-        },
-      },
-    ];
-    topMeta.forEach((m) => {
-      const r = this.add.rectangle(m.x, 42, m.w, 18, PALETTE_HEX.SLATE_BLUE, 1);
-      r.setOrigin(0, 0);
-      r.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 1);
-      r.setInteractive({ useHandCursor: true });
-      this.bindUiHover(r);
-      r.on('pointerdown', m.onClick);
-      const t = this.add.text(m.x + m.w / 2, 51, m.label, {
-        fontFamily: 'monospace',
-        fontSize: '10px',
-        color: PALETTE.PURE_WHITE,
-      });
-      t.setOrigin(0.5, 0.5);
-      if (m.ref === 'sfx') this.sfxBtnText = t;
-      if (m.ref === 'bgm') this.bgmBtnText = t;
-      if (m.ref === 'lang') this.langBtnText = t;
+    this.statusText = this.add.text(44, 19, '', {
+      fontFamily: 'monospace',
+      fontSize: '11px',
+      color: PALETTE.PURE_WHITE,
+    });
+    // cashflowText 保留為隱藏／備用，重要資訊已濃縮進頂欄
+    this.cashflowText = this.add.text(-999, -999, '', {
+      fontFamily: 'monospace',
+      fontSize: '10px',
+      color: PALETTE.AMBER_ORANGE,
     });
 
-    // 速度控制＋快轉 +1 日
+    // 速度按鈕＋快轉 +1 日
     SPEED_BUTTONS.forEach((sp, idx) => {
-      const bx = 28 + idx * 38;
-      const by = 68;
-      const rect = this.add.rectangle(bx, by, 34, 20, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 476 + idx * 24;
+      const rect = this.add.rectangle(bx, 7, 22, 24, PALETTE_HEX.DEEP_NAVY, 1);
       rect.setOrigin(0, 0);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.game.events.emit('speed:select', sp.mode));
 
-      const txt = this.add.text(bx + 10, by + 3, sp.label, {
+      const txt = this.add.text(bx + 11, 19, sp.label, {
         fontFamily: 'monospace',
-        fontSize: '11px',
+        fontSize: '10px',
         color: PALETTE.PURE_WHITE,
-      });
+      }).setOrigin(0.5, 0.5);
       this.speedRects.set(sp.mode, rect);
       this.speedTexts.set(sp.mode, txt);
     });
 
-    const skipDayRect = this.add.rectangle(186, 68, 108, 20, PALETTE_HEX.AMBER_ORANGE, 1);
+    const skipDayRect = this.add.rectangle(576, 7, 44, 24, PALETTE_HEX.AMBER_ORANGE, 1);
     skipDayRect.setOrigin(0, 0);
     skipDayRect.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 1);
     skipDayRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(skipDayRect);
     skipDayRect.on('pointerdown', () => this.game.events.emit('time:skipDay'));
-    this.add.text(196, 71, '快轉 +1日結算', {
+    this.add.text(598, 19, '+1日', {
       fontFamily: 'monospace',
-      fontSize: '11px',
+      fontSize: '10px',
       color: PALETTE.VOID_BLACK,
-    });
+    }).setOrigin(0.5, 0.5);
 
-    const saveBtns: Array<{ label: string; event: string; w: number; x: number }> = [
-      { label: '存檔', event: 'save:local', w: 50, x: 28 },
-      { label: '讀檔', event: 'save:loadLocal', w: 50, x: 84 },
-      { label: '匯出Save', event: 'save:export', w: 76, x: 140 },
-      { label: '匯入Save', event: 'save:import', w: 72, x: 222 },
+    // 右側可折疊選單按鈕＋常用捷徑
+    this.topBarRightGroup = this.add.container(0, 0);
+    const drawerTabs: Array<{ id: RightTabId; label: string }> = [
+      { id: 'build', label: '建造' },
+      { id: 'surface', label: '地上' },
+      { id: 'research', label: '研產' },
+      { id: 'giants', label: '兵器' },
+      { id: 'strategy', label: '戰略' },
     ];
-    saveBtns.forEach((sb) => {
-      const rect = this.add.rectangle(sb.x, 94, sb.w, 20, PALETTE_HEX.SLATE_BLUE, 1);
-      rect.setOrigin(0, 0);
-      rect.setStrokeStyle(1, PALETTE_HEX.CYBER_CYAN, 1);
-      rect.setInteractive({ useHandCursor: true });
-      this.bindUiHover(rect);
-      rect.on('pointerdown', () => this.game.events.emit(sb.event));
-      this.add.text(sb.x + 8, 97, sb.label, {
+    let rx = 0;
+    drawerTabs.forEach((t) => {
+      const r = this.add.rectangle(rx, 7, 42, 24, PALETTE_HEX.SLATE_BLUE, 1);
+      r.setOrigin(0, 0);
+      r.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9);
+      r.setInteractive({ useHandCursor: true });
+      this.bindUiHover(r);
+      r.on('pointerdown', () => this.toggleDrawerTab(t.id));
+      const txt = this.add.text(rx + 21, 19, t.label, {
         fontFamily: 'monospace',
         fontSize: '11px',
         color: PALETTE.PURE_WHITE,
-      });
+      }).setOrigin(0.5, 0.5);
+      this.topBarRightGroup.add([r, txt]);
+      this.topDrawerBtnRects.set(t.id, r);
+      this.topDrawerBtnTexts.set(t.id, txt);
+      rx += 45;
     });
 
-    this.statusText = this.add.text(28, 120, '', {
-      fontFamily: 'monospace',
-      fontSize: '11px',
-      color: PALETTE.PURE_WHITE,
-      lineSpacing: 4,
+    rx += 6;
+    const utilBtns: Array<{ label: string; w: number; onClick: () => void; ref?: 'sfx' | 'bgm' | 'lang' }> = [
+      {
+        label: '地面/基地',
+        w: 62,
+        onClick: () => {
+          audioSystem.playSfx('click');
+          this.game.events.emit('camera:toggleSurface');
+        },
+      },
+      {
+        label: '圖鑑',
+        w: 36,
+        onClick: () => {
+          audioSystem.playSfx('click');
+          this.codexOverlay.setVisible(true);
+        },
+      },
+      {
+        label: '存',
+        w: 24,
+        onClick: () => this.game.events.emit('save:local'),
+      },
+      {
+        label: '讀',
+        w: 24,
+        onClick: () => this.game.events.emit('save:loadLocal'),
+      },
+      {
+        label: '教學',
+        w: 36,
+        onClick: () => {
+          audioSystem.playSfx('click');
+          this.tutorialOverlay.setVisible(true);
+        },
+      },
+      {
+        label: '聲',
+        w: 24,
+        ref: 'sfx',
+        onClick: () => {
+          const on = audioSystem.toggleMute();
+          this.sfxBtnText.setText(on ? '聲' : '靜');
+        },
+      },
+      {
+        label: '♪',
+        w: 24,
+        ref: 'bgm',
+        onClick: () => {
+          const on = audioSystem.toggleBgm('base');
+          this.bgmBtnText.setText(on ? '♪' : '✕');
+        },
+      },
+    ];
+    utilBtns.forEach((u) => {
+      const r = this.add.rectangle(rx, 7, u.w, 24, PALETTE_HEX.DEEP_NAVY, 1);
+      r.setOrigin(0, 0);
+      r.setStrokeStyle(1, PALETTE_HEX.CYBER_CYAN, 0.8);
+      r.setInteractive({ useHandCursor: true });
+      this.bindUiHover(r);
+      r.on('pointerdown', u.onClick);
+      const t = this.add.text(rx + u.w / 2, 19, u.label, {
+        fontFamily: 'monospace',
+        fontSize: '10px',
+        color: PALETTE.PURE_WHITE,
+      }).setOrigin(0.5, 0.5);
+      if (u.ref === 'sfx') this.sfxBtnText = t;
+      if (u.ref === 'bgm') this.bgmBtnText = t;
+      this.topBarRightGroup.add([r, t]);
+      rx += u.w + 3;
     });
+  }
 
-    this.cashflowText = this.add.text(28, 186, '', {
-      fontFamily: 'monospace',
-      fontSize: '11px',
-      color: PALETTE.AMBER_ORANGE,
-      lineSpacing: 3,
-    });
+  /**
+   * 底部精簡工具列＋單行訊息欄（34px 高）
+   */
+  private createBottomToolAndLogDock(): void {
+    this.bottomDockBg = this.add.rectangle(0, 0, this.scale.width, 34, PALETTE_HEX.DEEP_NAVY, 0.94);
+    this.bottomDockBg.setOrigin(0, 0);
+    this.bottomDockBg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
+    this.bottomDockBg.setInteractive();
+    this.bindUiHover(this.bottomDockBg);
 
-    BASE_TOOLS.forEach((btn, idx) => {
-      const y = 226 + idx * 25;
-      const rect = this.add.rectangle(28, y, 266, 21, PALETTE_HEX.SLATE_BLUE, 1);
+    this.bottomToolGroup = this.add.container(0, 0);
+    let tx = 8;
+    BASE_TOOLS.forEach((btn) => {
+      const bw = Math.max(44, btn.label.length * 10 + 10);
+      const rect = this.add.rectangle(tx, 6, bw, 22, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.game.events.emit('tool:select', btn.tool));
 
-      const txt = this.add.text(36, y + 4, btn.label, {
+      const txt = this.add.text(tx + bw / 2, 17, btn.label, {
         fontFamily: 'monospace',
-        fontSize: '11px',
+        fontSize: '10px',
         color: PALETTE.PURE_WHITE,
-      });
+      }).setOrigin(0.5, 0.5);
+      this.bottomToolGroup.add([rect, txt]);
       this.toolRects.set(btn.tool, rect);
       this.toolTexts.set(btn.tool, txt);
+      tx += bw + 4;
     });
 
-    this.tileInfoText = this.add.text(28, 434, '', {
+    this.logText = this.add.text(tx + 8, 10, '', {
       fontFamily: 'monospace',
       fontSize: '11px',
-      color: PALETTE.SILVER_MIST,
-      lineSpacing: 4,
+      color: PALETTE.GOLD_BRIGHT,
     });
+    this.bottomToolGroup.add(this.logText);
+
+    this.tileInfoText = this.add.text(0, 10, '', {
+      fontFamily: 'monospace',
+      fontSize: '10px',
+      color: PALETTE.SILVER_MIST,
+    }).setOrigin(1, 0);
+    this.bottomToolGroup.add(this.tileInfoText);
   }
 
   private createRightTabbedPanel(): void {
@@ -358,15 +416,15 @@ export class UIScene extends Phaser.Scene {
     ];
 
     tabs.forEach((t, idx) => {
-      const bx = 8 + idx * 60;
-      const rect = this.add.rectangle(bx, 8, 57, 24, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 8 + idx * 53;
+      const rect = this.add.rectangle(bx, 8, 50, 24, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.switchRightTab(t.id));
 
-      const txt = this.add.text(bx + 28, 20, t.label, {
+      const txt = this.add.text(bx + 25, 20, t.label, {
         fontFamily: 'monospace',
         fontSize: '11px',
         color: PALETTE.PURE_WHITE,
@@ -377,6 +435,25 @@ export class UIScene extends Phaser.Scene {
       this.tabRects.set(t.id, rect);
       this.tabTexts.set(t.id, txt);
     });
+
+    // 右上角收合抽屜按鈕
+    const closeDrawer = this.add.rectangle(276, 8, 28, 24, PALETTE_HEX.CRIMSON_RED, 1);
+    closeDrawer.setOrigin(0, 0);
+    closeDrawer.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 0.9);
+    closeDrawer.setInteractive({ useHandCursor: true });
+    this.bindUiHover(closeDrawer);
+    closeDrawer.on('pointerdown', () => {
+      this.drawerOpen = false;
+      this.rightPanel.setVisible(false);
+      this.registry.set('pointerOverUI', false);
+      this.syncTopDrawerButtons();
+    });
+    const closeDrawerTxt = this.add.text(290, 20, '✕', {
+      fontFamily: 'monospace',
+      fontSize: '12px',
+      color: PALETTE.PURE_WHITE,
+    }).setOrigin(0.5, 0.5);
+    this.rightPanel.add([closeDrawer, closeDrawerTxt]);
 
     this.buildTabBuild();
     this.buildTabSurface();
@@ -393,6 +470,7 @@ export class UIScene extends Phaser.Scene {
       r.setFillStyle(active ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE, 1);
       this.tabTexts.get(id)?.setColor(active ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
     });
+    this.syncTopDrawerButtons();
   }
 
   private buildTabBuild(): void {
@@ -1138,63 +1216,34 @@ export class UIScene extends Phaser.Scene {
     ]);
   }
 
-  private createBottomLogBar(): void {
-    this.logBg = this.add.rectangle(
-      16,
-      this.scale.height - 46,
-      this.scale.width - 32,
-      32,
-      PALETTE_HEX.DEEP_NAVY,
-      0.94
-    );
-    this.logBg.setOrigin(0, 0);
-    this.logBg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
-
-    this.logText = this.add.text(28, this.scale.height - 37, '', {
-      fontFamily: 'monospace',
-      fontSize: '12px',
-      color: PALETTE.GOLD_BRIGHT,
-    });
-  }
-
-  private createPalettePreview(): void {
-    this.paletteBar = this.add.container(0, 0);
-    const colors = Object.values(PALETTE_HEX);
-    const swatchSize = 14;
-    const gap = 2;
-    const totalW = colors.length * (swatchSize + gap) + 12;
-
-    const bg = this.add.rectangle(0, 0, totalW, 28, PALETTE_HEX.DEEP_NAVY, 0.92);
-    bg.setOrigin(0, 0);
-    bg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
-    this.paletteBar.add(bg);
-
-    colors.forEach((hex, idx) => {
-      const rect = this.add.rectangle(8 + idx * (swatchSize + gap), 7, swatchSize, swatchSize, hex, 1);
-      rect.setOrigin(0, 0);
-      rect.setStrokeStyle(1, PALETTE_HEX.VOID_BLACK, 1);
-      this.paletteBar.add(rect);
-    });
-  }
-
   private layoutResponsiveElements(): void {
-    const cx = this.scale.width / 2;
-    const cy = this.scale.height / 2;
-    const colorsCount = Object.keys(PALETTE_HEX).length;
-    const totalW = colorsCount * 16 + 12;
-    this.paletteBar.setPosition(this.scale.width - totalW - 16, 16);
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const cx = w / 2;
+    const cy = h / 2;
 
-    if (this.rightPanel) this.rightPanel.setPosition(this.scale.width - 312 - 16, 50);
-    if (this.cutsceneBanner) this.cutsceneBanner.setPosition(cx, 36);
+    if (this.topBarBg) {
+      this.topBarBg.setSize(w, 38);
+    }
+    if (this.topBarRightGroup) {
+      // 右側按鈕組總寬約 480px，緊貼右邊緣
+      this.topBarRightGroup.setPosition(Math.max(626, w - 486), 0);
+    }
+
+    if (this.rightPanel) this.rightPanel.setPosition(w - 312 - 8, 44);
+    if (this.cutsceneBanner) this.cutsceneBanner.setPosition(cx, 62);
     if (this.tutorialOverlay) this.tutorialOverlay.setPosition(cx, cy);
     if (this.codexOverlay) this.codexOverlay.setPosition(cx, cy);
     if (this.bankruptOverlay) this.bankruptOverlay.setPosition(cx, cy);
     if (this.clearOverlay) this.clearOverlay.setPosition(cx, cy);
 
-    if (this.logBg && this.logText) {
-      this.logBg.setPosition(16, this.scale.height - 46);
-      this.logBg.setSize(this.scale.width - 32, 32);
-      this.logText.setPosition(28, this.scale.height - 37);
+    if (this.bottomDockBg && this.bottomToolGroup) {
+      this.bottomDockBg.setPosition(0, h - 34);
+      this.bottomDockBg.setSize(w, 34);
+      this.bottomToolGroup.setPosition(0, h - 34);
+      if (this.tileInfoText) {
+        this.tileInfoText.setPosition(w - 10, 10);
+      }
     }
   }
 
@@ -1214,25 +1263,20 @@ export class UIScene extends Phaser.Scene {
           : 'JUSTICE'
         : state.faction === 'evil'
           ? '惡方'
-          : '正義方';
+          : '正義';
+    const coordStr = state.hoverTile
+      ? `(${state.hoverTile.tx},${state.hoverTile.ty})`
+      : `(${state.unitTile.tx},${state.unitTile.ty})`;
     this.titleText.setText(
-      this.lang === 'en'
-        ? `SECRET BASE [${factionLabel} M${state.missionId}]`
-        : `秘密基地 [${factionLabel}｜第${state.missionId}關]`
+      `[${factionLabel} 關${state.missionId}] Day ${day} ${hourStr}:00 │ 房 ${state.roomCount}/${state.maxRooms} │ 寶箱 ${state.treasuresFound} │ ${coordStr}`
     );
 
-    const foodWarn = state.foodShortage ? ' [短缺!]' : '';
+    const foodWarn = state.foodShortage ? '!' : '';
     this.statusText.setText(
-      `Day ${day} ${hourStr}:00｜資金：${state.funds.toLocaleString()} 萬\n` +
-        `糧食：${state.food}t${foodWarn}｜彈藥：${state.ammo}｜商品：${state.goods}\n` +
-        `房間：${state.roomCount}/${state.maxRooms}｜陷阱：${state.trapCount}/${state.maxTraps}\n` +
-        `特殊裝置：${state.hasSpecialDevice ? '已持有' : '未持有'}｜寶箱：${state.treasuresFound}`
+      `糧 ${state.food}t${foodWarn} │ 資金 ${state.funds.toLocaleString()}萬 │ 彈${state.ammo} 商${state.goods} │ 日收+${state.dailySurfaceIncome} 支-${state.dailySalary + state.dailyMaintenance}`
     );
 
-    this.cashflowText.setText(
-      `日支出：薪-${state.dailySalary} 保-${state.dailyMaintenance}｜日收益 +${state.dailySurfaceIncome}\n` +
-        `日耗糧：-${state.dailyFoodConsumption}t｜存檔：${state.hasLocalSave ? '已有' : '未存'}`
-    );
+    this.cashflowText.setText('');
 
     SPEED_BUTTONS.forEach(({ mode }) => {
       const rect = this.speedRects.get(mode);
@@ -1290,16 +1334,20 @@ export class UIScene extends Phaser.Scene {
     if (state.hoverTile) {
       const h = state.hoverTile;
       const roomLine = h.roomName
-        ? `房間：${h.roomName}（HP ${h.roomHp}）${h.roomStatus}`
-        : `結構：${STRUCTURE_LABELS[h.structure]}`;
+        ? `${h.roomName} ${h.roomStatus}`
+        : STRUCTURE_LABELS[h.structure];
       this.tileInfoText.setText(
-        `游標：(${h.tx}, ${h.ty})｜${GEOLOGY_LABELS[h.geology]}\n${roomLine}`
+        `(${h.tx},${h.ty}) ${GEOLOGY_LABELS[h.geology]} │ ${roomLine}`
       );
     } else {
-      this.tileInfoText.setText(`游標：(--, --)｜右鍵拖曳/WASD 移鏡`);
+      this.tileInfoText.setText('WASD/右鍵移鏡 │ 滾輪縮放');
     }
 
-    this.logText.setText(`訊息：${state.lastMessage}`);
+    const shortLog =
+      state.lastMessage.length > 42
+        ? `${state.lastMessage.slice(0, 41)}…`
+        : state.lastMessage;
+    this.logText.setText(shortLog);
 
     this.bankruptOverlay.setVisible(state.bankrupt);
     if (state.bankrupt) {
