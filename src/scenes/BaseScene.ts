@@ -167,6 +167,15 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
+/** 美術接入試點：改用 AI 側面切開圖嘅 5 間房 */
+const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
+  'command',
+  'power',
+  'research',
+  'hangar',
+  'factory',
+]);
+
 const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
   dept_store: '百貨',
   farm: '農田',
@@ -1240,6 +1249,57 @@ export class BaseScene extends Phaser.Scene {
     }
 
     for (const room of this.roomSystem.rooms) {
+      const artKey = `room-art-${room.type}`;
+      const useAiArt = AI_ART_ROOMS.has(room.type) && this.textures.exists(artKey);
+
+      if (useAiArt) {
+        const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+        const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+        const boxW = room.width * tw;
+        const boxH = room.height * th;
+        const centerX = this.mapOriginX + room.tx * tw + boxW / 2;
+        const centerY =
+          this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * th + boxH / 2;
+
+        const img = this.add.image(centerX, centerY, artKey);
+        img.setOrigin(0.5, 0.5);
+
+        const srcW = img.width || 480;
+        const srcH = img.height || 320;
+        const targetAspect = boxW / boxH;
+        const srcAspect = srcW / srcH;
+
+        let cropW = srcW;
+        let cropH = srcH;
+        let scale = 1;
+        if (srcAspect > targetAspect) {
+          cropH = srcH;
+          cropW = srcH * targetAspect;
+          scale = boxH / srcH;
+        } else {
+          cropW = srcW;
+          cropH = srcW / targetAspect;
+          scale = boxW / srcW;
+        }
+        const cropX = (srcW - cropW) / 2;
+        const cropY = (srcH - cropH) / 2;
+
+        img.setScale(scale);
+        img.setCrop(
+          Math.round(cropX),
+          Math.round(cropY),
+          Math.round(cropW),
+          Math.round(cropH)
+        );
+        this.roomVisualLayer.add(img);
+
+        // 房間細框線，清晰區分相鄰房間與樓板
+        const frame = this.add.rectangle(centerX, centerY, boxW - 1, boxH - 1);
+        frame.setOrigin(0.5, 0.5);
+        frame.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 0.75);
+        this.roomVisualLayer.add(frame);
+      }
+
       const roomTex = `room-${room.type}`;
       for (let dx = 0; dx < room.width; dx += 1) {
         for (let dy = 0; dy < room.height; dy += 1) {
@@ -1249,9 +1309,11 @@ export class BaseScene extends Phaser.Scene {
             this.mapOriginX,
             this.mapOriginY
           );
-          const tileImg = this.add.image(pos.x, pos.y, roomTex);
-          tileImg.setOrigin(0.5, 0.5);
-          this.roomVisualLayer.add(tileImg);
+          if (!useAiArt) {
+            const tileImg = this.add.image(pos.x, pos.y, roomTex);
+            tileImg.setOrigin(0.5, 0.5);
+            this.roomVisualLayer.add(tileImg);
+          }
 
           if (room.status === 'constructing') {
             const ov = this.add.image(pos.x, pos.y, 'room-constructing');
@@ -1289,14 +1351,19 @@ export class BaseScene extends Phaser.Scene {
         color = PALETTE.AMBER_ORANGE;
       }
 
-      const label = this.add.text(midPos.x, midPos.y, badge, {
+      // AI 圖像房間將短 label 擺喺頂部細字 overlay，保留畫面主體清晰可見
+      const labelY = useAiArt
+        ? this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * GAME_CONSTANTS.CROSS_TILE_HEIGHT + 7
+        : midPos.y;
+      const label = this.add.text(midPos.x, labelY, badge, {
         fontFamily: 'monospace',
-        fontSize: '10px',
+        fontSize: useAiArt ? '9px' : '10px',
         color,
         backgroundColor: PALETTE.VOID_BLACK,
-        padding: { x: 2, y: 1 },
+        padding: { x: 2, y: 0 },
       });
       label.setOrigin(0.5, 0.5);
+      if (useAiArt) label.setAlpha(0.88);
       this.roomVisualLayer.add(label);
     }
   }

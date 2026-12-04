@@ -13,7 +13,28 @@ export class BootScene extends Phaser.Scene {
     super({ key: 'BootScene' });
   }
 
+  public preload(): void {
+    // 美術接入試點：載入 5 間 AI 像素風側面切開房間圖
+    this.load.image('room-art-command', './assets/rooms/room-command.png');
+    this.load.image('room-art-power', './assets/rooms/room-power.png');
+    this.load.image('room-art-research', './assets/rooms/room-research.png');
+    this.load.image('room-art-hangar', './assets/rooms/room-hangar.png');
+    this.load.image('room-art-factory', './assets/rooms/room-factory.png');
+  }
+
   public create(): void {
+    // 確保 5 間 AI 房間圖以 nearest-neighbour 顯示，保住像素風
+    for (const key of [
+      'room-art-command',
+      'room-art-power',
+      'room-art-research',
+      'room-art-hangar',
+      'room-art-factory',
+    ]) {
+      if (this.textures.exists(key)) {
+        this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+      }
+    }
     // 地下剖面圖地質圖塊（40x28 正交矩形）
     this.createCrossGeologyTile('tile-soft', PALETTE_HEX.EARTH_MID, PALETTE_HEX.EARTH_DARK, PALETTE_HEX.EARTH_LIGHT);
     this.createCrossGeologyTile('tile-hard', PALETTE_HEX.EARTH_DARK, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.ROCK_DARK);
