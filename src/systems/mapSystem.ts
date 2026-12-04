@@ -1,0 +1,392 @@
+import { GAME_CONSTANTS, isValidTile } from '../config';
+
+/**
+ * 地質四種（設計文件 §5.1）＋已挖掘空間
+ */
+export type GeologyType = 'soft' | 'hard' | 'rock' | 'bedrock' | 'excavated';
+
+/**
+ * 通路結構（設計文件 §5.4）
+ */
+export type StructureType = 'none' | 'corridor' | 'stairs' | 'elevator';
+
+export type TreasureKind =
+  | 'special_device'
+  | 'funds'
+  | 'hero_intel'
+  | 'giant_blueprint';
+
+export interface TreasureReward {
+  kind: TreasureKind;
+  label: string;
+  fundsDelta?: number;
+}
+
+export interface MapTile {
+  tx: number;
+  ty: number;
+  geology: GeologyType;
+  structure: StructureType;
+  elevatorGroupId: number | null;
+  hiddenTreasure: TreasureReward | null;
+  treasureRevealed: boolean;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+  treasureFound?: TreasureReward;
+  fundsDelta?: number;
+}
+
+export const STRUCTURE_COSTS: Record<Exclude<StructureType, 'none'>, number> = {
+  corridor: 0,
+  stairs: 10,
+  elevator: 100,
+};
+
+export const MAX_ELEVATORS = 8; // 設計文件 §5.2：電梯上限 8
+
+/**
+ * Seeded PRNG (Mulberry32) — 設計文件 §13.3，確保同一關卡可重現
+ */
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const ORIGINAL_HERO_REWARDS = [
+  '蒼穹騎士・零（情報）',
+  '赤炎拳師・烈（情報）',
+  '疾風遊俠・隼（情報）',
+  '銀翼衛士・凪（情報）',
+];
+
+const ORIGINAL_GIANT_REWARDS = [
+  '鐵甲巨人・泰坦一號（藍圖）',
+  '雷霆機神・蒼龍（藍圖）',
+];
+
+export class MapSystem {
+  public readonly width: number;
+  public readonly height: number;
+  public readonly tiles: MapTile[][];
+
+  public hasSpecialDevice = false;
+  public elevatorCount = 0;
+  public treasuresFound = 0;
+
+  private nextElevatorGroupId = 1;
+
+  constructor(seed: number, width = GAME_CONSTANTS.MAP_WIDTH, height = GAME_CONSTANTS.MAP_HEIGHT) {
+    this.width = width;
+    this.height = height;
+    this.tiles = [];
+    this.generateMission1Map(seed);
+  }
+
+  public getTile(tx: number, ty: number): MapTile | null {
+    if (!isValidTile(tx, ty)) {
+      return null;
+    }
+    return this.tiles[ty]?.[tx] ?? null;
+  }
+
+  /**
+   * 剛石為地圖邊界，指標去唔到（設計文件 §5.1）
+   */
+  public isPointerAllowed(tx: number, ty: number): boolean {
+    const tile = this.getTile(tx, ty);
+    return tile !== null && tile.geology !== 'bedrock';
+  }
+
+  public canWalkOn(tx: number, ty: number): boolean {
+    const tile = this.getTile(tx, ty);
+    return tile !== null && tile.geology === 'excavated';
+  }
+
+  /**
+   * 挖地（設計文件 §5.1）
+   */
+  public dig(tx: number, ty: number): ActionResult {
+    const tile = this.getTile(tx, ty);
+    if (!tile) {
+      return { ok: false, message: '超出地圖範圍。' };
+    }
+
+    if (tile.geology === 'bedrock') {
+      return { ok: false, message: '剛石係地圖邊界，無法選取。' };
+    }
+
+    if (tile.geology === 'rock') {
+      return { ok: false, message: '岩石地質：任何情況都無法挖掘或建造。' };
+    }
+
+    if (tile.geology === 'excavated') {
+      return { ok: false, message: '呢格已經挖空咗。' };
+    }
+
+    if (tile.geology === 'hard' && !this.hasSpecialDevice) {
+      return {
+        ok: false,
+        message: '硬土地質：需要先喺寶箱搵到「特殊裝置」先可以挖掘！',
+      };
+    }
+
+    const wasHard = tile.geology === 'hard';
+    tile.geology = 'excavated';
+
+    if (tile.hiddenTreasure && !tile.treasureRevealed) {
+      tile.treasureRevealed = true;
+      this.treasuresFound += 1;
+      const reward = tile.hiddenTreasure;
+
+      if (reward.kind === 'special_device') {
+        this.hasSpecialDevice = true;
+        return {
+          ok: true,
+          message: `挖開${wasHard ? '硬土' : '軟土'}！發現寶箱：【${reward.label}】— 而家可以挖掘硬土！`,
+          treasureFound: reward,
+        };
+      }
+
+      return {
+        ok: true,
+        message: `挖開${wasHard ? '硬土' : '軟土'}！發現寶箱：【${reward.label}】`,
+        treasureFound: reward,
+        fundsDelta: reward.fundsDelta ?? 0,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `已挖掘${wasHard ? '硬土' : '軟土'} (${tx}, ${ty})，開出可用空間。`,
+    };
+  }
+
+  /**
+   * 鋪設通路（1x1，0 萬）或樓梯（1x1，10 萬）
+   */
+  public buildPassage(
+    tx: number,
+    ty: number,
+    type: 'corridor' | 'stairs',
+    currentFunds: number
+  ): ActionResult {
+    const tile = this.getTile(tx, ty);
+    if (!tile) {
+      return { ok: false, message: '超出地圖範圍。' };
+    }
+    if (tile.geology !== 'excavated') {
+      return { ok: false, message: '請先挖開空間先可以鋪設通路／樓梯。' };
+    }
+    if (tile.structure !== 'none') {
+      return { ok: false, message: '呢格已經有設施結構。' };
+    }
+
+    const cost = STRUCTURE_COSTS[type];
+    if (currentFunds < cost) {
+      return { ok: false, message: `資金不足（需要 ${cost} 萬元）。` };
+    }
+
+    tile.structure = type;
+    const label = type === 'corridor' ? '通路' : '樓梯';
+    return {
+      ok: true,
+      message: `已於 (${tx}, ${ty}) 建造${label}（-${cost} 萬元）。`,
+      fundsDelta: -cost,
+    };
+  }
+
+  /**
+   * 建造或延伸普通電梯（設計文件 §5.4：(3+n)x1，成本 100 萬，上限 8 座）
+   * - 如果上下相鄰已有電梯：延伸該電梯 1 格（不計新座數，免費延伸或收 20 萬；此處依伸縮特性免費延伸）
+   * - 否則：建造新一座 3x1 縱向電梯（ty, ty+1, ty+2 必須為已挖掘且無其他結構）
+   */
+  public buildElevator(tx: number, ty: number, currentFunds: number): ActionResult {
+    const tile = this.getTile(tx, ty);
+    if (!tile || tile.geology !== 'excavated') {
+      return { ok: false, message: '電梯必須建喺已挖掘嘅空間。' };
+    }
+
+    if (tile.structure !== 'none') {
+      return { ok: false, message: '呢格已經有結構，無法放置電梯。' };
+    }
+
+    // 檢查可否伸縮延伸相鄰上下電梯
+    const above = this.getTile(tx, ty - 1);
+    const below = this.getTile(tx, ty + 1);
+    const adjacentGroup =
+      (above?.structure === 'elevator' ? above.elevatorGroupId : null) ??
+      (below?.structure === 'elevator' ? below.elevatorGroupId : null);
+
+    if (adjacentGroup !== null) {
+      tile.structure = 'elevator';
+      tile.elevatorGroupId = adjacentGroup;
+      return {
+        ok: true,
+        message: `已伸縮延伸電梯 #${adjacentGroup} 至 (${tx}, ${ty})。`,
+        fundsDelta: 0,
+      };
+    }
+
+    if (this.elevatorCount >= MAX_ELEVATORS) {
+      return {
+        ok: false,
+        message: `普通電梯已達上限（${MAX_ELEVATORS} 座）。`,
+      };
+    }
+
+    const cost = STRUCTURE_COSTS.elevator;
+    if (currentFunds < cost) {
+      return { ok: false, message: `資金不足（建造電梯需要 ${cost} 萬元）。` };
+    }
+
+    // 檢查 3 格縱向空間 (ty, ty+1, ty+2)
+    const span: MapTile[] = [];
+    for (let dy = 0; dy < 3; dy += 1) {
+      const t = this.getTile(tx, ty + dy);
+      if (!t || t.geology !== 'excavated' || t.structure !== 'none') {
+        return {
+          ok: false,
+          message: '新普通電梯需要連續 3 格縱向已挖掘空位（(3+n)x1）。',
+        };
+      }
+      span.push(t);
+    }
+
+    const groupId = this.nextElevatorGroupId;
+    this.nextElevatorGroupId += 1;
+    this.elevatorCount += 1;
+
+    for (const cell of span) {
+      cell.structure = 'elevator';
+      cell.elevatorGroupId = groupId;
+    }
+
+    return {
+      ok: true,
+      message: `已建造普通電梯 #${groupId}（3x1，-${cost} 萬元，目前 ${this.elevatorCount}/${MAX_ELEVATORS} 座）。`,
+      fundsDelta: -cost,
+    };
+  }
+
+  private generateMission1Map(seed: number): void {
+    const rng = createSeededRng(seed);
+
+    for (let ty = 0; ty < this.height; ty += 1) {
+      const row: MapTile[] = [];
+      for (let tx = 0; tx < this.width; tx += 1) {
+        const isBorder =
+          tx === 0 || ty === 0 || tx === this.width - 1 || ty === this.height - 1;
+
+        let geology: GeologyType = 'soft';
+        if (isBorder) {
+          geology = 'bedrock';
+        } else {
+          const r = rng();
+          // 第一關以軟土為主，少量硬土與岩石（設計文件 §14 Phase 1）
+          if (r < 0.08) {
+            geology = 'rock';
+          } else if (r < 0.24) {
+            geology = 'hard';
+          } else {
+            geology = 'soft';
+          }
+        }
+
+        row.push({
+          tx,
+          ty,
+          geology,
+          structure: 'none',
+          elevatorGroupId: null,
+          hiddenTreasure: null,
+          treasureRevealed: false,
+        });
+      }
+      this.tiles.push(row);
+    }
+
+    // 初始已挖掘空間：中央 3x3（11..13, 11..13）作為起手基地空間
+    for (let ty = 11; ty <= 13; ty += 1) {
+      for (let tx = 11; tx <= 13; tx += 1) {
+        const cell = this.getTile(tx, ty);
+        if (cell) {
+          cell.geology = 'excavated';
+          cell.hiddenTreasure = null;
+        }
+      }
+    }
+
+    // 確保起點周邊既有軟土、硬土、岩石樣本，方便玩家即時體驗
+    const sampleSoft = this.getTile(10, 12);
+    if (sampleSoft) {
+      sampleSoft.geology = 'soft';
+      sampleSoft.hiddenTreasure = {
+        kind: 'special_device',
+        label: '特殊掘削裝置（解鎖硬土）',
+      };
+    }
+    const sampleHard = this.getTile(14, 12);
+    if (sampleHard) {
+      sampleHard.geology = 'hard';
+      sampleHard.hiddenTreasure = {
+        kind: 'funds',
+        label: '埋藏金塊（+1,000 萬元）',
+        fundsDelta: 1000,
+      };
+    }
+    const sampleRock = this.getTile(14, 13);
+    if (sampleRock) {
+      sampleRock.geology = 'rock';
+      sampleRock.hiddenTreasure = null;
+    }
+
+    // 隨機喺軟土／硬土埋藏寶箱（約 16 個）
+    let placedSpecial = 1;
+    for (let ty = 1; ty < this.height - 1; ty += 1) {
+      for (let tx = 1; tx < this.width - 1; tx += 1) {
+        const cell = this.getTile(tx, ty);
+        if (!cell || cell.hiddenTreasure !== null) {
+          continue;
+        }
+        if (cell.geology !== 'soft' && cell.geology !== 'hard') {
+          continue;
+        }
+        if (rng() < 0.055) {
+          const roll = rng();
+          if (roll < 0.18 && placedSpecial < 3 && cell.geology === 'soft') {
+            placedSpecial += 1;
+            cell.hiddenTreasure = {
+              kind: 'special_device',
+              label: '特殊掘削裝置（解鎖硬土）',
+            };
+          } else if (roll < 0.65) {
+            const amount = rng() < 0.5 ? 500 : 1000;
+            cell.hiddenTreasure = {
+              kind: 'funds',
+              label: `地下金庫（+${amount} 萬元）`,
+              fundsDelta: amount,
+            };
+          } else if (roll < 0.88) {
+            const hero =
+              ORIGINAL_HERO_REWARDS[Math.floor(rng() * ORIGINAL_HERO_REWARDS.length)] ??
+              '蒼穹騎士・零（情報）';
+            cell.hiddenTreasure = { kind: 'hero_intel', label: hero };
+          } else {
+            const giant =
+              ORIGINAL_GIANT_REWARDS[Math.floor(rng() * ORIGINAL_GIANT_REWARDS.length)] ??
+              '鐵甲巨人・泰坦一號（藍圖）';
+            cell.hiddenTreasure = { kind: 'giant_blueprint', label: giant };
+          }
+        }
+      }
+    }
+  }
+}

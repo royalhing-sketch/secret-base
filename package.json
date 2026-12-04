@@ -1,0 +1,20 @@
+{
+  "name": "secret-base",
+  "version": "0.1.0",
+  "private": true,
+  "description": "《秘密基地》— Azito 3 精神續作（桌面網頁版，Phaser 3 + TypeScript）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "phaser": "^3.88.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}
