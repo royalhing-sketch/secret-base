@@ -167,6 +167,21 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
+const ROOM_WORK_EMOTE: Record<RoomId, string> = {
+  command: '📡',
+  power: '⚡',
+  research: '🔬',
+  factory: '🔧',
+  warehouse: '📦',
+  security: '🛡',
+  rest: '☕',
+  medical: '💊',
+  granary: '🌾',
+  interrogation: '🚨',
+  aux_power: '🔋',
+  hangar: '🤖',
+};
+
 /** 路線 A 統一工業像素畫風房間（10/12 間房已接入） */
 const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'command',
@@ -224,11 +239,14 @@ export class BaseScene extends Phaser.Scene {
   private roomVisualLayer!: Phaser.GameObjects.Container;
   private staffLayer!: Phaser.GameObjects.Container;
   private ambientStaff: Array<{
-    sprite: Phaser.GameObjects.Image;
+    sprite: Phaser.GameObjects.Sprite;
+    shadow: Phaser.GameObjects.Image;
+    roleKey: string;
     ty: number;
     dir: 1 | -1;
     speed: number;
     pauseMs: number;
+    emoteCooldownMs: number;
   }> = [];
   private lastFarmVisualSig = -1;
   private viewingSurface = false;
@@ -236,6 +254,13 @@ export class BaseScene extends Phaser.Scene {
   private hoverMarker!: Phaser.GameObjects.Image;
   private targetMarker!: Phaser.GameObjects.Image;
   private testUnit!: Phaser.GameObjects.Sprite;
+  private wolverineShadow!: Phaser.GameObjects.Image;
+  private wolverineBaseY = 0;
+  private wolverineIdleMs = 0;
+  private wolverinePatrolDir: 1 | -1 = 1;
+  private wolverinePatrolPauseMs = 1500;
+  private wolverineAnimClock = 0;
+  private wolverineDustAccum = 0;
 
   private unitTile: TileCoord = { tx: 12, ty: 12 };
   private moveTween: Phaser.Tweens.Tween | null = null;
@@ -376,9 +401,14 @@ export class BaseScene extends Phaser.Scene {
 
     if (!this.inBattle) {
       this.updateAmbientStaff(delta);
+      this.updateWolverineLife(delta);
     }
 
     this.testUnit.setDepth(this.testUnit.y + 5000);
+    if (this.wolverineShadow) {
+      this.wolverineShadow.setPosition(this.testUnit.x, this.wolverineBaseY + 1);
+      this.wolverineShadow.setDepth(this.testUnit.depth - 1);
+    }
   }
 
   private spawnPixelBurst(tx: number, ty: number, key: string, count = 6): void {
@@ -427,6 +457,7 @@ export class BaseScene extends Phaser.Scene {
       this.lastMessage = `建造完成：【${names}】已投入運作！`;
       audioSystem.playSfx('build');
       this.rebuildRoomVisuals();
+      this.syncAmbientStaffPopulation();
     }
 
     const completedResearch = this.researchSystem.advance(
@@ -1455,53 +1486,151 @@ export class BaseScene extends Phaser.Scene {
     this.staffLayer.removeAll(true);
     this.ambientStaff = [];
 
-    const keys = ['staff-worker', 'staff-scientist', 'staff-guard'];
+    const roles = ['staff-worker', 'staff-scientist', 'staff-guard'];
     const floors = [11, 12, 13, 11, 12, 13];
     for (let i = 0; i < floors.length; i += 1) {
       const ty = floors[i]!;
       const tx = 11 + (i % 3);
-      const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
-      const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
-      const spr = this.add.image(
-        pos.x + (i % 2 === 0 ? -12 : 12),
-        floorY,
-        keys[i % keys.length]!
-      );
-      spr.setOrigin(0.5, 1);
-      spr.setScale(1.25);
-      this.staffLayer.add(spr);
-      this.ambientStaff.push({
-        sprite: spr,
-        ty,
-        dir: i % 2 === 0 ? 1 : -1,
-        speed: 22 + (i % 3) * 8,
-        pauseMs: i * 400,
-      });
+      this.addAmbientStaffMember(tx, ty, roles[i % roles.length]!, i);
     }
+  }
+
+  private addAmbientStaffMember(tx: number, ty: number, roleKey: string, seedIdx: number): void {
+    const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 6;
+    const x = pos.x + (seedIdx % 2 === 0 ? -14 : 14);
+
+    const shadow = this.add.image(x, floorY + 1, 'unit-shadow').setOrigin(0.5, 0.5).setScale(0.75);
+    const spr = this.add.sprite(x, floorY, `${roleKey}-0`).setOrigin(0.5, 1).setScale(1.35);
+    spr.play(`${roleKey}-walk`);
+    this.staffLayer.add([shadow, spr]);
+
+    this.ambientStaff.push({
+      sprite: spr,
+      shadow,
+      roleKey,
+      ty,
+      dir: seedIdx % 2 === 0 ? 1 : -1,
+      speed: 26 + (seedIdx % 3) * 8,
+      pauseMs: (seedIdx % 4) * 350,
+      emoteCooldownMs: 2500 + (seedIdx % 5) * 900,
+    });
+  }
+
+  /**
+   * 隨基地擴建動態增加人手（上限 12 名），等新起好嘅房間同樓層都有人工作
+   */
+  private syncAmbientStaffPopulation(): void {
+    const targetCount = Math.min(12, 6 + this.roomSystem.rooms.length);
+    if (this.ambientStaff.length >= targetCount) return;
+
+    const roles = ['staff-worker', 'staff-scientist', 'staff-guard'];
+    for (const room of this.roomSystem.rooms) {
+      if (this.ambientStaff.length >= targetCount) break;
+      const hasStaffOnFloor = this.ambientStaff.some((a) => a.ty === room.ty);
+      if (!hasStaffOnFloor && this.mapSystem.canWalkOn(room.tx, room.ty)) {
+        const role =
+          room.type === 'research' || room.type === 'medical'
+            ? 'staff-scientist'
+            : room.type === 'security' || room.type === 'command'
+              ? 'staff-guard'
+              : roles[this.ambientStaff.length % roles.length]!;
+        this.addAmbientStaffMember(room.tx, room.ty, role, this.ambientStaff.length);
+      }
+    }
+  }
+
+  private spawnStaffEmote(x: number, y: number, symbol: string): void {
+    const bubble = this.add
+      .text(x, y - 34, symbol, {
+        fontFamily: 'monospace',
+        fontSize: '12px',
+        color: PALETTE.GOLD_BRIGHT,
+        backgroundColor: PALETTE.VOID_BLACK,
+        padding: { x: 2, y: 1 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(9200);
+    this.tweens.add({
+      targets: bubble,
+      y: y - 50,
+      alpha: 0,
+      duration: 1100,
+      ease: 'Cubic.easeOut',
+      onComplete: () => bubble.destroy(),
+    });
   }
 
   private updateAmbientStaff(delta: number): void {
     const dt = delta / 1000;
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     for (const agent of this.ambientStaff) {
+      agent.emoteCooldownMs = Math.max(0, agent.emoteCooldownMs - delta);
+
       if (agent.pauseMs > 0) {
         agent.pauseMs -= delta;
+        if (agent.sprite.anims.isPlaying) {
+          agent.sprite.stop();
+          agent.sprite.setTexture(`${agent.roleKey}-0`);
+        }
+        // 工作時輕微上下點頭動作
+        const bob = Math.sin(this.time.now * 0.012 + agent.ty) > 0.5 ? -1 : 0;
+        const floorY =
+          crossTileToWorld(12, agent.ty, this.mapOriginX, this.mapOriginY).y +
+          GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 -
+          6;
+        agent.sprite.y = floorY + bob;
+        agent.shadow.setPosition(agent.sprite.x, floorY + 1);
         continue;
       }
+
+      if (!agent.sprite.anims.isPlaying) {
+        agent.sprite.play(`${agent.roleKey}-walk`);
+      }
+
       const nextX = agent.sprite.x + agent.dir * agent.speed * dt;
-      const lookAheadX = nextX + agent.dir * 12;
+      const lookAheadX = nextX + agent.dir * 14;
       const nextTx = Math.floor((lookAheadX - this.mapOriginX) / tw);
+      const currTx = Math.floor((agent.sprite.x - this.mapOriginX) / tw);
+
       if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
         agent.sprite.x = nextX;
         agent.sprite.setFlipX(agent.dir < 0);
-        // 偶爾停低模擬操作儀器
-        if (this.rng() < 0.004) {
-          agent.pauseMs = 900 + this.rng() * 1400;
+        agent.shadow.setPosition(nextX, agent.sprite.y + 1);
+
+        // 經過樓梯或電梯時有機會轉樓層
+        const currTile = this.mapSystem.getTile(currTx, agent.ty);
+        if (
+          currTile &&
+          (currTile.structure === 'stairs' || currTile.structure === 'elevator') &&
+          this.rng() < 0.008
+        ) {
+          const tryDir = this.rng() < 0.5 ? -1 : 1;
+          const targetTy = agent.ty + tryDir;
+          if (this.mapSystem.canWalkOn(currTx, targetTy)) {
+            agent.ty = targetTy;
+            const newPos = crossTileToWorld(currTx, targetTy, this.mapOriginX, this.mapOriginY);
+            const newFloorY = newPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 6;
+            agent.sprite.setPosition(newPos.x, newFloorY);
+            agent.shadow.setPosition(newPos.x, newFloorY + 1);
+            agent.pauseMs = 350;
+            continue;
+          }
+        }
+
+        // 喺房間入面偶爾停低做嘢＋彈出細小工作圖示
+        if (this.rng() < 0.0055) {
+          agent.pauseMs = 1100 + this.rng() * 1500;
+          const room = this.roomSystem.getRoomAt(currTx, agent.ty);
+          if (room && agent.emoteCooldownMs <= 0) {
+            this.spawnStaffEmote(agent.sprite.x, agent.sprite.y, ROOM_WORK_EMOTE[room.type]);
+            agent.emoteCooldownMs = 4500 + this.rng() * 3500;
+          }
         }
       } else {
         agent.dir = agent.dir === 1 ? -1 : 1;
         agent.sprite.setFlipX(agent.dir < 0);
-        agent.pauseMs = 500 + this.rng() * 800;
+        agent.pauseMs = 450 + this.rng() * 750;
       }
     }
   }
@@ -1514,7 +1643,15 @@ export class BaseScene extends Phaser.Scene {
       this.mapOriginY
     );
     const useWolv = this.textures.exists('sprite-wolverine-art');
-    const floorY = startPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
+    const floorY = startPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
+    this.wolverineBaseY = floorY;
+    this.wolverineIdleMs = 0;
+
+    this.wolverineShadow = this.add
+      .image(startPos.x, floorY + 1, 'unit-shadow')
+      .setOrigin(0.5, 0.5)
+      .setScale(1.15);
+
     this.testUnit = this.add.sprite(
       startPos.x,
       floorY,
@@ -1523,10 +1660,127 @@ export class BaseScene extends Phaser.Scene {
     this.testUnit.setOrigin(0.5, 1);
     this.testUnit.setDepth(this.testUnit.y + 5000);
     if (useWolv) {
-      this.testUnit.setDisplaySize(44, 44);
+      this.testUnit.setDisplaySize(50, 50);
     } else {
       this.testUnit.play('unit-idle');
     }
+  }
+
+  /**
+   * 金剛狼生動動態：待機呼吸、自動巡邏、行走跳步＋腳塵、以及三連鋼爪「SNIKT!」斬擊演出
+   */
+  private updateWolverineLife(delta: number): void {
+    if (!this.testUnit || !this.textures.exists('sprite-wolverine-art')) return;
+    this.wolverineAnimClock += delta / 1000;
+    const baseScale = 50 / 64;
+
+    if (this.moveTween && this.moveTween.isPlaying()) {
+      // 玩家指令移動中：活潑 16-bit 步頻跳動＋微微前傾
+      const hop = Math.abs(Math.sin(this.wolverineAnimClock * 16)) * 4;
+      this.testUnit.setScale(baseScale, baseScale);
+      this.testUnit.setAngle(this.testUnit.flipX ? -4 : 4);
+      this.testUnit.y = this.wolverineBaseY - hop;
+      this.wolverineDustAccum += delta;
+      if (this.wolverineDustAccum >= 160) {
+        this.wolverineDustAccum = 0;
+        this.spawnWolverineDust(this.testUnit.x, this.wolverineBaseY);
+      }
+      return;
+    }
+
+    this.testUnit.setAngle(0);
+    this.wolverineIdleMs += delta;
+
+    // 待機超過 4.5 秒後，金剛狼會自動喺所屬樓層巡邏＋間中亮爪
+    if (this.wolverineIdleMs > 4500) {
+      if (this.wolverinePatrolPauseMs > 0) {
+        this.wolverinePatrolPauseMs -= delta;
+        // 待機微呼吸
+        const breathe = Math.sin(this.wolverineAnimClock * 4.2) * 0.035;
+        this.testUnit.setScale(baseScale * (1 - breathe * 0.6), baseScale * (1 + breathe));
+        this.testUnit.y = this.wolverineBaseY;
+      } else {
+        const dt = delta / 1000;
+        const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+        const nextX = this.testUnit.x + this.wolverinePatrolDir * 44 * dt;
+        const lookAheadTx = Math.floor((nextX + this.wolverinePatrolDir * 18 - this.mapOriginX) / tw);
+        if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
+          this.testUnit.x = nextX;
+          this.testUnit.setFlipX(this.wolverinePatrolDir < 0);
+          const hop = Math.abs(Math.sin(this.wolverineAnimClock * 13)) * 3;
+          this.testUnit.y = this.wolverineBaseY - hop;
+          this.testUnit.setScale(baseScale, baseScale);
+          this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
+          if (this.rng() < 0.006) {
+            this.wolverinePatrolPauseMs = 1400 + this.rng() * 1400;
+            if (this.rng() < 0.4) this.triggerWolverineSlash();
+          }
+        } else {
+          this.wolverinePatrolDir = this.wolverinePatrolDir === 1 ? -1 : 1;
+          this.testUnit.setFlipX(this.wolverinePatrolDir < 0);
+          this.wolverinePatrolPauseMs = 900 + this.rng() * 800;
+        }
+      }
+    } else {
+      // 剛到位時嘅戰備呼吸姿勢
+      const breathe = Math.sin(this.wolverineAnimClock * 4.5) * 0.04;
+      this.testUnit.setScale(baseScale * (1 - breathe * 0.6), baseScale * (1 + breathe));
+      this.testUnit.y = this.wolverineBaseY;
+    }
+  }
+
+  private spawnWolverineDust(x: number, y: number): void {
+    const p = this.add.image(x, y - 2, 'fx-dirt').setDepth(9100).setAlpha(0.75);
+    this.tweens.add({
+      targets: p,
+      x: x + (this.testUnit.flipX ? 8 : -8),
+      y: y - 10,
+      alpha: 0,
+      duration: 260,
+      onComplete: () => p.destroy(),
+    });
+  }
+
+  private triggerWolverineSlash(): void {
+    if (!this.testUnit) return;
+    const facing = this.testUnit.flipX ? -1 : 1;
+    const sx = this.testUnit.x + facing * 24;
+    const sy = this.wolverineBaseY - 24;
+
+    const slash = this.add
+      .image(sx, sy, 'fx-claw-slash')
+      .setDepth(9550)
+      .setFlipX(facing < 0)
+      .setScale(1.15);
+    this.tweens.add({
+      targets: slash,
+      x: sx + facing * 12,
+      alpha: 0,
+      scaleX: 1.45,
+      scaleY: 1.45,
+      duration: 280,
+      ease: 'Cubic.easeOut',
+      onComplete: () => slash.destroy(),
+    });
+
+    const snikt = this.add
+      .text(this.testUnit.x, this.wolverineBaseY - 54, 'SNIKT!', {
+        fontFamily: 'monospace',
+        fontSize: '10px',
+        color: PALETTE.GOLD_BRIGHT,
+        backgroundColor: PALETTE.VOID_BLACK,
+        padding: { x: 3, y: 1 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(9560);
+    this.tweens.add({
+      targets: snikt,
+      y: this.wolverineBaseY - 72,
+      alpha: 0,
+      duration: 650,
+      ease: 'Cubic.easeOut',
+      onComplete: () => snikt.destroy(),
+    });
   }
 
   private setupCamera(): void {
@@ -1570,6 +1824,12 @@ export class BaseScene extends Phaser.Scene {
       this.input.keyboard.on('keydown-U', () => this.onTransformUnits());
       this.input.keyboard.on('keydown-K', () => this.onStartWaveBattle());
       this.input.keyboard.on('keydown-L', () => this.onAssaultEnemyBase());
+      this.input.keyboard.on('keydown-SPACE', () => {
+        if (!this.inBattle) {
+          this.triggerWolverineSlash();
+          audioSystem.playSfx('special');
+        }
+      });
     }
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
@@ -1793,24 +2053,42 @@ export class BaseScene extends Phaser.Scene {
       this.moveTween = null;
     }
 
-    const floorY = targetWorld.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
+    this.wolverineIdleMs = 0;
+    if (Math.abs(targetWorld.x - this.testUnit.x) > 2) {
+      this.testUnit.setFlipX(targetWorld.x < this.testUnit.x);
+    }
+
+    const startY = this.wolverineBaseY;
+    const floorY = targetWorld.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
     const dist = Phaser.Math.Distance.Between(
       this.testUnit.x,
-      this.testUnit.y,
+      startY,
       targetWorld.x,
       floorY
     );
-    const duration = Math.max(120, Math.min(1200, (dist / 180) * 1000));
+    const duration = Math.max(140, Math.min(1200, (dist / 220) * 1000));
+    const tracker = { y: startY };
     this.moveTween = this.tweens.add({
       targets: this.testUnit,
       x: targetWorld.x,
-      y: floorY,
       duration,
       ease: 'Sine.easeInOut',
+      onUpdate: (_tween, _target, _key, current) => {
+        const progress =
+          Math.abs(targetWorld.x - this.testUnit.x) < 1
+            ? 1
+            : Phaser.Math.Clamp(_tween.progress, 0, 1);
+        void current;
+        tracker.y = Phaser.Math.Linear(startY, floorY, progress);
+        this.wolverineBaseY = tracker.y;
+      },
       onComplete: () => {
+        this.wolverineBaseY = floorY;
+        this.testUnit.y = floorY;
         this.unitTile = { ...target };
         this.targetMarker.setVisible(false);
         this.moveTween = null;
+        this.triggerWolverineSlash();
         this.emitHudState();
       },
     });

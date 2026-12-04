@@ -281,40 +281,114 @@ export class BootScene extends Phaser.Scene {
   }
 
   /**
-   * 基地巡邏／工作小人精靈（作業員橙藍裝、研究員白袍、警衛深藍裝，16x22 像素）
+   * 基地巡邏／工作小人精靈（4 格行走動畫：作業員橙藍裝、研究員白袍、警衛深藍裝，18x24 像素）
+   * 同時生成腳底陰影（unit-shadow）與金剛狼鋼爪斬擊特效（fx-claw-slash）。
    */
   private createAmbientStaffTextures(): void {
-    const specs: Array<{ key: string; suit: number; pants: number; hat: number }> = [
-      { key: 'staff-worker', suit: PALETTE_HEX.AMBER_ORANGE, pants: PALETTE_HEX.SLATE_BLUE, hat: PALETTE_HEX.GOLD_BRIGHT },
-      { key: 'staff-scientist', suit: PALETTE_HEX.PURE_WHITE, pants: PALETTE_HEX.STEEL_GRAY, hat: PALETTE_HEX.EARTH_DARK },
-      { key: 'staff-guard', suit: PALETTE_HEX.SLATE_BLUE, pants: PALETTE_HEX.DEEP_NAVY, hat: PALETTE_HEX.CYBER_CYAN },
+    const specs: Array<{
+      key: string;
+      suit: number;
+      pants: number;
+      hat: number;
+      accent: number;
+    }> = [
+      {
+        key: 'staff-worker',
+        suit: PALETTE_HEX.AMBER_ORANGE,
+        pants: PALETTE_HEX.SLATE_BLUE,
+        hat: PALETTE_HEX.GOLD_BRIGHT,
+        accent: PALETTE_HEX.EARTH_DARK,
+      },
+      {
+        key: 'staff-scientist',
+        suit: PALETTE_HEX.PURE_WHITE,
+        pants: PALETTE_HEX.STEEL_GRAY,
+        hat: PALETTE_HEX.EARTH_DARK,
+        accent: PALETTE_HEX.CYBER_CYAN,
+      },
+      {
+        key: 'staff-guard',
+        suit: PALETTE_HEX.SLATE_BLUE,
+        pants: PALETTE_HEX.DEEP_NAVY,
+        hat: PALETTE_HEX.CYBER_CYAN,
+        accent: PALETTE_HEX.GOLD_BRIGHT,
+      },
     ];
+
     for (const sp of specs) {
-      const g = this.add.graphics();
-      // 外輪廓
-      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(4, 1, 8, 20);
-      // 頭盔／頭髮
-      g.fillStyle(sp.hat, 1);
-      g.fillRect(5, 2, 6, 3);
-      // 臉
-      g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
-      g.fillRect(5, 5, 6, 3);
-      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(9, 6, 1, 1);
-      // 上衣
-      g.fillStyle(sp.suit, 1);
-      g.fillRect(4, 8, 8, 7);
-      // 褲與靴
-      g.fillStyle(sp.pants, 1);
-      g.fillRect(5, 15, 2, 5);
-      g.fillRect(9, 15, 2, 5);
-      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(4, 19, 3, 2);
-      g.fillRect(9, 19, 3, 2);
-      g.generateTexture(sp.key, 16, 22);
-      g.destroy();
+      for (let f = 0; f < 4; f += 1) {
+        const bob = f === 1 || f === 3 ? -1 : 0;
+        const leftLegX = f === 1 ? 4 : f === 3 ? 7 : 5;
+        const rightLegX = f === 1 ? 10 : f === 3 ? 8 : 10;
+        const armSwing = f === 1 ? 1 : f === 3 ? -1 : 0;
+
+        const g = this.add.graphics();
+        // 頭部外框＋頭盔／頭髮
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+        g.fillRect(4, 2 + bob, 10, 8);
+        g.fillStyle(sp.hat, 1);
+        g.fillRect(5, 3 + bob, 8, 3);
+        // 臉與眼睛
+        g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+        g.fillRect(5, 6 + bob, 8, 3);
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+        g.fillRect(10, 7 + bob, 2, 1);
+
+        // 身體＋手臂擺動
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+        g.fillRect(3, 10 + bob, 12, 8);
+        g.fillStyle(sp.suit, 1);
+        g.fillRect(4, 10 + bob, 10, 7);
+        // 職業特徵（工具帶／平板／徽章）
+        g.fillStyle(sp.accent, 1);
+        g.fillRect(11 + armSwing, 12 + bob, 3, 3);
+        g.fillRect(4, 15 + bob, 10, 1);
+
+        // 雙腳步幅交替
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+        g.fillRect(leftLegX - 1, 17, 4, 6);
+        g.fillRect(rightLegX - 1, 17, 4, 6);
+        g.fillStyle(sp.pants, 1);
+        g.fillRect(leftLegX, 17, 2, 4);
+        g.fillRect(rightLegX, 17, 2, 4);
+        // 靴
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+        g.fillRect(leftLegX, 21, 3, 2);
+        g.fillRect(rightLegX, 21, 3, 2);
+
+        g.generateTexture(`${sp.key}-${f}`, 18, 24);
+        if (f === 0) {
+          g.generateTexture(sp.key, 18, 24);
+        }
+        g.destroy();
+      }
+
+      this.anims.create({
+        key: `${sp.key}-walk`,
+        frames: [0, 1, 2, 3].map((f) => ({ key: `${sp.key}-${f}` })),
+        frameRate: 7,
+        repeat: -1,
+      });
     }
+
+    // 腳底接地陰影
+    const sg = this.add.graphics();
+    sg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.45);
+    sg.fillEllipse(14, 4, 24, 6);
+    sg.generateTexture('unit-shadow', 28, 8);
+    sg.destroy();
+
+    // 金剛狼三連鋼爪斬擊光弧
+    const cg = this.add.graphics();
+    for (let i = 0; i < 3; i += 1) {
+      const oy = i * 6;
+      cg.lineStyle(3, PALETTE_HEX.CYBER_CYAN, 0.9);
+      cg.lineBetween(2, 14 + oy, 24, 2 + oy);
+      cg.lineStyle(1, PALETTE_HEX.PURE_WHITE, 1);
+      cg.lineBetween(4, 13 + oy, 25, 2 + oy);
+    }
+    cg.generateTexture('fx-claw-slash', 28, 28);
+    cg.destroy();
   }
 
   /**
