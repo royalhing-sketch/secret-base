@@ -14,13 +14,17 @@ export class BootScene extends Phaser.Scene {
   }
 
   public preload(): void {
-    // 路線 A 統一工業像素畫風房間切開圖（6 間核心房）
+    // 路線 A 統一工業像素畫風房間切開圖（10/12 間房；保安室／保養所待生圖配額重置後補上）
     this.load.image('room-art-command', './assets/rooms/room-command.png');
     this.load.image('room-art-power', './assets/rooms/room-power.png');
     this.load.image('room-art-research', './assets/rooms/room-research.png');
     this.load.image('room-art-hangar', './assets/rooms/room-hangar.png');
     this.load.image('room-art-factory', './assets/rooms/room-factory.png');
     this.load.image('room-art-warehouse', './assets/rooms/room-warehouse.png');
+    this.load.image('room-art-medical', './assets/rooms/room-medical.png');
+    this.load.image('room-art-granary', './assets/rooms/room-granary.png');
+    this.load.image('room-art-interrogation', './assets/rooms/room-interrogation.png');
+    this.load.image('room-art-aux_power', './assets/rooms/room-aux_power.png');
 
     // 美術接入跟進：載入 4 種地下地質磚＋金剛狼單位 sprite
     this.load.image('tile-art-soft', './assets/tiles/tile-soil-soft.png');
@@ -39,6 +43,10 @@ export class BootScene extends Phaser.Scene {
       'room-art-hangar',
       'room-art-factory',
       'room-art-warehouse',
+      'room-art-medical',
+      'room-art-granary',
+      'room-art-interrogation',
+      'room-art-aux_power',
       'tile-art-soft',
       'tile-art-hard',
       'tile-art-rock',

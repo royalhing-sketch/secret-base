@@ -167,7 +167,7 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
-/** 路線 A 統一工業像素畫風房間（6 間核心房：司令／動力／研究／工場／倉庫／格納庫） */
+/** 路線 A 統一工業像素畫風房間（10/12 間房已接入） */
 const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'command',
   'power',
@@ -175,6 +175,10 @@ const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'hangar',
   'factory',
   'warehouse',
+  'medical',
+  'granary',
+  'interrogation',
+  'aux_power',
 ]);
 
 const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
