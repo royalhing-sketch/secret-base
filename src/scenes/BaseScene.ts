@@ -182,7 +182,7 @@ const ROOM_WORK_EMOTE: Record<RoomId, string> = {
   hangar: '🤖',
 };
 
-/** 路線 A 統一工業像素畫風房間（10/12 間房已接入） */
+/** 路線 A 統一工業像素畫風房間（全部 12/12 間房統一接入！） */
 const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'command',
   'power',
@@ -190,6 +190,8 @@ const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'hangar',
   'factory',
   'warehouse',
+  'security',
+  'rest',
   'medical',
   'granary',
   'interrogation',
@@ -1497,12 +1499,16 @@ export class BaseScene extends Phaser.Scene {
 
   private addAmbientStaffMember(tx: number, ty: number, roleKey: string, seedIdx: number): void {
     const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
-    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 6;
+    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
     const x = pos.x + (seedIdx % 2 === 0 ? -14 : 14);
 
-    const shadow = this.add.image(x, floorY + 1, 'unit-shadow').setOrigin(0.5, 0.5).setScale(0.75);
-    const spr = this.add.sprite(x, floorY, `${roleKey}-0`).setOrigin(0.5, 1).setScale(1.35);
-    spr.play(`${roleKey}-walk`);
+    const sheetKey = `${roleKey}-sheet`;
+    const useAiSheet = this.textures.exists(sheetKey);
+    const shadow = this.add.image(x, floorY + 1, 'unit-shadow').setOrigin(0.5, 0.5).setScale(0.9);
+    const spr = useAiSheet
+      ? this.add.sprite(x, floorY, sheetKey, 0).setOrigin(0.5, 1).setDisplaySize(46, 46)
+      : this.add.sprite(x, floorY, `${roleKey}-0`).setOrigin(0.5, 1).setScale(1.35);
+    spr.play(useAiSheet ? `${roleKey}-ai-walk` : `${roleKey}-walk`);
     this.staffLayer.add([shadow, spr]);
 
     this.ambientStaff.push({
@@ -1511,7 +1517,7 @@ export class BaseScene extends Phaser.Scene {
       roleKey,
       ty,
       dir: seedIdx % 2 === 0 ? 1 : -1,
-      speed: 26 + (seedIdx % 3) * 8,
+      speed: 28 + (seedIdx % 3) * 8,
       pauseMs: (seedIdx % 4) * 350,
       emoteCooldownMs: 2500 + (seedIdx % 5) * 900,
     });
@@ -1567,25 +1573,35 @@ export class BaseScene extends Phaser.Scene {
     for (const agent of this.ambientStaff) {
       agent.emoteCooldownMs = Math.max(0, agent.emoteCooldownMs - delta);
 
+      const useAiSheet = this.textures.exists(`${agent.roleKey}-sheet`);
+      const walkAnim = useAiSheet ? `${agent.roleKey}-ai-walk` : `${agent.roleKey}-walk`;
+      const workAnim = `${agent.roleKey}-ai-work`;
+
       if (agent.pauseMs > 0) {
         agent.pauseMs -= delta;
-        if (agent.sprite.anims.isPlaying) {
-          agent.sprite.stop();
-          agent.sprite.setTexture(`${agent.roleKey}-0`);
-        }
-        // 工作時輕微上下點頭動作
-        const bob = Math.sin(this.time.now * 0.012 + agent.ty) > 0.5 ? -1 : 0;
         const floorY =
           crossTileToWorld(12, agent.ty, this.mapOriginX, this.mapOriginY).y +
           GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 -
-          6;
-        agent.sprite.y = floorY + bob;
+          5;
+        if (useAiSheet) {
+          if (agent.sprite.anims.currentAnim?.key !== workAnim) {
+            agent.sprite.play(workAnim);
+          }
+          agent.sprite.y = floorY;
+        } else {
+          if (agent.sprite.anims.isPlaying) {
+            agent.sprite.stop();
+            agent.sprite.setTexture(`${agent.roleKey}-0`);
+          }
+          const bob = Math.sin(this.time.now * 0.012 + agent.ty) > 0.5 ? -1 : 0;
+          agent.sprite.y = floorY + bob;
+        }
         agent.shadow.setPosition(agent.sprite.x, floorY + 1);
         continue;
       }
 
-      if (!agent.sprite.anims.isPlaying) {
-        agent.sprite.play(`${agent.roleKey}-walk`);
+      if (agent.sprite.anims.currentAnim?.key !== walkAnim) {
+        agent.sprite.play(walkAnim);
       }
 
       const nextX = agent.sprite.x + agent.dir * agent.speed * dt;
@@ -1713,7 +1729,9 @@ export class BaseScene extends Phaser.Scene {
           this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
           if (this.rng() < 0.006) {
             this.wolverinePatrolPauseMs = 1400 + this.rng() * 1400;
-            if (this.rng() < 0.4) this.triggerWolverineSlash();
+            const actRoll = this.rng();
+            if (actRoll < 0.35) this.triggerWolverineSlash();
+            else if (actRoll < 0.6) this.triggerWolverineGuard();
           }
         } else {
           this.wolverinePatrolDir = this.wolverinePatrolDir === 1 ? -1 : 1;
@@ -1783,6 +1801,48 @@ export class BaseScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * 金剛狼防守格擋姿態演出（按 Z 鍵或巡邏戰備時觸發）
+   */
+  private triggerWolverineGuard(): void {
+    if (!this.testUnit) return;
+    const gx = this.testUnit.x;
+    const gy = this.wolverineBaseY - 24;
+
+    const shield = this.add
+      .image(gx, gy, 'fx-guard-shield')
+      .setDepth(9550)
+      .setScale(0.95);
+    this.tweens.add({
+      targets: shield,
+      scaleX: 1.3,
+      scaleY: 1.3,
+      alpha: 0,
+      duration: 480,
+      ease: 'Cubic.easeOut',
+      onComplete: () => shield.destroy(),
+    });
+
+    const guardLbl = this.add
+      .text(gx, this.wolverineBaseY - 54, 'GUARD!', {
+        fontFamily: 'monospace',
+        fontSize: '10px',
+        color: PALETTE.CYBER_CYAN,
+        backgroundColor: PALETTE.VOID_BLACK,
+        padding: { x: 3, y: 1 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(9560);
+    this.tweens.add({
+      targets: guardLbl,
+      y: this.wolverineBaseY - 70,
+      alpha: 0,
+      duration: 650,
+      ease: 'Cubic.easeOut',
+      onComplete: () => guardLbl.destroy(),
+    });
+  }
+
   private setupCamera(): void {
     // 路線 A 微縮模型近距離鏡頭：1:1 清晰像素比例，默認聚焦起手地下基地 (12, 12)
     const startCenter = crossTileToWorld(12, 12, this.mapOriginX, this.mapOriginY);
@@ -1828,6 +1888,12 @@ export class BaseScene extends Phaser.Scene {
         if (!this.inBattle) {
           this.triggerWolverineSlash();
           audioSystem.playSfx('special');
+        }
+      });
+      this.input.keyboard.on('keydown-Z', () => {
+        if (!this.inBattle) {
+          this.triggerWolverineGuard();
+          audioSystem.playSfx('click');
         }
       });
     }

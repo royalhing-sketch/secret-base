@@ -14,24 +14,38 @@ export class BootScene extends Phaser.Scene {
   }
 
   public preload(): void {
-    // 路線 A 統一工業像素畫風房間切開圖（10/12 間房；保安室／保養所待生圖配額重置後補上）
+    // 路線 A 統一工業像素畫風房間切開圖（全部 12/12 間房統一）
     this.load.image('room-art-command', './assets/rooms/room-command.png');
     this.load.image('room-art-power', './assets/rooms/room-power.png');
     this.load.image('room-art-research', './assets/rooms/room-research.png');
     this.load.image('room-art-hangar', './assets/rooms/room-hangar.png');
     this.load.image('room-art-factory', './assets/rooms/room-factory.png');
     this.load.image('room-art-warehouse', './assets/rooms/room-warehouse.png');
+    this.load.image('room-art-security', './assets/rooms/room-security.png');
+    this.load.image('room-art-rest', './assets/rooms/room-rest.png');
     this.load.image('room-art-medical', './assets/rooms/room-medical.png');
     this.load.image('room-art-granary', './assets/rooms/room-granary.png');
     this.load.image('room-art-interrogation', './assets/rooms/room-interrogation.png');
     this.load.image('room-art-aux_power', './assets/rooms/room-aux_power.png');
 
-    // 美術接入跟進：載入 4 種地下地質磚＋金剛狼單位 sprite
+    // 美術接入跟進：載入 4 種地下地質磚＋金剛狼單位 sprite＋路線 A 3 種基地人仔 4 格動作表
     this.load.image('tile-art-soft', './assets/tiles/tile-soil-soft.png');
     this.load.image('tile-art-hard', './assets/tiles/tile-soil-hard.png');
     this.load.image('tile-art-rock', './assets/tiles/tile-rock.png');
     this.load.image('tile-art-bedrock', './assets/tiles/tile-bedrock.png');
     this.load.image('sprite-wolverine-art', './assets/sprites/sprite-wolverine.png');
+    this.load.spritesheet('staff-worker-sheet', './assets/sprites/staff-worker-sheet.png', {
+      frameWidth: 64,
+      frameHeight: 64,
+    });
+    this.load.spritesheet('staff-scientist-sheet', './assets/sprites/staff-scientist-sheet.png', {
+      frameWidth: 64,
+      frameHeight: 64,
+    });
+    this.load.spritesheet('staff-guard-sheet', './assets/sprites/staff-guard-sheet.png', {
+      frameWidth: 64,
+      frameHeight: 64,
+    });
   }
 
   public create(): void {
@@ -43,6 +57,8 @@ export class BootScene extends Phaser.Scene {
       'room-art-hangar',
       'room-art-factory',
       'room-art-warehouse',
+      'room-art-security',
+      'room-art-rest',
       'room-art-medical',
       'room-art-granary',
       'room-art-interrogation',
@@ -52,9 +68,31 @@ export class BootScene extends Phaser.Scene {
       'tile-art-rock',
       'tile-art-bedrock',
       'sprite-wolverine-art',
+      'staff-worker-sheet',
+      'staff-scientist-sheet',
+      'staff-guard-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+      }
+    }
+
+    // 註冊路線 A 基地人仔（作業員／博士／警衛）行走與工作動畫
+    for (const role of ['staff-worker', 'staff-scientist', 'staff-guard']) {
+      const sheetKey = `${role}-sheet`;
+      if (this.textures.exists(sheetKey)) {
+        this.anims.create({
+          key: `${role}-ai-walk`,
+          frames: this.anims.generateFrameNumbers(sheetKey, { frames: [0, 1, 0, 2] }),
+          frameRate: 7,
+          repeat: -1,
+        });
+        this.anims.create({
+          key: `${role}-ai-work`,
+          frames: this.anims.generateFrameNumbers(sheetKey, { frames: [0, 3] }),
+          frameRate: 2.4,
+          repeat: -1,
+        });
       }
     }
     // 地下剖面圖地質圖塊（40x28 正交矩形）
@@ -389,6 +427,18 @@ export class BootScene extends Phaser.Scene {
     }
     cg.generateTexture('fx-claw-slash', 28, 28);
     cg.destroy();
+
+    // 防守格擋光盾特效（英雄防守演出）
+    const gg = this.add.graphics();
+    gg.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.28);
+    gg.fillCircle(20, 20, 18);
+    gg.lineStyle(2, PALETTE_HEX.CYBER_CYAN, 0.95);
+    gg.strokeCircle(20, 20, 17);
+    gg.lineStyle(2, PALETTE_HEX.PURE_WHITE, 0.9);
+    gg.lineBetween(11, 11, 29, 29);
+    gg.lineBetween(29, 11, 11, 29);
+    gg.generateTexture('fx-guard-shield', 40, 40);
+    gg.destroy();
   }
 
   /**
