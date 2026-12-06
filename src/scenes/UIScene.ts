@@ -181,68 +181,67 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * Azito 風格頂部薄身金屬狀態欄（38px 高，全寬）
+   * Azito 風格頂部金屬狀態欄（50px 高，高解像大字清晰易讀）
    */
   private createTopStatusBar(): void {
-    this.topBarBg = this.add.rectangle(0, 0, this.scale.width, 38, PALETTE_HEX.SLATE_BLUE, 0.96);
+    this.topBarBg = this.add.rectangle(0, 0, this.scale.width, 50, PALETTE_HEX.SLATE_BLUE, 0.96);
     this.topBarBg.setOrigin(0, 0);
     this.topBarBg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
     this.topBarBg.setInteractive();
     this.bindUiHover(this.topBarBg);
 
     // 陣營縮圖
-    this.portraitImg = this.add.image(20, 19, 'portrait-justice').setDisplaySize(26, 26);
+    this.portraitImg = this.add.image(26, 25, 'portrait-justice').setDisplaySize(36, 36);
 
     // 凹陷金屬數據顯示格（時間／糧食／資金／座標）
-    const dataBg = this.add.rectangle(38, 5, 430, 28, PALETTE_HEX.VOID_BLACK, 0.92);
+    const dataBg = this.add.rectangle(50, 5, 570, 40, PALETTE_HEX.VOID_BLACK, 0.92);
     dataBg.setOrigin(0, 0);
     dataBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
 
-    this.titleText = this.add.text(44, 7, '', {
+    this.titleText = this.add.text(58, 7, '', {
       fontFamily: 'monospace',
-      fontSize: '10px',
+      fontSize: '13px',
       color: PALETTE.GOLD_BRIGHT,
     });
-    this.statusText = this.add.text(44, 19, '', {
+    this.statusText = this.add.text(58, 25, '', {
       fontFamily: 'monospace',
-      fontSize: '11px',
+      fontSize: '13px',
       color: PALETTE.PURE_WHITE,
     });
-    // cashflowText 保留為隱藏／備用，重要資訊已濃縮進頂欄
     this.cashflowText = this.add.text(-999, -999, '', {
       fontFamily: 'monospace',
-      fontSize: '10px',
+      fontSize: '12px',
       color: PALETTE.AMBER_ORANGE,
     });
 
     // 速度按鈕＋快轉 +1 日
     SPEED_BUTTONS.forEach((sp, idx) => {
-      const bx = 476 + idx * 24;
-      const rect = this.add.rectangle(bx, 7, 22, 24, PALETTE_HEX.DEEP_NAVY, 1);
+      const bx = 628 + idx * 32;
+      const rect = this.add.rectangle(bx, 9, 29, 32, PALETTE_HEX.DEEP_NAVY, 1);
       rect.setOrigin(0, 0);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.game.events.emit('speed:select', sp.mode));
 
-      const txt = this.add.text(bx + 11, 19, sp.label, {
+      const txt = this.add.text(bx + 14.5, 25, sp.label, {
         fontFamily: 'monospace',
-        fontSize: '10px',
+        fontSize: '13px',
         color: PALETTE.PURE_WHITE,
       }).setOrigin(0.5, 0.5);
       this.speedRects.set(sp.mode, rect);
       this.speedTexts.set(sp.mode, txt);
     });
 
-    const skipDayRect = this.add.rectangle(576, 7, 44, 24, PALETTE_HEX.AMBER_ORANGE, 1);
+    const skipDayRect = this.add.rectangle(760, 9, 56, 32, PALETTE_HEX.AMBER_ORANGE, 1);
     skipDayRect.setOrigin(0, 0);
     skipDayRect.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 1);
     skipDayRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(skipDayRect);
     skipDayRect.on('pointerdown', () => this.game.events.emit('time:skipDay'));
-    this.add.text(598, 19, '+1日', {
+    this.add.text(788, 25, '+1日', {
       fontFamily: 'monospace',
-      fontSize: '10px',
+      fontSize: '13px',
       color: PALETTE.VOID_BLACK,
     }).setOrigin(0.5, 0.5);
 
@@ -257,28 +256,28 @@ export class UIScene extends Phaser.Scene {
     ];
     let rx = 0;
     drawerTabs.forEach((t) => {
-      const r = this.add.rectangle(rx, 7, 42, 24, PALETTE_HEX.SLATE_BLUE, 1);
+      const r = this.add.rectangle(rx, 9, 52, 32, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.toggleDrawerTab(t.id));
-      const txt = this.add.text(rx + 21, 19, t.label, {
+      const txt = this.add.text(rx + 26, 25, t.label, {
         fontFamily: 'monospace',
-        fontSize: '11px',
+        fontSize: '13px',
         color: PALETTE.PURE_WHITE,
       }).setOrigin(0.5, 0.5);
       this.topBarRightGroup.add([r, txt]);
       this.topDrawerBtnRects.set(t.id, r);
       this.topDrawerBtnTexts.set(t.id, txt);
-      rx += 45;
+      rx += 56;
     });
 
     rx += 6;
     const utilBtns: Array<{ label: string; w: number; onClick: () => void; ref?: 'sfx' | 'bgm' | 'lang' }> = [
       {
         label: '地面/基地',
-        w: 62,
+        w: 80,
         onClick: () => {
           audioSystem.playSfx('click');
           this.game.events.emit('camera:toggleSurface');
@@ -286,7 +285,7 @@ export class UIScene extends Phaser.Scene {
       },
       {
         label: '圖鑑',
-        w: 36,
+        w: 46,
         onClick: () => {
           audioSystem.playSfx('click');
           this.codexOverlay.setVisible(true);
@@ -294,17 +293,17 @@ export class UIScene extends Phaser.Scene {
       },
       {
         label: '存',
-        w: 24,
+        w: 32,
         onClick: () => this.game.events.emit('save:local'),
       },
       {
         label: '讀',
-        w: 24,
+        w: 32,
         onClick: () => this.game.events.emit('save:loadLocal'),
       },
       {
         label: '教學',
-        w: 36,
+        w: 46,
         onClick: () => {
           audioSystem.playSfx('click');
           this.tutorialOverlay.setVisible(true);
@@ -312,7 +311,7 @@ export class UIScene extends Phaser.Scene {
       },
       {
         label: '聲',
-        w: 24,
+        w: 30,
         ref: 'sfx',
         onClick: () => {
           const on = audioSystem.toggleMute();
@@ -321,7 +320,7 @@ export class UIScene extends Phaser.Scene {
       },
       {
         label: '♪',
-        w: 24,
+        w: 30,
         ref: 'bgm',
         onClick: () => {
           const on = audioSystem.toggleBgm('base');
@@ -330,66 +329,66 @@ export class UIScene extends Phaser.Scene {
       },
     ];
     utilBtns.forEach((u) => {
-      const r = this.add.rectangle(rx, 7, u.w, 24, PALETTE_HEX.DEEP_NAVY, 1);
+      const r = this.add.rectangle(rx, 9, u.w, 32, PALETTE_HEX.DEEP_NAVY, 1);
       r.setOrigin(0, 0);
       r.setStrokeStyle(1, PALETTE_HEX.CYBER_CYAN, 0.8);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', u.onClick);
-      const t = this.add.text(rx + u.w / 2, 19, u.label, {
+      const t = this.add.text(rx + u.w / 2, 25, u.label, {
         fontFamily: 'monospace',
-        fontSize: '10px',
+        fontSize: '12px',
         color: PALETTE.PURE_WHITE,
       }).setOrigin(0.5, 0.5);
       if (u.ref === 'sfx') this.sfxBtnText = t;
       if (u.ref === 'bgm') this.bgmBtnText = t;
       this.topBarRightGroup.add([r, t]);
-      rx += u.w + 3;
+      rx += u.w + 4;
     });
   }
 
   /**
-   * 底部精簡工具列＋單行訊息欄（34px 高）
+   * 底部精簡工具列＋單行訊息欄（44px 高，大字易讀）
    */
   private createBottomToolAndLogDock(): void {
-    this.bottomDockBg = this.add.rectangle(0, 0, this.scale.width, 34, PALETTE_HEX.DEEP_NAVY, 0.94);
+    this.bottomDockBg = this.add.rectangle(0, 0, this.scale.width, 44, PALETTE_HEX.DEEP_NAVY, 0.94);
     this.bottomDockBg.setOrigin(0, 0);
     this.bottomDockBg.setStrokeStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
     this.bottomDockBg.setInteractive();
     this.bindUiHover(this.bottomDockBg);
 
     this.bottomToolGroup = this.add.container(0, 0);
-    let tx = 8;
+    let tx = 10;
     BASE_TOOLS.forEach((btn) => {
-      const bw = Math.max(44, btn.label.length * 10 + 10);
-      const rect = this.add.rectangle(tx, 6, bw, 22, PALETTE_HEX.SLATE_BLUE, 1);
+      const bw = Math.max(58, btn.label.length * 13 + 14);
+      const rect = this.add.rectangle(tx, 7, bw, 30, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.game.events.emit('tool:select', btn.tool));
 
-      const txt = this.add.text(tx + bw / 2, 17, btn.label, {
+      const txt = this.add.text(tx + bw / 2, 22, btn.label, {
         fontFamily: 'monospace',
-        fontSize: '10px',
+        fontSize: '13px',
         color: PALETTE.PURE_WHITE,
       }).setOrigin(0.5, 0.5);
       this.bottomToolGroup.add([rect, txt]);
       this.toolRects.set(btn.tool, rect);
       this.toolTexts.set(btn.tool, txt);
-      tx += bw + 4;
+      tx += bw + 5;
     });
 
-    this.logText = this.add.text(tx + 8, 10, '', {
+    this.logText = this.add.text(tx + 12, 14, '', {
       fontFamily: 'monospace',
-      fontSize: '11px',
+      fontSize: '13px',
       color: PALETTE.GOLD_BRIGHT,
     });
     this.bottomToolGroup.add(this.logText);
 
-    this.tileInfoText = this.add.text(0, 10, '', {
+    this.tileInfoText = this.add.text(0, 14, '', {
       fontFamily: 'monospace',
-      fontSize: '10px',
+      fontSize: '13px',
       color: PALETTE.SILVER_MIST,
     }).setOrigin(1, 0);
     this.bottomToolGroup.add(this.tileInfoText);
@@ -618,8 +617,8 @@ export class UIScene extends Phaser.Scene {
     c.add(this.researchSummaryText);
 
     RESEARCH_CATALOG.forEach((p, idx) => {
-      const y = 78 + idx * 28;
-      const r = this.add.rectangle(10, y, 292, 24, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = 76 + idx * 25;
+      const r = this.add.rectangle(10, y, 292, 22, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setStrokeStyle(1, PALETTE_HEX.CYBER_CYAN, 1);
       r.setInteractive({ useHandCursor: true });
@@ -627,7 +626,7 @@ export class UIScene extends Phaser.Scene {
       r.on('pointerdown', () => this.game.events.emit('research:start', p.id));
       c.add([
         r,
-        this.add.text(16, y + 5, `研發 ${p.name} (${p.requiredDoctors}博/${p.cost}萬)`, {
+        this.add.text(16, y + 4, `研發 ${p.name} (${p.requiredDoctors}博/${p.cost}萬)`, {
           fontFamily: 'monospace',
           fontSize: '10px',
           color: PALETTE.PURE_WHITE,
@@ -635,8 +634,9 @@ export class UIScene extends Phaser.Scene {
       ]);
     });
 
+    const prodHeaderY = 82 + RESEARCH_CATALOG.length * 25 + 6;
     c.add(
-      this.add.text(12, 200, '工場生產排程（每間輔助動力室 -2h）', {
+      this.add.text(12, prodHeaderY, '工場生產排程（每間輔助動力室 -2h）', {
         fontFamily: 'monospace',
         fontSize: '11px',
         color: PALETTE.GOLD_BRIGHT,
@@ -649,7 +649,7 @@ export class UIScene extends Phaser.Scene {
       { id: 'merch_auto', label: '排程 陣營原創商品 (依陣營)' },
     ];
     prodBtns.forEach((b, idx) => {
-      const y = 220 + idx * 26;
+      const y = prodHeaderY + 20 + idx * 25;
       const r = this.add.rectangle(10, y, 292, 22, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 1);
@@ -1221,28 +1221,32 @@ export class UIScene extends Phaser.Scene {
     const h = this.scale.height;
     const cx = w / 2;
     const cy = h / 2;
+    const drawerScale = w >= 1700 ? 1.25 : w >= 1350 ? 1.12 : 1.0;
 
     if (this.topBarBg) {
-      this.topBarBg.setSize(w, 38);
+      this.topBarBg.setSize(w, 50);
     }
     if (this.topBarRightGroup) {
-      // 右側按鈕組總寬約 480px，緊貼右邊緣
-      this.topBarRightGroup.setPosition(Math.max(626, w - 486), 0);
+      // 右側按鈕組總寬約 608px，緊貼右邊緣
+      this.topBarRightGroup.setPosition(Math.max(826, w - 614), 0);
     }
 
-    if (this.rightPanel) this.rightPanel.setPosition(w - 312 - 8, 44);
-    if (this.cutsceneBanner) this.cutsceneBanner.setPosition(cx, 62);
+    if (this.rightPanel) {
+      this.rightPanel.setScale(drawerScale);
+      this.rightPanel.setPosition(w - 312 * drawerScale - 10, 56);
+    }
+    if (this.cutsceneBanner) this.cutsceneBanner.setPosition(cx, 74);
     if (this.tutorialOverlay) this.tutorialOverlay.setPosition(cx, cy);
     if (this.codexOverlay) this.codexOverlay.setPosition(cx, cy);
     if (this.bankruptOverlay) this.bankruptOverlay.setPosition(cx, cy);
     if (this.clearOverlay) this.clearOverlay.setPosition(cx, cy);
 
     if (this.bottomDockBg && this.bottomToolGroup) {
-      this.bottomDockBg.setPosition(0, h - 34);
-      this.bottomDockBg.setSize(w, 34);
-      this.bottomToolGroup.setPosition(0, h - 34);
+      this.bottomDockBg.setPosition(0, h - 44);
+      this.bottomDockBg.setSize(w, 44);
+      this.bottomToolGroup.setPosition(0, h - 44);
       if (this.tileInfoText) {
-        this.tileInfoText.setPosition(w - 10, 10);
+        this.tileInfoText.setPosition(w - 14, 14);
       }
     }
   }

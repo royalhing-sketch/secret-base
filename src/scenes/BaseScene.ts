@@ -1160,43 +1160,55 @@ export class BaseScene extends Phaser.Scene {
     const oy = this.mapOriginY;
 
     const g = this.add.graphics();
-    // 路線 A 沉實工業陰天山谷背景（取代過於卡通嘅亮藍天）
+    // 路線 A 寬闊天空空域（260px 高：預留上層空域畀戰機與飛行英雄／怪獸空戰！）
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    g.fillRect(ox, oy, totalW, 38);
     g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.fillRect(ox, oy, totalW, 22);
+    g.fillRect(ox, oy + 38, totalW, 74);
     g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-    g.fillRect(ox, oy + 22, totalW, surfH - 42);
-    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.55);
-    g.fillRect(ox, oy + surfH - 36, totalW, 20);
+    g.fillRect(ox, oy + 112, totalW, surfH - 134);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
+    g.fillRect(ox, oy + surfH - 54, totalW, 34);
 
-    // 遠景山脈與工業設施輪廓
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.72);
+    // 沉實高空像素雲帶
+    const cloudXs = [140, 420, 740, 1080, 1380, 1600];
+    for (let i = 0; i < cloudXs.length; i += 1) {
+      const cx = ox + cloudXs[i]!;
+      const cy = oy + 54 + (i % 3) * 26;
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
+      g.fillRect(cx, cy, 88, 10);
+      g.fillRect(cx + 16, cy - 8, 52, 8);
+    }
+
+    // 遠景山脈與城市建築剪影
+    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.78);
     for (let x = 0; x < totalW; x += 96) {
-      const hillH = 18 + ((x * 7) % 20);
-      g.fillRect(ox + x, oy + surfH - 18 - hillH, 76, hillH);
+      const hillH = 26 + ((x * 7) % 28);
+      g.fillRect(ox + x, oy + surfH - 18 - hillH, 80, hillH);
     }
-    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.45);
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.5);
     for (let x = 36; x < totalW; x += 144) {
-      g.fillRect(ox + x, oy + surfH - 34, 24, 16);
-      g.fillRect(ox + x + 28, oy + surfH - 40, 18, 22);
+      g.fillRect(ox + x, oy + surfH - 42, 26, 24);
+      g.fillRect(ox + x + 30, oy + surfH - 52, 20, 34);
     }
 
-    // 左右山坡土堤斜坡（呼應路線 A 秘密基地藏於山谷感）
+    // 左右山坡土堤斜坡（僅佔底部 110px，上方保留完整寬闊空域）
     g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
-    g.fillTriangle(ox, oy, ox + tw * 2.5, oy + surfH - 16, ox, oy + surfH - 16);
+    g.fillTriangle(ox, oy + surfH - 118, ox + tw * 2.4, oy + surfH - 16, ox, oy + surfH - 16);
     g.fillTriangle(
       ox + totalW,
-      oy,
-      ox + totalW - tw * 2.5,
+      oy + surfH - 118,
+      ox + totalW - tw * 2.4,
       oy + surfH - 16,
       ox + totalW,
       oy + surfH - 16
     );
     g.fillStyle(PALETTE_HEX.EARTH_MID, 0.8);
-    g.fillTriangle(ox, oy + 12, ox + tw * 2.2, oy + surfH - 16, ox, oy + surfH - 16);
+    g.fillTriangle(ox, oy + surfH - 102, ox + tw * 2.1, oy + surfH - 16, ox, oy + surfH - 16);
     g.fillTriangle(
       ox + totalW,
-      oy + 12,
-      ox + totalW - tw * 2.2,
+      oy + surfH - 102,
+      ox + totalW - tw * 2.1,
       oy + surfH - 16,
       ox + totalW,
       oy + surfH - 16
@@ -1981,6 +1993,18 @@ export class BaseScene extends Phaser.Scene {
     });
 
     // 2. 我方英雄由中央基地入口行出地面迎戰（第一位由金剛狼帶隊！）
+    // 修正分身 bug：金剛狼同派出去迎戰嘅警衛離開地底基地，戰鬥結束先返入基地！
+    if (this.testUnit) this.testUnit.setVisible(false);
+    if (this.wolverineShadow) this.wolverineShadow.setVisible(false);
+    let hiddenGuards = 0;
+    for (const st of this.ambientStaff) {
+      if (st.roleKey === 'staff-guard' && hiddenGuards < 2) {
+        st.sprite.setVisible(false);
+        st.shadow.setVisible(false);
+        hiddenGuards += 1;
+      }
+    }
+
     const activeDefs = squad.slice(0, 3);
     activeDefs.forEach((u, idx) => {
       const isWolv = idx === 0 && this.textures.exists('wolverine-sheet');
@@ -2277,6 +2301,14 @@ export class BaseScene extends Phaser.Scene {
     }));
     this.liveDefenders = [];
     this.personnelSystem.applyBattleResults(survivors, victory);
+
+    // 戰鬥結束：金剛狼同警衛返入地底基地，恢復顯示
+    if (this.testUnit) this.testUnit.setVisible(true);
+    if (this.wolverineShadow) this.wolverineShadow.setVisible(true);
+    for (const st of this.ambientStaff) {
+      st.sprite.setVisible(true);
+      st.shadow.setVisible(true);
+    }
 
     if (victory) {
       this.wavesCleared += 1;
