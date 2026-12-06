@@ -1252,7 +1252,11 @@ export class BaseScene extends Phaser.Scene {
       const cx = ox + (1 + slot) * tw + tw / 2;
       const entry = surfaceEntries[slot];
       if (entry) {
-        const img = this.add.image(cx, groundY, `surf-${entry.type}`).setOrigin(0.5, 1).setScale(surfScale);
+        const aiKey = `surf-art-${entry.type}`;
+        const hasAi = this.textures.exists(aiKey);
+        const img = hasAi
+          ? this.add.image(cx, groundY + 2, aiKey).setOrigin(0.5, 1).setDisplaySize(76, 76)
+          : this.add.image(cx, groundY, `surf-${entry.type}`).setOrigin(0.5, 1).setScale(surfScale);
         if (entry.constructing) {
           img.setAlpha(0.7);
         }
@@ -1274,7 +1278,10 @@ export class BaseScene extends Phaser.Scene {
     }
 
     // 中央基地秘密入口（tx = 11..12）
-    const entrance = this.add.image(ox + 12 * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
+    const hasAiEntrance = this.textures.exists('surf-art-entrance');
+    const entrance = hasAiEntrance
+      ? this.add.image(ox + 12 * tw, groundY + 2, 'surf-art-entrance').setOrigin(0.5, 1).setDisplaySize(108, 92)
+      : this.add.image(ox + 12 * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
     this.surfaceObjectLayer.add(entrance);
 
     // 右區 10 個砲台位（tx = 13..22）
@@ -1282,7 +1289,11 @@ export class BaseScene extends Phaser.Scene {
       const cx = ox + (13 + slot) * tw + tw / 2;
       const turret = this.facilitySystem.turrets[slot];
       if (turret) {
-        const img = this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
+        const aiKey = `turret-art-${turret.type}`;
+        const hasAi = this.textures.exists(aiKey);
+        const img = hasAi
+          ? this.add.image(cx, groundY + 2, aiKey).setOrigin(0.5, 1).setDisplaySize(76, 76)
+          : this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
         const lbl = this.add.text(cx, groundY + 1, TURRET_SHORT_LABEL[turret.type], {
           fontFamily: 'monospace',
           fontSize: '10px',
@@ -1658,7 +1669,8 @@ export class BaseScene extends Phaser.Scene {
       this.mapOriginX,
       this.mapOriginY
     );
-    const useWolv = this.textures.exists('sprite-wolverine-art');
+    const useWolvSheet = this.textures.exists('wolverine-sheet');
+    const useWolv = useWolvSheet || this.textures.exists('sprite-wolverine-art');
     const floorY = startPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
     this.wolverineBaseY = floorY;
     this.wolverineIdleMs = 0;
@@ -1671,28 +1683,33 @@ export class BaseScene extends Phaser.Scene {
     this.testUnit = this.add.sprite(
       startPos.x,
       floorY,
-      useWolv ? 'sprite-wolverine-art' : 'unit-test-0'
+      useWolvSheet ? 'wolverine-sheet' : useWolv ? 'sprite-wolverine-art' : 'unit-test-0'
     );
     this.testUnit.setOrigin(0.5, 1);
     this.testUnit.setDepth(this.testUnit.y + 5000);
     if (useWolv) {
       this.testUnit.setDisplaySize(50, 50);
+      if (useWolvSheet) this.testUnit.play('wolv-idle');
     } else {
       this.testUnit.play('unit-idle');
     }
   }
 
   /**
-   * 金剛狼生動動態：待機呼吸、自動巡邏、行走跳步＋腳塵、以及三連鋼爪「SNIKT!」斬擊演出
+   * 金剛狼生動動態：4 格動作表（待機呼吸、奔跑跨步、進攻揮爪、交叉爪防守）＋腳塵與巡邏
    */
   private updateWolverineLife(delta: number): void {
-    if (!this.testUnit || !this.textures.exists('sprite-wolverine-art')) return;
+    const hasSheet = this.textures.exists('wolverine-sheet');
+    if (!this.testUnit || (!hasSheet && !this.textures.exists('sprite-wolverine-art'))) return;
     this.wolverineAnimClock += delta / 1000;
     const baseScale = 50 / 64;
+    const curAnim = this.testUnit.anims.currentAnim?.key;
+    const playingAction =
+      this.testUnit.anims.isPlaying && (curAnim === 'wolv-attack' || curAnim === 'wolv-guard');
 
     if (this.moveTween && this.moveTween.isPlaying()) {
-      // 玩家指令移動中：活潑 16-bit 步頻跳動＋微微前傾
-      const hop = Math.abs(Math.sin(this.wolverineAnimClock * 16)) * 4;
+      if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
+      const hop = Math.abs(Math.sin(this.wolverineAnimClock * 16)) * 3.5;
       this.testUnit.setScale(baseScale, baseScale);
       this.testUnit.setAngle(this.testUnit.flipX ? -4 : 4);
       this.testUnit.y = this.wolverineBaseY - hop;
@@ -1705,25 +1722,31 @@ export class BaseScene extends Phaser.Scene {
     }
 
     this.testUnit.setAngle(0);
+    if (playingAction) {
+      this.testUnit.setScale(baseScale, baseScale);
+      this.testUnit.y = this.wolverineBaseY;
+      return;
+    }
+
     this.wolverineIdleMs += delta;
 
-    // 待機超過 4.5 秒後，金剛狼會自動喺所屬樓層巡邏＋間中亮爪
     if (this.wolverineIdleMs > 4500) {
       if (this.wolverinePatrolPauseMs > 0) {
         this.wolverinePatrolPauseMs -= delta;
-        // 待機微呼吸
+        if (hasSheet && curAnim !== 'wolv-idle') this.testUnit.play('wolv-idle');
         const breathe = Math.sin(this.wolverineAnimClock * 4.2) * 0.035;
         this.testUnit.setScale(baseScale * (1 - breathe * 0.6), baseScale * (1 + breathe));
         this.testUnit.y = this.wolverineBaseY;
       } else {
         const dt = delta / 1000;
         const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
-        const nextX = this.testUnit.x + this.wolverinePatrolDir * 44 * dt;
+        const nextX = this.testUnit.x + this.wolverinePatrolDir * 46 * dt;
         const lookAheadTx = Math.floor((nextX + this.wolverinePatrolDir * 18 - this.mapOriginX) / tw);
         if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
+          if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
           this.testUnit.x = nextX;
           this.testUnit.setFlipX(this.wolverinePatrolDir < 0);
-          const hop = Math.abs(Math.sin(this.wolverineAnimClock * 13)) * 3;
+          const hop = Math.abs(Math.sin(this.wolverineAnimClock * 13)) * 2.5;
           this.testUnit.y = this.wolverineBaseY - hop;
           this.testUnit.setScale(baseScale, baseScale);
           this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
@@ -1740,7 +1763,7 @@ export class BaseScene extends Phaser.Scene {
         }
       }
     } else {
-      // 剛到位時嘅戰備呼吸姿勢
+      if (hasSheet && curAnim !== 'wolv-idle') this.testUnit.play('wolv-idle');
       const breathe = Math.sin(this.wolverineAnimClock * 4.5) * 0.04;
       this.testUnit.setScale(baseScale * (1 - breathe * 0.6), baseScale * (1 + breathe));
       this.testUnit.y = this.wolverineBaseY;
@@ -1761,6 +1784,9 @@ export class BaseScene extends Phaser.Scene {
 
   private triggerWolverineSlash(): void {
     if (!this.testUnit) return;
+    if (this.textures.exists('wolverine-sheet')) {
+      this.testUnit.play('wolv-attack');
+    }
     const facing = this.testUnit.flipX ? -1 : 1;
     const sx = this.testUnit.x + facing * 24;
     const sy = this.wolverineBaseY - 24;
@@ -1806,6 +1832,9 @@ export class BaseScene extends Phaser.Scene {
    */
   private triggerWolverineGuard(): void {
     if (!this.testUnit) return;
+    if (this.textures.exists('wolverine-sheet')) {
+      this.testUnit.play('wolv-guard');
+    }
     const gx = this.testUnit.x;
     const gy = this.wolverineBaseY - 24;
 

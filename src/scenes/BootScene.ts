@@ -34,6 +34,22 @@ export class BootScene extends Phaser.Scene {
     this.load.image('tile-art-rock', './assets/tiles/tile-rock.png');
     this.load.image('tile-art-bedrock', './assets/tiles/tile-bedrock.png');
     this.load.image('sprite-wolverine-art', './assets/sprites/sprite-wolverine.png');
+    this.load.spritesheet('wolverine-sheet', './assets/sprites/sprite-wolverine-sheet.png', {
+      frameWidth: 64,
+      frameHeight: 64,
+    });
+    // 路線 A 地上 5 種偽裝設施＋秘密基地入口＋5 種防禦砲台
+    this.load.image('surf-art-dept_store', './assets/surface/surf-dept_store.png');
+    this.load.image('surf-art-farm', './assets/surface/surf-farm.png');
+    this.load.image('surf-art-hospital', './assets/surface/surf-hospital.png');
+    this.load.image('surf-art-broadcast', './assets/surface/surf-broadcast.png');
+    this.load.image('surf-art-onsen', './assets/surface/surf-onsen.png');
+    this.load.image('surf-art-entrance', './assets/surface/surf-entrance.png');
+    this.load.image('turret-art-machine_gun', './assets/surface/turret-machine_gun.png');
+    this.load.image('turret-art-laser', './assets/surface/turret-laser.png');
+    this.load.image('turret-art-missile', './assets/surface/turret-missile.png');
+    this.load.image('turret-art-drill_bomb', './assets/surface/turret-drill_bomb.png');
+    this.load.image('turret-art-shield', './assets/surface/turret-shield.png');
     this.load.spritesheet('staff-worker-sheet', './assets/sprites/staff-worker-sheet.png', {
       frameWidth: 64,
       frameHeight: 64,
@@ -68,6 +84,18 @@ export class BootScene extends Phaser.Scene {
       'tile-art-rock',
       'tile-art-bedrock',
       'sprite-wolverine-art',
+      'wolverine-sheet',
+      'surf-art-dept_store',
+      'surf-art-farm',
+      'surf-art-hospital',
+      'surf-art-broadcast',
+      'surf-art-onsen',
+      'surf-art-entrance',
+      'turret-art-machine_gun',
+      'turret-art-laser',
+      'turret-art-missile',
+      'turret-art-drill_bomb',
+      'turret-art-shield',
       'staff-worker-sheet',
       'staff-scientist-sheet',
       'staff-guard-sheet',
@@ -75,6 +103,34 @@ export class BootScene extends Phaser.Scene {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
       }
+    }
+
+    // 註冊金剛狼 4 動作表動畫（待機／奔跑／進攻揮爪／防守交叉爪）
+    if (this.textures.exists('wolverine-sheet')) {
+      this.anims.create({
+        key: 'wolv-idle',
+        frames: [{ key: 'wolverine-sheet', frame: 0 }],
+        frameRate: 4,
+        repeat: -1,
+      });
+      this.anims.create({
+        key: 'wolv-run',
+        frames: this.anims.generateFrameNumbers('wolverine-sheet', { frames: [0, 1] }),
+        frameRate: 8,
+        repeat: -1,
+      });
+      this.anims.create({
+        key: 'wolv-attack',
+        frames: this.anims.generateFrameNumbers('wolverine-sheet', { frames: [1, 2, 2, 0] }),
+        frameRate: 10,
+        repeat: 0,
+      });
+      this.anims.create({
+        key: 'wolv-guard',
+        frames: this.anims.generateFrameNumbers('wolverine-sheet', { frames: [3, 3, 3, 0] }),
+        frameRate: 6,
+        repeat: 0,
+      });
     }
 
     // 註冊路線 A 基地人仔（作業員／博士／警衛）行走與工作動畫
