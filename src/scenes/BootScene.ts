@@ -195,9 +195,10 @@ export class BootScene extends Phaser.Scene {
     this.createTurretTextures();
     this.createSurfaceDecorTextures();
 
-    // 4 格像素角色動畫、基地巡邏小人（作業員／博士／警衛）、32x32 陣營立繪、R1 擴充角色精靈＋動畫＋頭像、粒子方塊
+    // 4 格像素角色動畫、基地巡邏小人（作業員／博士／警衛）、即時戰敵軍與炮彈特效、32x32 陣營立繪、R1 擴充角色精靈＋動畫＋頭像、粒子方塊
     this.createAnimatedUnitTextures();
     this.createAmbientStaffTextures();
+    this.createSurfaceCombatTextures();
     generateR1RosterSprites(this);
     this.createPortraitTexture('portrait-justice', PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.CRIMSON_RED, PALETTE_HEX.GOLD_BRIGHT);
     this.createPortraitTexture('portrait-evil', PALETTE_HEX.ROYAL_PURPLE, PALETTE_HEX.GOLD_BRIGHT, PALETTE_HEX.CRIMSON_RED);
@@ -495,6 +496,158 @@ export class BootScene extends Phaser.Scene {
     gg.lineBetween(29, 11, 11, 29);
     gg.generateTexture('fx-guard-shield', 40, 40);
     gg.destroy();
+  }
+
+  /**
+   * M2 地面即時戰素材：高對比藍光彈、曳光彈、導彈、多層紅橙爆炸雲、地表焦痕、敵軍步兵與敵軍巨型機甲
+   */
+  private createSurfaceCombatTextures(): void {
+    // 1. Azito 3 招牌高對比青藍能量光球
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.35);
+      g.fillCircle(9, 9, 9);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillCircle(9, 9, 6);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillCircle(9, 9, 3);
+      g.generateTexture('fx-energy-orb', 18, 18);
+      g.destroy();
+    }
+
+    // 2. 機槍曳光彈
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(0, 1, 14, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(3, 1, 10, 2);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(9, 1, 4, 1);
+      g.generateTexture('fx-tracer', 14, 5);
+      g.destroy();
+    }
+
+    // 3. 導彈飛彈
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(2, 1, 13, 6);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(3, 2, 8, 4);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(11, 2, 4, 4);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(0, 2, 3, 4);
+      g.generateTexture('fx-missile', 16, 8);
+      g.destroy();
+    }
+
+    // 4. 多層紅橙像素爆炸雲
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 0.9);
+      g.fillCircle(14, 14, 12);
+      g.fillCircle(9, 12, 8);
+      g.fillCircle(19, 16, 8);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillCircle(14, 13, 8);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillCircle(13, 12, 5);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillCircle(13, 11, 2);
+      g.generateTexture('fx-explosion-puff', 28, 28);
+      g.destroy();
+    }
+
+    // 5. 地表焦痕
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.65);
+      g.fillEllipse(13, 5, 24, 8);
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.8);
+      g.fillEllipse(13, 5, 16, 5);
+      g.generateTexture('fx-scorch', 26, 10);
+      g.destroy();
+    }
+
+    // 6. 敵軍步兵（2 格行軍動畫，面向左邊向基地進攻）
+    for (let f = 0; f < 2; f += 1) {
+      const g = this.add.graphics();
+      const legShift = f === 0 ? 0 : 2;
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(5, 2, 10, 9);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(6, 3, 8, 5);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(6, 6, 4, 2);
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(4, 11, 12, 9);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(5, 12, 10, 7);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(6, 13, 8, 2);
+      // 步槍指向左
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(0, 14, 9, 2);
+      // 雙腳
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(5 - legShift, 20, 4, 6);
+      g.fillRect(11 + legShift, 20, 4, 6);
+      g.generateTexture(`enemy-trooper-${f}`, 20, 26);
+      g.destroy();
+    }
+    this.anims.create({
+      key: 'enemy-trooper-walk',
+      frames: [{ key: 'enemy-trooper-0' }, { key: 'enemy-trooper-1' }],
+      frameRate: 6,
+      repeat: -1,
+    });
+
+    // 7. 敵軍巨型裝甲機甲／中Boss（2 格重型步行動畫，面向左）
+    for (let f = 0; f < 2; f += 1) {
+      const g = this.add.graphics();
+      const bob = f === 0 ? 0 : -2;
+      // 重型雙腿
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(8, 34, 10, 18);
+      g.fillRect(26, 34, 10, 18);
+      g.fillStyle(PALETTE_HEX.ROCK_DARK, 1);
+      g.fillRect(9, 35, 8, 15);
+      g.fillRect(27, 35, 8, 15);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(8, 46, 11, 5);
+      g.fillRect(25, 46, 11, 5);
+      // 厚重軀幹＋肩甲
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(5, 12 + bob, 34, 24);
+      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      g.fillRect(7, 14 + bob, 30, 20);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(14, 18 + bob, 14, 10);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(17, 21 + bob, 8, 4);
+      // 頭部獨眼
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(13, 3 + bob, 18, 10);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(14, 4 + bob, 16, 8);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(15, 7 + bob, 10, 3);
+      // 左手重砲指向左
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(0, 18 + bob, 10, 6);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(0, 19 + bob, 3, 4);
+      g.generateTexture(`enemy-mech-${f}`, 44, 52);
+      g.destroy();
+    }
+    this.anims.create({
+      key: 'enemy-mech-walk',
+      frames: [{ key: 'enemy-mech-0' }, { key: 'enemy-mech-1' }],
+      frameRate: 4,
+      repeat: -1,
+    });
   }
 
   /**

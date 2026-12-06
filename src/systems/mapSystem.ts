@@ -314,19 +314,29 @@ export class MapSystem {
       this.tiles.push(row);
     }
 
-    // 初始已挖掘空間：中央 3x3（11..13, 11..13）作為起手基地空間
-    for (let ty = 11; ty <= 13; ty += 1) {
-      for (let tx = 11; tx <= 13; tx += 1) {
+    // 初始已挖掘空間：由地面裝甲入口 (11..12, 0) 直接接通落 B1–B2 (10..13, 1..2)，符合秘密基地由出口向下擴建邏輯
+    for (let tx = 11; tx <= 12; tx += 1) {
+      const shaft = this.getTile(tx, 0);
+      if (shaft) {
+        shaft.geology = 'excavated';
+        shaft.structure = tx === 12 ? 'elevator' : 'corridor';
+        shaft.hiddenTreasure = null;
+      }
+    }
+    for (let ty = 1; ty <= 2; ty += 1) {
+      for (let tx = 10; tx <= 13; tx += 1) {
         const cell = this.getTile(tx, ty);
         if (cell) {
           cell.geology = 'excavated';
+          cell.structure = tx === 12 ? 'elevator' : 'none';
           cell.hiddenTreasure = null;
         }
       }
     }
+    this.elevatorCount = 1;
 
     // 確保起點周邊既有軟土、硬土、岩石樣本，方便玩家即時體驗
-    const sampleSoft = this.getTile(10, 12);
+    const sampleSoft = this.getTile(9, 1);
     if (sampleSoft) {
       sampleSoft.geology = 'soft';
       sampleSoft.hiddenTreasure = {
@@ -334,7 +344,7 @@ export class MapSystem {
         label: '特殊掘削裝置（解鎖硬土）',
       };
     }
-    const sampleHard = this.getTile(14, 12);
+    const sampleHard = this.getTile(14, 1);
     if (sampleHard) {
       sampleHard.geology = 'hard';
       sampleHard.hiddenTreasure = {
@@ -343,7 +353,7 @@ export class MapSystem {
         fundsDelta: 1000,
       };
     }
-    const sampleRock = this.getTile(14, 13);
+    const sampleRock = this.getTile(14, 2);
     if (sampleRock) {
       sampleRock.geology = 'rock';
       sampleRock.hiddenTreasure = null;

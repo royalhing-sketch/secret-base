@@ -240,6 +240,45 @@ export class BaseScene extends Phaser.Scene {
   private surfaceObjectLayer!: Phaser.GameObjects.Container;
   private roomVisualLayer!: Phaser.GameObjects.Container;
   private staffLayer!: Phaser.GameObjects.Container;
+  private surfaceBattleLayer!: Phaser.GameObjects.Container;
+  private liveBattleActive = false;
+  private liveWaveIsMidBoss = false;
+  private lowHpAlertShown = false;
+  private turretFireCooldowns: number[] = [];
+  private liveEnemies: Array<{
+    sprite: Phaser.GameObjects.Sprite;
+    shadow: Phaser.GameObjects.Image;
+    name: string;
+    isGiant: boolean;
+    hp: number;
+    maxHp: number;
+    atk: number;
+    speed: number;
+    fireCooldownMs: number;
+    rangePx: number;
+  }> = [];
+  private liveDefenders: Array<{
+    sprite: Phaser.GameObjects.Sprite;
+    shadow: Phaser.GameObjects.Image;
+    id: string;
+    name: string;
+    isWolverine: boolean;
+    hp: number;
+    maxHp: number;
+    atk: number;
+    def: number;
+    speed: number;
+    attackCooldownMs: number;
+  }> = [];
+  private liveProjectiles: Array<{
+    sprite: Phaser.GameObjects.Image;
+    vx: number;
+    vy: number;
+    fromSide: 'player' | 'enemy';
+    damage: number;
+    explosive: boolean;
+    lifeMs: number;
+  }> = [];
   private ambientStaff: Array<{
     sprite: Phaser.GameObjects.Sprite;
     shadow: Phaser.GameObjects.Image;
@@ -264,7 +303,7 @@ export class BaseScene extends Phaser.Scene {
   private wolverineAnimClock = 0;
   private wolverineDustAccum = 0;
 
-  private unitTile: TileCoord = { tx: 12, ty: 12 };
+  private unitTile: TileCoord = { tx: 11, ty: 1 };
   private moveTween: Phaser.Tweens.Tween | null = null;
 
   private currentTool: BaseToolMode = 'dig';
@@ -314,8 +353,13 @@ export class BaseScene extends Phaser.Scene {
     this.firedEventDays.clear();
     this.speedMode = 'NORMAL';
     this.currentTool = 'dig';
-    this.unitTile = { tx: 12, ty: 12 };
+    this.unitTile = { tx: 11, ty: 1 };
     this.moveTween = null;
+    this.liveBattleActive = false;
+    this.liveEnemies = [];
+    this.liveDefenders = [];
+    this.liveProjectiles = [];
+    this.turretFireCooldowns = [];
     this.lastHoverCoord = null;
 
     const opName = this.faction === 'evil' ? '通訊員・黑咲' : '通訊員・小嵐';
@@ -351,6 +395,9 @@ export class BaseScene extends Phaser.Scene {
     this.staffLayer = this.add.container(0, 0);
     this.staffLayer.setDepth(4600);
     this.spawnAmbientStaff();
+
+    this.surfaceBattleLayer = this.add.container(0, 0);
+    this.surfaceBattleLayer.setDepth(4900);
 
     this.createMarkers();
     this.createTestUnit();
@@ -404,6 +451,9 @@ export class BaseScene extends Phaser.Scene {
     if (!this.inBattle) {
       this.updateAmbientStaff(delta);
       this.updateWolverineLife(delta);
+      if (this.liveBattleActive) {
+        this.updateLiveSurfaceBattle(delta);
+      }
     }
 
     this.testUnit.setDepth(this.testUnit.y + 5000);
@@ -865,7 +915,7 @@ export class BaseScene extends Phaser.Scene {
     this.scene.restart({ faction: this.faction, missionId });
   };
   private readonly onStartWaveBattle = (): void => {
-    if (this.inBattle || this.economySystem.state.bankrupt) return;
+    if (this.inBattle || this.liveBattleActive || this.economySystem.state.bankrupt) return;
     const squad = this.personnelSystem.getSquadMembers();
     const giants = this.giantWeaponSystem.getDeployedCombatants();
     if (squad.length === 0 && giants.length === 0) {
@@ -876,21 +926,7 @@ export class BaseScene extends Phaser.Scene {
 
     const turretPower = this.facilitySystem.getTotalTurretPower();
     const wave = this.enemyAISystem.buildNextIncomingWave(turretPower);
-    this.inBattle = true;
-    this.lastMessage = wave.announcement;
-    this.emitHudState();
-
-    const launchData: BattleLaunchData = {
-      squad,
-      giantCombatants: giants,
-      enemies: wave.enemies,
-      battleTitle: wave.label,
-      isBaseAssault: false,
-      isMidBossDirect: wave.isMidBossDirect,
-      activeCombo: this.personnelSystem.getActiveCombo(),
-      seed: 20261204 + this.wavesCleared * 97 + this.missionId * 31,
-    };
-    this.scene.launch('BattleScene', launchData);
+    this.startLiveSurfaceWave(wave, squad);
   };
   private readonly onAssaultEnemyBase = (): void => {
     if (this.inBattle || this.economySystem.state.bankrupt) return;
@@ -1328,7 +1364,14 @@ export class BaseScene extends Phaser.Scene {
         this.applyTileSpriteLayout(sprite, geology, tx, ty);
         sprite.setDepth(1000 + ty);
         spriteRow.push(sprite);
-        structRow.push(null);
+        if (tileData && tileData.structure !== 'none') {
+          const structImg = this.add.image(pos.x, pos.y, `struct-${tileData.structure}`);
+          structImg.setOrigin(0.5, 0.5);
+          structImg.setDepth(2000 + ty);
+          structRow.push(structImg);
+        } else {
+          structRow.push(null);
+        }
       }
       this.tileSprites.push(spriteRow);
       this.structureSprites.push(structRow);
@@ -1500,10 +1543,11 @@ export class BaseScene extends Phaser.Scene {
     this.ambientStaff = [];
 
     const roles = ['staff-worker', 'staff-scientist', 'staff-guard'];
-    const floors = [11, 12, 13, 11, 12, 13];
+    const floors = [1, 1, 2, 2, 1, 2];
+    const cols = [10, 13, 10, 13, 11, 12];
     for (let i = 0; i < floors.length; i += 1) {
       const ty = floors[i]!;
-      const tx = 11 + (i % 3);
+      const tx = cols[i]!;
       this.addAmbientStaffMember(tx, ty, roles[i % roles.length]!, i);
     }
   }
@@ -1873,12 +1917,381 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private setupCamera(): void {
-    // 路線 A 微縮模型近距離鏡頭：1:1 清晰像素比例，默認聚焦起手地下基地 (12, 12)
-    const startCenter = crossTileToWorld(12, 12, this.mapOriginX, this.mapOriginY);
+    // 路線 A 微縮模型近距離鏡頭：同時睇到地面帶（入口＋設施＋砲台）同 B1–B5 地下樓層！
+    const startCenter = crossTileToWorld(12, 2, this.mapOriginX, this.mapOriginY);
     const cam = this.cameras.main;
     this.viewingSurface = false;
-    cam.setZoom(1.0);
+    cam.setZoom(0.85);
     cam.centerOn(startCenter.x, startCenter.y);
+  }
+
+  /**
+   * M2（Phase C1）地面帶即時攻防戰：
+   * 敵軍列隊步入地面、地上砲台實彈自動開火、金剛狼與英雄小隊由中央基地裝甲入口步出迎擊！
+   */
+  private startLiveSurfaceWave(
+    wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>,
+    squad: ReturnType<PersonnelSystem['getSquadMembers']>
+  ): void {
+    this.surfaceBattleLayer.removeAll(true);
+    this.liveEnemies = [];
+    this.liveDefenders = [];
+    this.liveProjectiles = [];
+    this.turretFireCooldowns = this.facilitySystem.turrets.map(() => 250);
+    this.liveBattleActive = true;
+    this.liveWaveIsMidBoss = wave.isMidBossDirect;
+    this.lowHpAlertShown = false;
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+    const entranceX = ox + 12 * tw;
+
+    // 鏡頭平滑上移至地面帶＋B1–B2，唔遮死畫面
+    const cam = this.cameras.main;
+    cam.pan(ox + 15 * tw, this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + 30, 420, 'Sine.easeInOut');
+
+    // 1. 生成敵軍步兵＋敵軍機甲（由右側山谷向中央秘密基地入口推進）
+    wave.enemies.forEach((e, idx) => {
+      const isGiant = e.size === 'giant';
+      const spawnX = ox + (20.5 + idx * 0.9) * tw;
+      const shadow = this.add
+        .image(spawnX, groundY + 1, 'unit-shadow')
+        .setOrigin(0.5, 0.5)
+        .setScale(isGiant ? 1.8 : 0.95);
+      const spr = this.add
+        .sprite(spawnX, groundY, isGiant ? 'enemy-mech-0' : 'enemy-trooper-0')
+        .setOrigin(0.5, 1)
+        .setScale(isGiant ? 1.35 : 1.45);
+      spr.play(isGiant ? 'enemy-mech-walk' : 'enemy-trooper-walk');
+      this.surfaceBattleLayer.add([shadow, spr]);
+
+      this.liveEnemies.push({
+        sprite: spr,
+        shadow,
+        name: e.name,
+        isGiant,
+        hp: e.hp,
+        maxHp: e.maxHp,
+        atk: e.atk,
+        speed: isGiant ? 28 : 42,
+        fireCooldownMs: 900 + idx * 320,
+        rangePx: isGiant ? 240 : 150,
+      });
+    });
+
+    // 2. 我方英雄由中央基地入口行出地面迎戰（第一位由金剛狼帶隊！）
+    const activeDefs = squad.slice(0, 3);
+    activeDefs.forEach((u, idx) => {
+      const isWolv = idx === 0 && this.textures.exists('wolverine-sheet');
+      const spawnX = entranceX + 18 + idx * 34;
+      const shadow = this.add
+        .image(spawnX, groundY + 1, 'unit-shadow')
+        .setOrigin(0.5, 0.5)
+        .setScale(1.1);
+      const spr = isWolv
+        ? this.add.sprite(spawnX, groundY, 'wolverine-sheet', 0).setOrigin(0.5, 1).setDisplaySize(50, 50)
+        : this.add
+            .sprite(
+              spawnX,
+              groundY,
+              this.textures.exists('staff-guard-sheet') ? 'staff-guard-sheet' : 'staff-guard-0',
+              0
+            )
+            .setOrigin(0.5, 1)
+            .setDisplaySize(46, 46);
+      if (isWolv) spr.play('wolv-run');
+      else if (this.textures.exists('staff-guard-sheet')) spr.play('staff-guard-ai-walk');
+      this.surfaceBattleLayer.add([shadow, spr]);
+
+      this.liveDefenders.push({
+        sprite: spr,
+        shadow,
+        id: u.id,
+        name: isWolv ? '金剛狼' : u.name,
+        isWolverine: isWolv,
+        hp: u.hp,
+        maxHp: u.maxHp,
+        atk: u.atk,
+        def: u.def,
+        speed: isWolv ? 68 : 54,
+        attackCooldownMs: 400 + idx * 200,
+      });
+    });
+
+    audioSystem.playSfx('alert');
+    this.lastMessage = `⚔ 地面防衛戰開始！我方 ${this.liveDefenders.length} ↔ 敵方 ${this.liveEnemies.length}（砲台自動開火！）`;
+    this.game.events.emit('cutscene:show', `⚠ 敵軍進攻地面！【${wave.label}】全體迎擊！`);
+    this.emitHudState();
+  }
+
+  private spawnSurfaceExplosion(x: number, y: number, big = false): void {
+    const count = big ? 4 : 2;
+    for (let i = 0; i < count; i += 1) {
+      const puff = this.add
+        .image(x + (this.rng() - 0.5) * 26, y - 10 + (this.rng() - 0.5) * 18, 'fx-explosion-puff')
+        .setDepth(9520)
+        .setScale(big ? 1.35 : 0.9);
+      this.tweens.add({
+        targets: puff,
+        scaleX: big ? 1.85 : 1.25,
+        scaleY: big ? 1.85 : 1.25,
+        y: puff.y - 12,
+        alpha: 0,
+        duration: 380 + i * 90,
+        ease: 'Cubic.easeOut',
+        onComplete: () => puff.destroy(),
+      });
+    }
+    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+    const scorch = this.add.image(x, groundY + 1, 'fx-scorch').setDepth(3400).setAlpha(0.75);
+    this.tweens.add({
+      targets: scorch,
+      alpha: 0,
+      delay: 3500,
+      duration: 1500,
+      onComplete: () => scorch.destroy(),
+    });
+    if (big) {
+      this.cameras.main.shake(160, 0.004);
+    }
+  }
+
+  private updateLiveSurfaceBattle(delta: number): void {
+    const dt = delta / 1000;
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+    const entranceX = ox + 12 * tw;
+
+    // 1. 地上砲台自動鎖定開火
+    for (let slot = 0; slot < this.facilitySystem.turrets.length; slot += 1) {
+      const turret = this.facilitySystem.turrets[slot];
+      if (!turret || turret.type === 'shield') continue;
+      this.turretFireCooldowns[slot] = (this.turretFireCooldowns[slot] ?? 0) - delta;
+      if ((this.turretFireCooldowns[slot] ?? 0) > 0 || this.liveEnemies.length === 0) continue;
+
+      const turretX = ox + (13 + slot) * tw + tw / 2;
+      const turretY = groundY - 40;
+      const target = this.liveEnemies[0]!;
+      const dx = target.sprite.x - turretX;
+      const rangePx = turret.type === 'drill_bomb' ? 1400 : turret.type === 'missile' ? 620 : 440;
+      if (Math.abs(dx) > rangePx) continue;
+
+      const dir = dx >= 0 ? 1 : -1;
+      const hasAmmo = this.economySystem.state.ammo > 0;
+      if (hasAmmo) this.economySystem.state.ammo = Math.max(0, this.economySystem.state.ammo - 1);
+
+      const tex =
+        turret.type === 'laser'
+          ? 'fx-energy-orb'
+          : turret.type === 'missile' || turret.type === 'drill_bomb'
+            ? 'fx-missile'
+            : 'fx-tracer';
+      const dmg =
+        turret.type === 'drill_bomb'
+          ? 34
+          : turret.type === 'missile'
+            ? 24
+            : turret.type === 'laser'
+              ? 18
+              : 12;
+      const proj = this.add.image(turretX, turretY, tex).setDepth(9500).setFlipX(dir < 0);
+      this.liveProjectiles.push({
+        sprite: proj,
+        vx: dir * (turret.type === 'machine_gun' ? 380 : 280),
+        vy: turret.type === 'missile' ? -18 : 10,
+        fromSide: 'player',
+        damage: dmg,
+        explosive: turret.type === 'missile' || turret.type === 'drill_bomb',
+        lifeMs: 2600,
+      });
+      audioSystem.playSfx('click');
+      this.turretFireCooldowns[slot] =
+        (turret.type === 'machine_gun' ? 480 : turret.type === 'laser' ? 850 : 1200) *
+        (hasAmmo ? 1 : 1.6);
+    }
+
+    // 2. 我方英雄推進＋近戰揮爪／遠程光彈
+    for (const def of this.liveDefenders) {
+      def.attackCooldownMs = Math.max(0, def.attackCooldownMs - delta);
+      const target = this.liveEnemies[0];
+      if (!target) continue;
+      const dist = target.sprite.x - def.sprite.x;
+      const stopDist = def.isWolverine ? 44 : 110;
+      if (Math.abs(dist) > stopDist) {
+        const dir = dist >= 0 ? 1 : -1;
+        def.sprite.x += dir * def.speed * dt;
+        def.sprite.setFlipX(dir < 0);
+        def.shadow.setPosition(def.sprite.x, groundY + 1);
+      } else if (def.attackCooldownMs <= 0) {
+        if (def.isWolverine) {
+          if (this.textures.exists('wolverine-sheet')) def.sprite.play('wolv-attack');
+          const slash = this.add
+            .image(target.sprite.x - 10, groundY - 26, 'fx-claw-slash')
+            .setDepth(9540);
+          this.tweens.add({
+            targets: slash,
+            alpha: 0,
+            scaleX: 1.4,
+            scaleY: 1.4,
+            duration: 240,
+            onComplete: () => slash.destroy(),
+          });
+          target.hp -= Math.max(12, Math.round(def.atk * 0.55));
+          audioSystem.playSfx('special');
+        } else {
+          const orb = this.add.image(def.sprite.x + 14, groundY - 26, 'fx-energy-orb').setDepth(9500);
+          this.liveProjectiles.push({
+            sprite: orb,
+            vx: dist >= 0 ? 270 : -270,
+            vy: 0,
+            fromSide: 'player',
+            damage: Math.max(10, Math.round(def.atk * 0.45)),
+            explosive: false,
+            lifeMs: 1800,
+          });
+        }
+        def.attackCooldownMs = def.isWolverine ? 650 : 950;
+      }
+    }
+
+    // 3. 敵軍推進與反擊光彈
+    let entranceBreached = false;
+    for (const enemy of this.liveEnemies) {
+      enemy.fireCooldownMs = Math.max(0, enemy.fireCooldownMs - delta);
+      const nearestDef = this.liveDefenders[0];
+      const targetX = nearestDef ? nearestDef.sprite.x : entranceX;
+      const dist = enemy.sprite.x - targetX;
+      if (dist > enemy.rangePx * 0.65) {
+        enemy.sprite.x -= enemy.speed * dt;
+        enemy.shadow.setPosition(enemy.sprite.x, groundY + 1);
+      }
+      if (enemy.sprite.x <= entranceX + 12 && !nearestDef) {
+        entranceBreached = true;
+      }
+      if (nearestDef && Math.abs(dist) <= enemy.rangePx && enemy.fireCooldownMs <= 0) {
+        const orb = this.add
+          .image(enemy.sprite.x - 16, groundY - (enemy.isGiant ? 34 : 18), 'fx-energy-orb')
+          .setDepth(9500)
+          .setTint(PALETTE_HEX.CRIMSON_RED);
+        this.liveProjectiles.push({
+          sprite: orb,
+          vx: dist >= 0 ? -240 : 240,
+          vy: 0,
+          fromSide: 'enemy',
+          damage: Math.max(6, Math.round(enemy.atk * 0.35)),
+          explosive: enemy.isGiant,
+          lifeMs: 2200,
+        });
+        enemy.fireCooldownMs = enemy.isGiant ? 1350 : 1150;
+      }
+    }
+
+    // 4. 更新飛行子彈／光彈碰撞與爆炸
+    for (let i = this.liveProjectiles.length - 1; i >= 0; i -= 1) {
+      const p = this.liveProjectiles[i]!;
+      p.lifeMs -= delta;
+      p.sprite.x += p.vx * dt;
+      p.sprite.y += p.vy * dt;
+
+      let hit = false;
+      if (p.fromSide === 'player') {
+        for (const e of this.liveEnemies) {
+          if (Math.abs(p.sprite.x - e.sprite.x) < (e.isGiant ? 30 : 20)) {
+            e.hp -= p.damage;
+            this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
+            hit = true;
+            break;
+          }
+        }
+      } else {
+        for (const d of this.liveDefenders) {
+          if (Math.abs(p.sprite.x - d.sprite.x) < 22) {
+            const hasShield = this.facilitySystem.turrets.some((t) => t.type === 'shield');
+            const mitigated = Math.max(2, Math.round((p.damage - d.def * 0.15) * (hasShield ? 0.5 : 1)));
+            d.hp -= mitigated;
+            if (d.isWolverine && this.textures.exists('wolverine-sheet')) {
+              d.sprite.play('wolv-guard');
+            }
+            this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
+            if (!this.lowHpAlertShown && d.hp > 0 && d.hp < d.maxHp * 0.3) {
+              this.lowHpAlertShown = true;
+              this.game.events.emit(
+                'cutscene:show',
+                `⚠ 緊急警報：【${d.name}】耐久低於 30%！請準備支援！`
+              );
+            }
+            hit = true;
+            break;
+          }
+        }
+      }
+
+      if (hit || p.lifeMs <= 0) {
+        p.sprite.destroy();
+        this.liveProjectiles.splice(i, 1);
+      }
+    }
+
+    // 5. 清除陣亡單位
+    for (let i = this.liveEnemies.length - 1; i >= 0; i -= 1) {
+      const e = this.liveEnemies[i]!;
+      if (e.hp <= 0) {
+        this.spawnSurfaceExplosion(e.sprite.x, groundY - 20, true);
+        audioSystem.playSfx('explosion');
+        e.sprite.destroy();
+        e.shadow.destroy();
+        this.liveEnemies.splice(i, 1);
+      }
+    }
+    for (let i = this.liveDefenders.length - 1; i >= 0; i -= 1) {
+      const d = this.liveDefenders[i]!;
+      if (d.hp <= 0) {
+        this.spawnSurfaceExplosion(d.sprite.x, groundY - 16, false);
+        d.sprite.destroy();
+        d.shadow.destroy();
+        this.liveDefenders.splice(i, 1);
+      }
+    }
+
+    // 6. 勝負結算
+    if (this.liveEnemies.length === 0) {
+      this.finishLiveSurfaceBattle(true);
+    } else if (entranceBreached || this.liveDefenders.length === 0) {
+      this.finishLiveSurfaceBattle(false);
+    }
+  }
+
+  private finishLiveSurfaceBattle(victory: boolean): void {
+    this.liveBattleActive = false;
+    for (const p of this.liveProjectiles) p.sprite.destroy();
+    this.liveProjectiles = [];
+    this.surfaceBattleLayer.removeAll(true);
+    this.liveEnemies = [];
+
+    const survivors = this.liveDefenders.map((d) => ({
+      id: d.id,
+      hp: Math.max(1, d.hp),
+      survived: d.hp > 0,
+    }));
+    this.liveDefenders = [];
+    this.personnelSystem.applyBattleResults(survivors, victory);
+
+    if (victory) {
+      this.wavesCleared += 1;
+      this.economySystem.addFunds(2000);
+      audioSystem.playSfx('victory');
+      const aiMsg = this.enemyAISystem.recordWaveVictory(this.liveWaveIsMidBoss);
+      this.lastMessage = `🎉 地面防衛勝利！（+2,000 萬，英雄返入基地）${aiMsg}`;
+      this.game.events.emit('cutscene:show', '🏆 地面敵軍全數殲滅！秘密基地守住咗！');
+    } else {
+      audioSystem.playSfx('alert');
+      this.economySystem.addFunds(-500);
+      this.lastMessage = '⚠ 地面防線受創（入口緊急修復 -500 萬），請加建砲台或派員駐守保安室！';
+      this.game.events.emit('cutscene:show', '⚠ 地面防線撤退！請加建砲台增援！');
+    }
+    this.emitHudState();
   }
 
   private setupInput(): void {
