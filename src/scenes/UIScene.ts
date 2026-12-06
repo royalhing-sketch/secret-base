@@ -34,9 +34,9 @@ const UI_FONT_LABEL: Record<UiFontPreset, string> = {
   L: '字:大',
 };
 const UI_FONT_SCALE: Record<UiFontPreset, number> = {
-  S: 0.92,
-  M: 1.12,
-  L: 1.32,
+  S: 0.98,
+  M: 1.14,
+  L: 1.28,
 };
 
 const BASE_TOOLS: Array<{ tool: BaseToolMode; label: string }> = [
@@ -197,7 +197,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * 將 UIScene 內所有文字統一設為高解像 HiDPI 清晰繁體字型，並按 細／中／大 調整大小
+   * 將 UIScene 內所有文字統一設為高解像 HiDPI + LINEAR 濾鏡清晰繁體字型（解決 pixelArt NEAREST 濾鏡令中文起格發矇嘅 bug）
    */
   private applyCrispFontPreset(): void {
     const dpr = Math.max(2, Math.min(3, Math.ceil(window.devicePixelRatio || 2)));
@@ -206,7 +206,7 @@ export class UIScene extends Phaser.Scene {
       this.fontBtnText.setText(UI_FONT_LABEL[this.fontPreset]);
     }
 
-    const upgradeText = (obj: Phaser.GameObjects.GameObject): void => {
+    const upgradeText = (obj: Phaser.GameObjects.GameObject, insideScaledPanel: boolean): void => {
       if (obj instanceof Phaser.GameObjects.Text) {
         const stored = obj.getData('baseFontSize') as number | undefined;
         let basePx = stored;
@@ -215,19 +215,22 @@ export class UIScene extends Phaser.Scene {
           basePx = Number.isFinite(parsed) ? parsed : 12;
           obj.setData('baseFontSize', basePx);
         }
-        const nextPx = Math.round(basePx * scale);
+        // 右側抽屜靠整體 container scale 放大，文字保持基準字號避免重疊裁切；頂欄/底欄直接放大字號
+        const nextPx = insideScaledPanel ? Math.round(basePx * 1.05) : Math.round(basePx * scale);
         obj.setResolution(dpr);
         obj.setFontFamily(UI_FONT_FAMILY);
         obj.setFontSize(nextPx);
+        obj.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
       } else if (obj instanceof Phaser.GameObjects.Container) {
+        const isPanel = insideScaledPanel || obj === this.rightPanel;
         for (const child of obj.list) {
-          upgradeText(child);
+          upgradeText(child, isPanel);
         }
       }
     };
 
     for (const child of this.children.list) {
-      upgradeText(child);
+      upgradeText(child, false);
     }
   }
 
@@ -1301,7 +1304,7 @@ export class UIScene extends Phaser.Scene {
     const h = this.scale.height;
     const cx = w / 2;
     const cy = h / 2;
-    const drawerScale = this.fontPreset === 'L' ? 1.18 : this.fontPreset === 'M' ? 1.06 : 0.96;
+    const drawerScale = this.fontPreset === 'L' ? 1.3 : this.fontPreset === 'M' ? 1.15 : 1.0;
 
     if (this.topBarBg) {
       this.topBarBg.setSize(w, 50);

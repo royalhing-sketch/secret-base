@@ -45,14 +45,14 @@ export const PALETTE_HEX: Record<PaletteKey, number> = {
 
 export const GAME_CONSTANTS = {
   GAME_TITLE: '秘密基地',
-  MAP_WIDTH: 24,
+  MAP_WIDTH: 36,
   MAP_HEIGHT: 24,
   TILE_WIDTH: 48,
   TILE_HEIGHT: 24,
-  /** 剖面圖（Cross-Section View — 路線 A 大比例微縮模型規格，72x72 正方形，保留充足天空空域畀戰機／飛行單位參戰） */
+  /** 剖面圖（Cross-Section View — 路線 A 大比例微縮模型規格，72x72 正方形，寬闊橫向基地＋340px 高空域） */
   CROSS_TILE_WIDTH: 72,
   CROSS_TILE_HEIGHT: 72,
-  SURFACE_STRIP_HEIGHT: 260,
+  SURFACE_STRIP_HEIGHT: 340,
   MAX_SPRITES: 150,
   SPEED_MULTIPLIERS: {
     SLOW: 0.5,

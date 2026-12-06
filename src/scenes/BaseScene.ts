@@ -317,7 +317,7 @@ export class BaseScene extends Phaser.Scene {
   private wolverineAnimClock = 0;
   private wolverineDustAccum = 0;
 
-  private unitTile: TileCoord = { tx: 11, ty: 1 };
+  private unitTile: TileCoord = { tx: Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2) - 1, ty: 1 };
   private moveTween: Phaser.Tweens.Tween | null = null;
 
   private currentTool: BaseToolMode = 'dig';
@@ -367,7 +367,7 @@ export class BaseScene extends Phaser.Scene {
     this.firedEventDays.clear();
     this.speedMode = 'NORMAL';
     this.currentTool = 'dig';
-    this.unitTile = { tx: 11, ty: 1 };
+    this.unitTile = { tx: Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2) - 1, ty: 1 };
     this.moveTween = null;
     this.liveBattleActive = false;
     this.liveEnemies = [];
@@ -1174,24 +1174,23 @@ export class BaseScene extends Phaser.Scene {
     const oy = this.mapOriginY;
 
     const g = this.add.graphics();
-    // 路線 A 寬闊天空空域（260px 高：預留上層空域畀戰機與飛行英雄／怪獸空戰！）
+    // 路線 A 寬闊天空空域（340px 高：預留充裕上層空域畀戰機與飛行英雄／怪獸空戰！）
     g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
-    g.fillRect(ox, oy, totalW, 38);
+    g.fillRect(ox, oy, totalW, 56);
     g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.fillRect(ox, oy + 38, totalW, 74);
+    g.fillRect(ox, oy + 56, totalW, 108);
     g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-    g.fillRect(ox, oy + 112, totalW, surfH - 134);
+    g.fillRect(ox, oy + 164, totalW, surfH - 186);
     g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
     g.fillRect(ox, oy + surfH - 54, totalW, 34);
 
-    // 沉實高空像素雲帶
-    const cloudXs = [140, 420, 740, 1080, 1380, 1600];
-    for (let i = 0; i < cloudXs.length; i += 1) {
-      const cx = ox + cloudXs[i]!;
-      const cy = oy + 54 + (i % 3) * 26;
+    // 沉實高空像素雲帶（動態鋪滿整個寬闊天空）
+    for (let cxOff = 120, i = 0; cxOff < totalW - 140; cxOff += 290, i += 1) {
+      const cx = ox + cxOff;
+      const cy = oy + 62 + (i % 3) * 34;
       g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
-      g.fillRect(cx, cy, 88, 10);
-      g.fillRect(cx + 16, cy - 8, 52, 8);
+      g.fillRect(cx, cy, 96, 10);
+      g.fillRect(cx + 18, cy - 8, 56, 8);
     }
 
     // 遠景山脈與城市建築剪影
@@ -1244,20 +1243,25 @@ export class BaseScene extends Phaser.Scene {
     g.strokeRect(ox - 1, oy - 1, totalW + 2, totalH + 2);
     this.surfaceBgLayer.add(g);
 
-    // 地面分區標示
+    // 地面分區標示（隨寬闊地圖自動置中）
+    const centerTx = Math.floor(this.mapSystem.width / 2);
     const tagStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontFamily: 'monospace',
-      fontSize: '10px',
+      fontFamily: '"Microsoft JhengHei", "PingFang HK", sans-serif',
+      fontSize: '12px',
       color: PALETTE.PURE_WHITE,
       backgroundColor: PALETTE.DEEP_NAVY,
-      padding: { x: 4, y: 1 },
+      padding: { x: 6, y: 2 },
     };
-    const leftTag = this.add.text(ox + tw * 5.5, oy + 4, '▲ 地上偽裝設施區 (上限10)', tagStyle).setOrigin(0.5, 0);
-    const midTag = this.add.text(ox + tw * 12, oy + 4, '▼ 秘密基地入口', {
+    const leftTag = this.add.text(ox + tw * (centerTx - 6.5), oy + 8, '▲ 地上偽裝設施區 (上限10)', tagStyle).setOrigin(0.5, 0);
+    const midTag = this.add.text(ox + tw * centerTx, oy + 8, '▼ 秘密基地入口', {
       ...tagStyle,
       color: PALETTE.GOLD_BRIGHT,
     }).setOrigin(0.5, 0);
-    const rightTag = this.add.text(ox + tw * 18.5, oy + 4, '▲ 地上防禦砲台區 (上限10)', tagStyle).setOrigin(0.5, 0);
+    const rightTag = this.add.text(ox + tw * (centerTx + 6.5), oy + 8, '▲ 地上防禦砲台區 (上限10)', tagStyle).setOrigin(0.5, 0);
+    [leftTag, midTag, rightTag].forEach((t) => {
+      t.setResolution(2);
+      t.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    });
     this.surfaceBgLayer.add([leftTag, midTag, rightTag]);
 
     // 地下樓層深度標尺（B1–B22，畫喺左側剛石邊界上）
@@ -1303,15 +1307,24 @@ export class BaseScene extends Phaser.Scene {
       this.economySystem.state.farmCount * 100 +
       this.economySystem.state.farmQueue.length;
 
-    // 左側邊緣樹（tx = 0）與右側邊緣樹（tx = 23）
+    // 寬闊地面：左右外圍樹林 + 左區 10 個地上設施位 + 中央秘密入口 + 右區 10 個砲台位
+    const centerTx = Math.floor(this.mapSystem.width / 2);
     const surfScale = 1.45;
-    const leftEdgeTree = this.add.image(ox + tw * 0.5, groundY, 'surf-empty-0').setOrigin(0.5, 1).setScale(surfScale);
-    const rightEdgeTree = this.add.image(ox + tw * 23.5, groundY, 'surf-empty-2').setOrigin(0.5, 1).setScale(surfScale);
-    this.surfaceObjectLayer.add([leftEdgeTree, rightEdgeTree]);
+    const leftSlotStart = centerTx - 11;
+    const rightSlotStart = centerTx + 1;
+    for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
+      if (tx < leftSlotStart || tx >= rightSlotStart + MAX_TURRETS) {
+        const tree = this.add
+          .image(ox + (tx + 0.5) * tw, groundY, `surf-empty-${tx % 3}`)
+          .setOrigin(0.5, 1)
+          .setScale(surfScale);
+        this.surfaceObjectLayer.add(tree);
+      }
+    }
 
-    // 左區 10 個地上設施位（tx = 1..10）
+    // 左區 10 個地上設施位
     for (let slot = 0; slot < MAX_SURFACE_FACILITIES; slot += 1) {
-      const cx = ox + (1 + slot) * tw + tw / 2;
+      const cx = ox + (leftSlotStart + slot) * tw + tw / 2;
       const entry = surfaceEntries[slot];
       if (entry) {
         const aiKey = `surf-art-${entry.type}`;
@@ -1339,16 +1352,16 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 中央基地秘密入口（tx = 11..12）
+    // 中央基地秘密入口（tx = centerTx-1..centerTx）
     const hasAiEntrance = this.textures.exists('surf-art-entrance');
     const entrance = hasAiEntrance
-      ? this.add.image(ox + 12 * tw, groundY + 2, 'surf-art-entrance').setOrigin(0.5, 1).setDisplaySize(108, 92)
-      : this.add.image(ox + 12 * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
+      ? this.add.image(ox + centerTx * tw, groundY + 2, 'surf-art-entrance').setOrigin(0.5, 1).setDisplaySize(108, 92)
+      : this.add.image(ox + centerTx * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
     this.surfaceObjectLayer.add(entrance);
 
-    // 右區 10 個砲台位（tx = 13..22）
+    // 右區 10 個砲台位
     for (let slot = 0; slot < MAX_TURRETS; slot += 1) {
-      const cx = ox + (13 + slot) * tw + tw / 2;
+      const cx = ox + (rightSlotStart + slot) * tw + tw / 2;
       const turret = this.facilitySystem.turrets[slot];
       if (turret) {
         const aiKey = `turret-art-${turret.type}`;
@@ -1587,7 +1600,8 @@ export class BaseScene extends Phaser.Scene {
 
     const roles = ['staff-worker', 'staff-scientist', 'staff-guard'];
     const floors = [1, 1, 2, 2, 1, 2];
-    const cols = [10, 13, 10, 13, 11, 12];
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const cols = [centerTx - 2, centerTx + 1, centerTx - 2, centerTx + 1, centerTx - 1, centerTx];
     for (let i = 0; i < floors.length; i += 1) {
       const ty = floors[i]!;
       const tx = cols[i]!;
@@ -1961,7 +1975,7 @@ export class BaseScene extends Phaser.Scene {
 
   private setupCamera(): void {
     // 路線 A 微縮模型近距離鏡頭：同時睇到地面帶（入口＋設施＋砲台）同 B1–B5 地下樓層！
-    const startCenter = crossTileToWorld(12, 2, this.mapOriginX, this.mapOriginY);
+    const startCenter = crossTileToWorld(Math.floor(this.mapSystem.width / 2), 2, this.mapOriginX, this.mapOriginY);
     const cam = this.cameras.main;
     this.viewingSurface = false;
     cam.setZoom(0.85);
@@ -1990,16 +2004,17 @@ export class BaseScene extends Phaser.Scene {
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
     const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
-    const entranceX = ox + 12 * tw;
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const entranceX = ox + centerTx * tw;
 
     // 鏡頭平滑上移至地面帶＋B1–B2，唔遮死畫面
     const cam = this.cameras.main;
-    cam.pan(ox + 15 * tw, this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + 30, 420, 'Sine.easeInOut');
+    cam.pan(ox + (centerTx + 3) * tw, this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + 10, 420, 'Sine.easeInOut');
 
     // 1. 生成敵軍步兵＋敵軍機甲（由右側山谷向中央秘密基地入口推進）
     wave.enemies.forEach((e, idx) => {
       const isGiant = e.size === 'giant';
-      const spawnX = ox + (20.5 + idx * 0.9) * tw;
+      const spawnX = ox + (centerTx + 9.5 + idx * 0.9) * tw;
       const shadow = this.add
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
@@ -2182,7 +2197,8 @@ export class BaseScene extends Phaser.Scene {
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
     const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
-    const entranceX = ox + 12 * tw;
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const entranceX = ox + centerTx * tw;
 
     // 1. 地上砲台自動鎖定開火
     for (let slot = 0; slot < this.facilitySystem.turrets.length; slot += 1) {
@@ -2191,7 +2207,7 @@ export class BaseScene extends Phaser.Scene {
       this.turretFireCooldowns[slot] = (this.turretFireCooldowns[slot] ?? 0) - delta;
       if ((this.turretFireCooldowns[slot] ?? 0) > 0 || this.liveEnemies.length === 0) continue;
 
-      const turretX = ox + (13 + slot) * tw + tw / 2;
+      const turretX = ox + (centerTx + 1 + slot) * tw + tw / 2;
       const turretY = groundY - 40;
       const target = this.liveEnemies[0]!;
       const dx = target.sprite.x - turretX;

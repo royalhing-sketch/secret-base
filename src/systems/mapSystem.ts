@@ -343,21 +343,22 @@ export class MapSystem {
       }
     }
 
-    // 初始已挖掘空間：由地面裝甲入口 (11..12, 0) 直接接通落 B1–B2 (10..13, 1..2)，符合秘密基地由出口向下擴建邏輯
-    for (let tx = 11; tx <= 12; tx += 1) {
+    // 初始已挖掘空間：由地面裝甲入口 (centerTx-1..centerTx, 0) 直接接通落 B1–B2，符合秘密基地由出口向下擴建邏輯
+    const centerTx = Math.floor(this.width / 2);
+    for (let tx = centerTx - 1; tx <= centerTx; tx += 1) {
       const shaft = this.getTile(tx, 0);
       if (shaft) {
         shaft.geology = 'excavated';
-        shaft.structure = tx === 12 ? 'elevator' : 'corridor';
+        shaft.structure = tx === centerTx ? 'elevator' : 'corridor';
         shaft.hiddenTreasure = null;
       }
     }
     for (let ty = 1; ty <= 2; ty += 1) {
-      for (let tx = 10; tx <= 13; tx += 1) {
+      for (let tx = centerTx - 2; tx <= centerTx + 1; tx += 1) {
         const cell = this.getTile(tx, ty);
         if (cell) {
           cell.geology = 'excavated';
-          cell.structure = tx === 12 ? 'elevator' : 'none';
+          cell.structure = tx === centerTx ? 'elevator' : 'none';
           cell.hiddenTreasure = null;
         }
       }
@@ -365,7 +366,7 @@ export class MapSystem {
     this.elevatorCount = 1;
 
     // 確保起點周邊既有軟土、硬土、岩石樣本，方便玩家即時體驗
-    const sampleSoft = this.getTile(9, 1);
+    const sampleSoft = this.getTile(centerTx - 3, 1);
     if (sampleSoft) {
       sampleSoft.geology = 'soft';
       sampleSoft.hiddenTreasure = {
@@ -373,7 +374,7 @@ export class MapSystem {
         label: '特殊掘削裝置（解鎖硬土）',
       };
     }
-    const sampleHard = this.getTile(14, 1);
+    const sampleHard = this.getTile(centerTx + 2, 1);
     if (sampleHard) {
       sampleHard.geology = 'hard';
       sampleHard.hiddenTreasure = {
@@ -382,7 +383,7 @@ export class MapSystem {
         fundsDelta: 1000,
       };
     }
-    const sampleRock = this.getTile(14, 2);
+    const sampleRock = this.getTile(centerTx + 2, 2);
     if (sampleRock) {
       sampleRock.geology = 'rock';
       sampleRock.hiddenTreasure = null;
