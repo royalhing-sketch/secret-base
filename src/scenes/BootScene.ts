@@ -571,30 +571,43 @@ export class BootScene extends Phaser.Scene {
       g.destroy();
     }
 
-    // 6. 敵軍步兵（2 格行軍動畫，面向左邊向基地進攻）
+    // 6. 路線 A 風格敵軍步兵（2 格行軍動畫，深色外框＋工業鋼甲，面向左邊）
     for (let f = 0; f < 2; f += 1) {
       const g = this.add.graphics();
-      const legShift = f === 0 ? 0 : 2;
+      const s = f === 0 ? 0 : 2;
+      // 頭盔＋紅護目鏡
       g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(5, 2, 10, 9);
+      g.fillRect(6, 1, 12, 10);
+      g.fillStyle(PALETTE_HEX.ROCK_DARK, 1);
+      g.fillRect(7, 2, 10, 7);
       g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
-      g.fillRect(6, 3, 8, 5);
+      g.fillRect(7, 5, 5, 3);
       g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
-      g.fillRect(6, 6, 4, 2);
+      g.fillRect(8, 6, 2, 1);
+      // 胸甲＋肩甲
       g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(4, 11, 12, 9);
+      g.fillRect(5, 11, 14, 11);
       g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
-      g.fillRect(5, 12, 10, 7);
+      g.fillRect(6, 12, 12, 9);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(7, 13, 10, 4);
       g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
-      g.fillRect(6, 13, 8, 2);
-      // 步槍指向左
-      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
-      g.fillRect(0, 14, 9, 2);
-      // 雙腳
+      g.fillRect(9, 14, 5, 2);
+      // 雷射步槍指向左
       g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(5 - legShift, 20, 4, 6);
-      g.fillRect(11 + legShift, 20, 4, 6);
-      g.generateTexture(`enemy-trooper-${f}`, 20, 26);
+      g.fillRect(0, 14, 11, 4);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(1, 15, 9, 2);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(1, 15, 2, 2);
+      // 雙腿
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(6 - s, 21, 5, 7);
+      g.fillRect(13 + s, 21, 5, 7);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(7 - s, 22, 3, 4);
+      g.fillRect(14 + s, 22, 3, 4);
+      g.generateTexture(`enemy-trooper-${f}`, 24, 28);
       g.destroy();
     }
     this.anims.create({
@@ -604,42 +617,52 @@ export class BootScene extends Phaser.Scene {
       repeat: -1,
     });
 
-    // 7. 敵軍巨型裝甲機甲／中Boss（2 格重型步行動畫，面向左）
+    // 7. 路線 A 風格敵軍重裝怪獸機甲（2 格重型步行動畫，深黑外框＋重裝雙足＋發光獨眼，面向左）
     for (let f = 0; f < 2; f += 1) {
       const g = this.add.graphics();
       const bob = f === 0 ? 0 : -2;
-      // 重型雙腿
+      const leg = f === 0 ? 0 : 3;
+      // 雙足裝甲
       g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(8, 34, 10, 18);
-      g.fillRect(26, 34, 10, 18);
+      g.fillRect(10 - leg, 36, 13, 20);
+      g.fillRect(29 + leg, 36, 13, 20);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(11 - leg, 37, 11, 14);
+      g.fillRect(30 + leg, 37, 11, 14);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(10 - leg, 50, 13, 5);
+      g.fillRect(29 + leg, 50, 13, 5);
+      // 厚重裝甲軀幹＋尖刺肩甲
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(7, 12 + bob, 38, 26);
       g.fillStyle(PALETTE_HEX.ROCK_DARK, 1);
-      g.fillRect(9, 35, 8, 15);
-      g.fillRect(27, 35, 8, 15);
+      g.fillRect(9, 14 + bob, 34, 22);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(11, 15 + bob, 30, 8);
+      // 核心反應口
       g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
-      g.fillRect(8, 46, 11, 5);
-      g.fillRect(25, 46, 11, 5);
-      // 厚重軀幹＋肩甲
-      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(5, 12 + bob, 34, 24);
-      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
-      g.fillRect(7, 14 + bob, 30, 20);
-      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
-      g.fillRect(14, 18 + bob, 14, 10);
+      g.fillRect(18, 22 + bob, 14, 10);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(20, 24 + bob, 10, 6);
       g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
-      g.fillRect(17, 21 + bob, 8, 4);
-      // 頭部獨眼
+      g.fillRect(23, 25 + bob, 4, 4);
+      // 頭部＋獨眼
       g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-      g.fillRect(13, 3 + bob, 18, 10);
+      g.fillRect(15, 2 + bob, 22, 12);
       g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-      g.fillRect(14, 4 + bob, 16, 8);
+      g.fillRect(17, 4 + bob, 18, 8);
       g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
-      g.fillRect(15, 7 + bob, 10, 3);
-      // 左手重砲指向左
-      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-      g.fillRect(0, 18 + bob, 10, 6);
-      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
-      g.fillRect(0, 19 + bob, 3, 4);
-      g.generateTexture(`enemy-mech-${f}`, 44, 52);
+      g.fillRect(17, 7 + bob, 11, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(19, 8 + bob, 4, 1);
+      // 左臂巨砲
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(0, 18 + bob, 14, 9);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(2, 20 + bob, 11, 5);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(0, 20 + bob, 3, 5);
+      g.generateTexture(`enemy-mech-${f}`, 52, 56);
       g.destroy();
     }
     this.anims.create({
@@ -648,6 +671,120 @@ export class BootScene extends Phaser.Scene {
       frameRate: 4,
       repeat: -1,
     });
+
+    // 8. 路線 A 我方巨大機械人（呼應格納庫灰鋼機甲風格，面向右，2 格步行）
+    for (let f = 0; f < 2; f += 1) {
+      const g = this.add.graphics();
+      const bob = f === 0 ? 0 : -2;
+      const leg = f === 0 ? 0 : 2;
+      // 鋼鐵雙腿
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(11 + leg, 36, 12, 20);
+      g.fillRect(29 - leg, 36, 12, 20);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(12 + leg, 37, 10, 14);
+      g.fillRect(30 - leg, 37, 10, 14);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(11 + leg, 50, 12, 5);
+      g.fillRect(29 - leg, 50, 12, 5);
+      // 軀幹＋肩甲
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(8, 12 + bob, 36, 25);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(10, 14 + bob, 32, 21);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(15, 16 + bob, 22, 12);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(21, 19 + bob, 10, 5);
+      // 頭部天線＋發光眼
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(17, 2 + bob, 18, 11);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(19, 4 + bob, 14, 8);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(25, 7 + bob, 7, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(24, 1 + bob, 4, 3);
+      // 右臂巨砲指向右
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(38, 18 + bob, 14, 8);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(39, 20 + bob, 11, 4);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(49, 20 + bob, 3, 4);
+      g.generateTexture(`hero-mech-${f}`, 52, 56);
+      g.destroy();
+    }
+    this.anims.create({
+      key: 'hero-mech-walk',
+      frames: [{ key: 'hero-mech-0' }, { key: 'hero-mech-1' }],
+      frameRate: 4,
+      repeat: -1,
+    });
+
+    // 9. 路線 A 特攝支援戰機（高空飛行參戰，面向右，藍紅銀工業塗裝）
+    {
+      const g = this.add.graphics();
+      // 機翼與尾翼
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(4, 2, 14, 10);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(6, 4, 10, 7);
+      // 主機身
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(6, 10, 48, 12);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(8, 12, 42, 8);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(12, 13, 28, 3);
+      // 機頭尖錐＋座艙
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(48, 13, 12, 6);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(34, 11, 11, 4);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(36, 12, 4, 1);
+      // 尾部噴射火焰
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(0, 13, 7, 6);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(2, 14, 4, 4);
+      g.generateTexture('hero-jet', 62, 24);
+      g.destroy();
+    }
+
+    // 10. 格納庫垂直發射井單格材質（兩側暖黃誘導燈柱＋鋼構導軌，自動貫通格納庫至地表！）
+    {
+      const w = GAME_CONSTANTS.CROSS_TILE_WIDTH * 2;
+      const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.92);
+      g.fillRect(0, 0, w, h);
+      // 左右厚鋼井壁
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(0, 0, 10, h);
+      g.fillRect(w - 10, 0, 10, h);
+      // 井內橫向鋼骨桁架
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(12, 0, w - 24, h);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.45);
+      for (let y = 12; y < h; y += 18) {
+        g.fillRect(14, y, w - 28, 3);
+      }
+      // 兩側暖黃誘導燈（對標 Azito 發射井！）
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(10, 14, 4, 10);
+      g.fillRect(w - 14, 14, 4, 10);
+      g.fillRect(10, h - 24, 4, 10);
+      g.fillRect(w - 14, h - 24, 4, 10);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(11, 16, 2, 6);
+      g.fillRect(w - 13, 16, 2, 6);
+      g.fillRect(11, h - 22, 2, 6);
+      g.fillRect(w - 13, h - 22, 2, 6);
+      g.generateTexture('hangar-launch-shaft', w, h);
+      g.destroy();
+    }
   }
 
   /**

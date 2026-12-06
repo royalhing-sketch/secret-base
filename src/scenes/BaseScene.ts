@@ -279,6 +279,20 @@ export class BaseScene extends Phaser.Scene {
     explosive: boolean;
     lifeMs: number;
   }> = [];
+  private liveJet: {
+    sprite: Phaser.GameObjects.Image;
+    dir: 1 | -1;
+    fireCooldownMs: number;
+  } | null = null;
+  private liveHeroMech: {
+    sprite: Phaser.GameObjects.Sprite;
+    shadow: Phaser.GameObjects.Image;
+    launching: boolean;
+    hp: number;
+    maxHp: number;
+    atk: number;
+    fireCooldownMs: number;
+  } | null = null;
   private ambientStaff: Array<{
     sprite: Phaser.GameObjects.Sprite;
     shadow: Phaser.GameObjects.Image;
@@ -1441,6 +1455,23 @@ export class BaseScene extends Phaser.Scene {
         const centerY =
           this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * th + boxH / 2;
 
+        // 格納庫專用：自動向上鋪設貫通至地表嘅「巨型垂直發射井」（兩側暖黃誘導燈）
+        if (room.type === 'hangar' && this.textures.exists('hangar-launch-shaft')) {
+          for (let sy = 0; sy < room.ty; sy += 1) {
+            const shaftY =
+              this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + sy * th + th / 2;
+            const shaftImg = this.add.image(centerX, shaftY, 'hangar-launch-shaft');
+            shaftImg.setOrigin(0.5, 0.5);
+            this.roomVisualLayer.add(shaftImg);
+          }
+          // 地表隱藏發射井裝甲邊框
+          const hatchY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 12;
+          const hatchRim = this.add
+            .rectangle(centerX, hatchY, boxW + 6, 10, PALETTE_HEX.SLATE_BLUE, 1)
+            .setStrokeStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.9);
+          this.roomVisualLayer.add(hatchRim);
+        }
+
         // 路線 A 統一無泥邊房間圖：按房間實際長方形貼滿顯示（零黑邊、零裁走重點）
         const img = this.add.image(centerX, centerY, artKey);
         img.setOrigin(0.5, 0.5);
@@ -1949,6 +1980,8 @@ export class BaseScene extends Phaser.Scene {
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
+    this.liveJet = null;
+    this.liveHeroMech = null;
     this.turretFireCooldowns = this.facilitySystem.turrets.map(() => 250);
     this.liveBattleActive = true;
     this.liveWaveIsMidBoss = wave.isMidBossDirect;
@@ -2043,6 +2076,69 @@ export class BaseScene extends Phaser.Scene {
       });
     });
 
+    // 3. 高空特攝支援戰機進場（於 260px 上層天空空域高速掠過並俯衝支援！）
+    if (this.textures.exists('hero-jet')) {
+      const jetSpr = this.add
+        .image(ox + 2 * tw, this.mapOriginY + 86, 'hero-jet')
+        .setOrigin(0.5, 0.5)
+        .setScale(1.35);
+      this.surfaceBattleLayer.add(jetSpr);
+      this.liveJet = {
+        sprite: jetSpr,
+        dir: 1,
+        fireCooldownMs: 650,
+      };
+    }
+
+    // 4. 若基地已有格納庫或巨大兵器：由格納庫垂直發射井升上地面發進參戰！
+    const hangarRoom = this.roomSystem.rooms.find(
+      (r) => r.type === 'hangar' && r.status !== 'constructing'
+    );
+    const deployedGiants = this.giantWeaponSystem.getDeployedCombatants();
+    if ((hangarRoom || deployedGiants.length > 0) && this.textures.exists('hero-mech-0')) {
+      const launchX = hangarRoom
+        ? ox + (hangarRoom.tx + hangarRoom.width / 2) * tw
+        : entranceX - 64;
+      const startY = hangarRoom
+        ? this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + hangarRoom.ty * GAME_CONSTANTS.CROSS_TILE_HEIGHT
+        : groundY + 70;
+      const mechShadow = this.add
+        .image(launchX, groundY + 1, 'unit-shadow')
+        .setOrigin(0.5, 0.5)
+        .setScale(1.85)
+        .setAlpha(0);
+      const mechSpr = this.add
+        .sprite(launchX, startY, 'hero-mech-0')
+        .setOrigin(0.5, 1)
+        .setScale(1.45);
+      mechSpr.play('hero-mech-walk');
+      this.surfaceBattleLayer.add([mechShadow, mechSpr]);
+
+      const giantStat = deployedGiants[0];
+      const mechObj = {
+        sprite: mechSpr,
+        shadow: mechShadow,
+        launching: true,
+        hp: giantStat?.hp ?? 320,
+        maxHp: giantStat?.maxHp ?? 320,
+        atk: giantStat?.atk ?? 72,
+        fireCooldownMs: 900,
+      };
+      this.liveHeroMech = mechObj;
+      // 垂直由發射井升上地面演出！
+      this.tweens.add({
+        targets: mechSpr,
+        y: groundY,
+        duration: 950,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          mechObj.launching = false;
+          mechShadow.setAlpha(1);
+          this.spawnSurfaceExplosion(launchX, groundY - 4, false);
+        },
+      });
+    }
+
     audioSystem.playSfx('alert');
     this.lastMessage = `⚔ 地面防衛戰開始！我方 ${this.liveDefenders.length} ↔ 敵方 ${this.liveEnemies.length}（砲台自動開火！）`;
     this.game.events.emit('cutscene:show', `⚠ 敵軍進攻地面！【${wave.label}】全體迎擊！`);
@@ -2134,6 +2230,72 @@ export class BaseScene extends Phaser.Scene {
       this.turretFireCooldowns[slot] =
         (turret.type === 'machine_gun' ? 480 : turret.type === 'laser' ? 850 : 1200) *
         (hasAmmo ? 1 : 1.6);
+    }
+
+    // 1.5 高空戰機空中掠襲＋俯衝光彈支援
+    if (this.liveJet) {
+      const j = this.liveJet;
+      j.sprite.x += j.dir * 260 * dt;
+      j.sprite.y = this.mapOriginY + 84 + Math.sin(this.time.now * 0.005) * 10;
+      if (j.sprite.x > ox + 23 * tw) {
+        j.dir = -1;
+        j.sprite.setFlipX(true);
+      } else if (j.sprite.x < ox + 1 * tw) {
+        j.dir = 1;
+        j.sprite.setFlipX(false);
+      }
+      j.fireCooldownMs -= delta;
+      const target = this.liveEnemies[0];
+      if (target && j.fireCooldownMs <= 0 && Math.abs(target.sprite.x - j.sprite.x) < 380) {
+        const dx = target.sprite.x - j.sprite.x;
+        const dy = groundY - 22 - j.sprite.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const orb = this.add.image(j.sprite.x, j.sprite.y + 10, 'fx-energy-orb').setDepth(9500);
+        this.liveProjectiles.push({
+          sprite: orb,
+          vx: (dx / len) * 340,
+          vy: (dy / len) * 340,
+          fromSide: 'player',
+          damage: 22,
+          explosive: true,
+          lifeMs: 1800,
+        });
+        j.fireCooldownMs = 1150;
+      }
+    }
+
+    // 1.6 我方巨大機械人推進＋發射高對比青藍能量球
+    if (this.liveHeroMech && !this.liveHeroMech.launching) {
+      const m = this.liveHeroMech;
+      m.fireCooldownMs -= delta;
+      const target = this.liveEnemies[0];
+      if (target) {
+        const dist = target.sprite.x - m.sprite.x;
+        if (Math.abs(dist) > 220) {
+          const dir = dist >= 0 ? 1 : -1;
+          m.sprite.x += dir * 36 * dt;
+          m.sprite.setFlipX(dir < 0);
+          m.shadow.setPosition(m.sprite.x, groundY + 1);
+        }
+        if (m.fireCooldownMs <= 0 && Math.abs(dist) <= 420) {
+          const dir = dist >= 0 ? 1 : -1;
+          const orb = this.add
+            .image(m.sprite.x + dir * 28, groundY - 38, 'fx-energy-orb')
+            .setDepth(9510)
+            .setScale(1.3);
+          this.liveProjectiles.push({
+            sprite: orb,
+            vx: dir * 300,
+            vy: 0,
+            fromSide: 'player',
+            damage: Math.max(24, Math.round(m.atk * 0.6)),
+            explosive: true,
+            lifeMs: 2200,
+          });
+          audioSystem.playSfx('special');
+          m.fireCooldownMs = 1050;
+        }
+      }
     }
 
     // 2. 我方英雄推進＋近戰揮爪／遠程光彈
@@ -2289,6 +2451,8 @@ export class BaseScene extends Phaser.Scene {
 
   private finishLiveSurfaceBattle(victory: boolean): void {
     this.liveBattleActive = false;
+    this.liveJet = null;
+    this.liveHeroMech = null;
     for (const p of this.liveProjectiles) p.sprite.destroy();
     this.liveProjectiles = [];
     this.surfaceBattleLayer.removeAll(true);
