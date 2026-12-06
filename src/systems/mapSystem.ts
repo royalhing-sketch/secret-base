@@ -278,7 +278,13 @@ export class MapSystem {
   }
 
   private generateMission1Map(seed: number): void {
-    const rng = createSeededRng(seed);
+    // 每次開新局都混入隨機偏移，令每次地底土層與岩石分佈都唔同
+    const runSeed = (seed ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    const rng = createSeededRng(runSeed);
+    const phaseA = rng() * Math.PI * 2;
+    const phaseB = rng() * Math.PI * 2;
+    const hardLineBase = 4.2 + rng() * 1.4;
+    const rockLineBase = 9.0 + rng() * 1.6;
 
     for (let ty = 0; ty < this.height; ty += 1) {
       const row: MapTile[] = [];
@@ -290,14 +296,20 @@ export class MapSystem {
         if (isBorder) {
           geology = 'bedrock';
         } else {
+          // 自然沉積地層波浪：上層以軟土為主，中層過渡硬土，深層出現岩脈
+          const wave =
+            Math.sin(tx * 0.32 + phaseA) * 1.15 +
+            Math.cos(tx * 0.17 + phaseB) * 0.85;
+          const hardThreshold = hardLineBase + wave;
+          const rockThreshold = rockLineBase + wave * 0.9;
           const r = rng();
-          // 第一關以軟土為主，少量硬土與岩石（設計文件 §14 Phase 1）
-          if (r < 0.08) {
-            geology = 'rock';
-          } else if (r < 0.24) {
-            geology = 'hard';
+
+          if (ty >= rockThreshold) {
+            geology = r < 0.34 ? 'rock' : r < 0.84 ? 'hard' : 'soft';
+          } else if (ty >= hardThreshold) {
+            geology = r < 0.56 ? 'hard' : r < 0.62 ? 'rock' : 'soft';
           } else {
-            geology = 'soft';
+            geology = r < 0.08 ? 'hard' : 'soft';
           }
         }
 
@@ -312,6 +324,23 @@ export class MapSystem {
         });
       }
       this.tiles.push(row);
+    }
+
+    // 喺中深層生成 5–7 組自然岩脈（2x2 / 3x2），取代零散單格噪點
+    const clusterCount = 5 + Math.floor(rng() * 3);
+    for (let i = 0; i < clusterCount; i += 1) {
+      const cx = 2 + Math.floor(rng() * Math.max(1, this.width - 5));
+      const cy = 3 + Math.floor(rng() * Math.max(1, this.height - 5));
+      const cw = rng() < 0.45 ? 3 : 2;
+      const ch = 2;
+      for (let dy = 0; dy < ch; dy += 1) {
+        for (let dx = 0; dx < cw; dx += 1) {
+          const cell = this.getTile(cx + dx, cy + dy);
+          if (!cell || cell.geology === 'bedrock') continue;
+          if (dx === cw - 1 && dy === ch - 1 && rng() < 0.4) continue;
+          cell.geology = 'rock';
+        }
+      }
     }
 
     // 初始已挖掘空間：由地面裝甲入口 (11..12, 0) 直接接通落 B1–B2 (10..13, 1..2)，符合秘密基地由出口向下擴建邏輯

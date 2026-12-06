@@ -24,6 +24,20 @@ const STRUCTURE_LABELS: Record<StructureType, string> = {
 };
 
 type RightTabId = 'build' | 'surface' | 'research' | 'giants' | 'strategy';
+type UiFontPreset = 'S' | 'M' | 'L';
+
+const UI_FONT_FAMILY = '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif';
+const UI_FONT_STORAGE_KEY = 'secret_base_ui_font_preset';
+const UI_FONT_LABEL: Record<UiFontPreset, string> = {
+  S: '字:細',
+  M: '字:中',
+  L: '字:大',
+};
+const UI_FONT_SCALE: Record<UiFontPreset, number> = {
+  S: 0.92,
+  M: 1.12,
+  L: 1.32,
+};
 
 const BASE_TOOLS: Array<{ tool: BaseToolMode; label: string }> = [
   { tool: 'move', label: '[1]移' },
@@ -71,6 +85,8 @@ export class UIScene extends Phaser.Scene {
   private activeTab: RightTabId = 'build';
   private drawerOpen = false;
   private lang: 'zh' | 'en' = 'zh';
+  private fontPreset: UiFontPreset = 'M';
+  private fontBtnText!: Phaser.GameObjects.Text;
 
   private topBarBg!: Phaser.GameObjects.Rectangle;
   private topBarRightGroup!: Phaser.GameObjects.Container;
@@ -122,6 +138,14 @@ export class UIScene extends Phaser.Scene {
 
   public create(): void {
     this.registry.set('pointerOverUI', false);
+    try {
+      const saved = window.localStorage.getItem(UI_FONT_STORAGE_KEY);
+      if (saved === 'S' || saved === 'M' || saved === 'L') {
+        this.fontPreset = saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
 
     this.createTopStatusBar();
     this.createRightTabbedPanel();
@@ -136,6 +160,8 @@ export class UIScene extends Phaser.Scene {
     this.drawerOpen = false;
     this.rightPanel.setVisible(false);
 
+    // 統一將全部 UI 文字升級做高解像清淅字體（解決 pixelArt 模式下中文發矇問題）
+    this.applyCrispFontPreset();
     this.layoutResponsiveElements();
 
     this.game.events.on('hud:update', (payload: HudStatePayload) => {
@@ -156,6 +182,53 @@ export class UIScene extends Phaser.Scene {
   private bindUiHover(obj: Phaser.GameObjects.GameObject): void {
     obj.on('pointerover', () => this.registry.set('pointerOverUI', true));
     obj.on('pointerout', () => this.registry.set('pointerOverUI', false));
+  }
+
+  private cycleFontPreset(): void {
+    this.fontPreset = this.fontPreset === 'S' ? 'M' : this.fontPreset === 'M' ? 'L' : 'S';
+    try {
+      window.localStorage.setItem(UI_FONT_STORAGE_KEY, this.fontPreset);
+    } catch {
+      // ignore
+    }
+    this.applyCrispFontPreset();
+    this.layoutResponsiveElements();
+    audioSystem.playSfx('click');
+  }
+
+  /**
+   * 將 UIScene 內所有文字統一設為高解像 HiDPI 清晰繁體字型，並按 細／中／大 調整大小
+   */
+  private applyCrispFontPreset(): void {
+    const dpr = Math.max(2, Math.min(3, Math.ceil(window.devicePixelRatio || 2)));
+    const scale = UI_FONT_SCALE[this.fontPreset];
+    if (this.fontBtnText) {
+      this.fontBtnText.setText(UI_FONT_LABEL[this.fontPreset]);
+    }
+
+    const upgradeText = (obj: Phaser.GameObjects.GameObject): void => {
+      if (obj instanceof Phaser.GameObjects.Text) {
+        const stored = obj.getData('baseFontSize') as number | undefined;
+        let basePx = stored;
+        if (!basePx) {
+          const parsed = parseFloat(String(obj.style.fontSize || '12'));
+          basePx = Number.isFinite(parsed) ? parsed : 12;
+          obj.setData('baseFontSize', basePx);
+        }
+        const nextPx = Math.round(basePx * scale);
+        obj.setResolution(dpr);
+        obj.setFontFamily(UI_FONT_FAMILY);
+        obj.setFontSize(nextPx);
+      } else if (obj instanceof Phaser.GameObjects.Container) {
+        for (const child of obj.list) {
+          upgradeText(child);
+        }
+      }
+    };
+
+    for (const child of this.children.list) {
+      upgradeText(child);
+    }
   }
 
   private toggleDrawerTab(tab: RightTabId): void {
@@ -274,7 +347,13 @@ export class UIScene extends Phaser.Scene {
     });
 
     rx += 6;
-    const utilBtns: Array<{ label: string; w: number; onClick: () => void; ref?: 'sfx' | 'bgm' | 'lang' }> = [
+    const utilBtns: Array<{ label: string; w: number; onClick: () => void; ref?: 'sfx' | 'bgm' | 'font' }> = [
+      {
+        label: UI_FONT_LABEL[this.fontPreset],
+        w: 50,
+        ref: 'font',
+        onClick: () => this.cycleFontPreset(),
+      },
       {
         label: '地面/基地',
         w: 80,
@@ -342,6 +421,7 @@ export class UIScene extends Phaser.Scene {
       }).setOrigin(0.5, 0.5);
       if (u.ref === 'sfx') this.sfxBtnText = t;
       if (u.ref === 'bgm') this.bgmBtnText = t;
+      if (u.ref === 'font') this.fontBtnText = t;
       this.topBarRightGroup.add([r, t]);
       rx += u.w + 4;
     });
@@ -1221,14 +1301,14 @@ export class UIScene extends Phaser.Scene {
     const h = this.scale.height;
     const cx = w / 2;
     const cy = h / 2;
-    const drawerScale = w >= 1700 ? 1.25 : w >= 1350 ? 1.12 : 1.0;
+    const drawerScale = this.fontPreset === 'L' ? 1.18 : this.fontPreset === 'M' ? 1.06 : 0.96;
 
     if (this.topBarBg) {
       this.topBarBg.setSize(w, 50);
     }
     if (this.topBarRightGroup) {
-      // 右側按鈕組總寬約 608px，緊貼右邊緣
-      this.topBarRightGroup.setPosition(Math.max(826, w - 614), 0);
+      // 右側按鈕組總寬約 664px，緊貼右邊緣
+      this.topBarRightGroup.setPosition(Math.max(826, w - 670), 0);
     }
 
     if (this.rightPanel) {
