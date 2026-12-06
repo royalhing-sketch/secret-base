@@ -69,3 +69,15 @@
   1. **敵軍 AI 像素動作表**（敵方步兵小隊＋敵方巨型怪獸／機甲，取代臨時 code 畫敵人）。
   2. **我方戰機＋巨大機械人 4 格動作表**（支援由格納庫垂直發射井升空與地面對決）。
   3. **高質感藍天白雲＋地表街景與巨型發射井素材**。
+
+
+---
+
+## 五、原版 Azito 3 中文參考資料庫（使用者提供，供後續英雄／機械人／劇情還原）
+- 總覽：`https://threec2002.neocities.org/article/game_toy/azito3/azito_index`
+- 原生遊戲資料（超人／機械人／系統）：
+  - `https://threec2002.neocities.org/article/game_toy/azito3/azito03`
+  - `https://threec2002.neocities.org/article/game_toy/azito3/azito05`
+  - `https://threec2002.neocities.org/article/game_toy/azito3/azito06`
+- 維基資料：`https://w.atwiki.jp/azitopsps/pages/1.html`
+- 巴哈三層剖面參考：`https://forum.gamer.com.tw/G2.php?bsn=60539&sn=566`
