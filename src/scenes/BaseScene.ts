@@ -280,7 +280,7 @@ export class BaseScene extends Phaser.Scene {
     lifeMs: number;
   }> = [];
   private liveJet: {
-    sprite: Phaser.GameObjects.Image;
+    sprite: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
     dir: 1 | -1;
     fireCooldownMs: number;
   } | null = null;
@@ -2040,6 +2040,7 @@ export class BaseScene extends Phaser.Scene {
 
     // 1. 生成敵軍步兵＋敵軍機甲（由右側山谷向中央秘密基地入口推進）
     const hasTrooperSheet = this.textures.exists('enemy-trooper-sheet');
+    const hasEnemyMechSheet = this.textures.exists('enemy-mech-sheet');
     const trooperDisplayH = 46;
     const trooperDisplayW = Math.round((144 / 112) * trooperDisplayH);
     wave.enemies.forEach((e, idx) => {
@@ -2050,7 +2051,13 @@ export class BaseScene extends Phaser.Scene {
         .setOrigin(0.5, 0.5)
         .setScale(isGiant ? 1.8 : 0.95);
       let spr: Phaser.GameObjects.Sprite;
-      if (isGiant) {
+      if (isGiant && hasEnemyMechSheet) {
+        spr = this.add
+          .sprite(spawnX, groundY, 'enemy-mech-sheet', 0)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(78, 84);
+        spr.play('enemy-mech-ai-walk');
+      } else if (isGiant) {
         spr = this.add
           .sprite(spawnX, groundY, 'enemy-mech-0')
           .setOrigin(0.5, 1)
@@ -2137,11 +2144,22 @@ export class BaseScene extends Phaser.Scene {
     });
 
     // 3. 高空特攝支援戰機進場（於 260px 上層天空空域高速掠過並俯衝支援！）
-    if (this.textures.exists('hero-jet')) {
-      const jetSpr = this.add
-        .image(ox + 2 * tw, this.mapOriginY + 86, 'hero-jet')
-        .setOrigin(0.5, 0.5)
-        .setScale(1.35);
+    const hasHeroJetSheet = this.textures.exists('hero-jet-sheet');
+    if (hasHeroJetSheet || this.textures.exists('hero-jet')) {
+      let jetSpr: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
+      if (hasHeroJetSheet) {
+        const animJet = this.add
+          .sprite(ox + 2 * tw, this.mapOriginY + 86, 'hero-jet-sheet', 0)
+          .setOrigin(0.5, 0.5)
+          .setDisplaySize(110, 41);
+        animJet.play('hero-jet-ai-fly');
+        jetSpr = animJet;
+      } else {
+        jetSpr = this.add
+          .image(ox + 2 * tw, this.mapOriginY + 86, 'hero-jet')
+          .setOrigin(0.5, 0.5)
+          .setScale(1.35);
+      }
       this.surfaceBattleLayer.add(jetSpr);
       this.liveJet = {
         sprite: jetSpr,
@@ -2155,7 +2173,11 @@ export class BaseScene extends Phaser.Scene {
       (r) => r.type === 'hangar' && r.status !== 'constructing'
     );
     const deployedGiants = this.giantWeaponSystem.getDeployedCombatants();
-    if ((hangarRoom || deployedGiants.length > 0) && this.textures.exists('hero-mech-0')) {
+    const hasHeroMechSheet = this.textures.exists('hero-mech-sheet');
+    if (
+      (hangarRoom || deployedGiants.length > 0) &&
+      (hasHeroMechSheet || this.textures.exists('hero-mech-0'))
+    ) {
       const launchX = hangarRoom
         ? ox + (hangarRoom.tx + hangarRoom.width / 2) * tw
         : entranceX - 64;
@@ -2167,11 +2189,16 @@ export class BaseScene extends Phaser.Scene {
         .setOrigin(0.5, 0.5)
         .setScale(1.85)
         .setAlpha(0);
-      const mechSpr = this.add
-        .sprite(launchX, startY, 'hero-mech-0')
-        .setOrigin(0.5, 1)
-        .setScale(1.45);
-      mechSpr.play('hero-mech-walk');
+      const mechSpr = hasHeroMechSheet
+        ? this.add
+            .sprite(launchX, startY, 'hero-mech-sheet', 0)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(81, 88)
+        : this.add
+            .sprite(launchX, startY, 'hero-mech-0')
+            .setOrigin(0.5, 1)
+            .setScale(1.45);
+      mechSpr.play(hasHeroMechSheet ? 'hero-mech-ai-walk' : 'hero-mech-walk');
       this.surfaceBattleLayer.add([mechShadow, mechSpr]);
 
       const giantStat = deployedGiants[0];
