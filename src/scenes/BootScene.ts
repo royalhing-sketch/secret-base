@@ -72,6 +72,19 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 144,
       frameHeight: 112,
     });
+    // Stage 1B 敵我重裝機甲／支援戰機像素素材
+    this.load.spritesheet('enemy-mech-sheet', './assets/sprites/enemy-mech-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 208,
+    });
+    this.load.spritesheet('hero-mech-sheet', './assets/sprites/hero-mech-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 208,
+    });
+    this.load.spritesheet('hero-jet-sheet', './assets/sprites/hero-jet-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 96,
+    });
   }
 
   public create(): void {
@@ -112,6 +125,9 @@ export class BootScene extends Phaser.Scene {
       'bg-sky-mountain-city',
       'surf-decor-sheet',
       'enemy-trooper-sheet',
+      'enemy-mech-sheet',
+      'hero-mech-sheet',
+      'hero-jet-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -174,6 +190,41 @@ export class BootScene extends Phaser.Scene {
         key: 'enemy-trooper-ai-walk',
         frames: this.anims.generateFrameNumbers('enemy-trooper-sheet', { frames: [0, 1] }),
         frameRate: 6,
+        repeat: -1,
+      });
+    }
+
+    // 註冊 Stage 1B 敵我重裝機甲步行與支援戰機飛行動畫（frames 0,1；frames 2,3 為 fire/hit/dive 備用）
+    if (
+      this.textures.exists('enemy-mech-sheet') &&
+      !this.anims.exists('enemy-mech-ai-walk')
+    ) {
+      this.anims.create({
+        key: 'enemy-mech-ai-walk',
+        frames: this.anims.generateFrameNumbers('enemy-mech-sheet', { frames: [0, 1] }),
+        frameRate: 5,
+        repeat: -1,
+      });
+    }
+    if (
+      this.textures.exists('hero-mech-sheet') &&
+      !this.anims.exists('hero-mech-ai-walk')
+    ) {
+      this.anims.create({
+        key: 'hero-mech-ai-walk',
+        frames: this.anims.generateFrameNumbers('hero-mech-sheet', { frames: [0, 1] }),
+        frameRate: 5,
+        repeat: -1,
+      });
+    }
+    if (
+      this.textures.exists('hero-jet-sheet') &&
+      !this.anims.exists('hero-jet-ai-fly')
+    ) {
+      this.anims.create({
+        key: 'hero-jet-ai-fly',
+        frames: this.anims.generateFrameNumbers('hero-jet-sheet', { frames: [0, 1] }),
+        frameRate: 7,
         repeat: -1,
       });
     }
