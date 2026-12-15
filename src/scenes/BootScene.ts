@@ -62,6 +62,16 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 64,
       frameHeight: 64,
     });
+    // Stage 1A 地面背景／裝飾／敵方步兵像素素材
+    this.load.image('bg-sky-mountain-city', './assets/background/bg-sky-mountain-city.png');
+    this.load.spritesheet('surf-decor-sheet', './assets/surface/surf-decor-sheet.png', {
+      frameWidth: 128,
+      frameHeight: 176,
+    });
+    this.load.spritesheet('enemy-trooper-sheet', './assets/sprites/enemy-trooper-sheet.png', {
+      frameWidth: 144,
+      frameHeight: 112,
+    });
   }
 
   public create(): void {
@@ -99,6 +109,9 @@ export class BootScene extends Phaser.Scene {
       'staff-worker-sheet',
       'staff-scientist-sheet',
       'staff-guard-sheet',
+      'bg-sky-mountain-city',
+      'surf-decor-sheet',
+      'enemy-trooper-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -150,6 +163,19 @@ export class BootScene extends Phaser.Scene {
           repeat: -1,
         });
       }
+    }
+
+    // 註冊 Stage 1A 敵方步兵行走動畫（frames 0,1；frames 2,3 為 fire/hit 備用）
+    if (
+      this.textures.exists('enemy-trooper-sheet') &&
+      !this.anims.exists('enemy-trooper-ai-walk')
+    ) {
+      this.anims.create({
+        key: 'enemy-trooper-ai-walk',
+        frames: this.anims.generateFrameNumbers('enemy-trooper-sheet', { frames: [0, 1] }),
+        frameRate: 6,
+        repeat: -1,
+      });
     }
     // 地下剖面圖地質圖塊（40x28 正交矩形）
     this.createCrossGeologyTile('tile-soft', PALETTE_HEX.EARTH_MID, PALETTE_HEX.EARTH_DARK, PALETTE_HEX.EARTH_LIGHT);

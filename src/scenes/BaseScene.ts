@@ -1173,59 +1173,70 @@ export class BaseScene extends Phaser.Scene {
     const ox = this.mapOriginX;
     const oy = this.mapOriginY;
 
+    const hasBgArt = this.textures.exists('bg-sky-mountain-city');
+    if (hasBgArt) {
+      const bgImg = this.add
+        .image(ox, oy, 'bg-sky-mountain-city')
+        .setOrigin(0, 0)
+        .setDisplaySize(totalW, surfH);
+      this.surfaceBgLayer.add(bgImg);
+    }
+
     const g = this.add.graphics();
-    // 路線 A 寬闊天空空域（340px 高：預留充裕上層空域畀戰機與飛行英雄／怪獸空戰！）
-    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
-    g.fillRect(ox, oy, totalW, 56);
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.fillRect(ox, oy + 56, totalW, 108);
-    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-    g.fillRect(ox, oy + 164, totalW, surfH - 186);
-    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
-    g.fillRect(ox, oy + surfH - 54, totalW, 34);
-
-    // 沉實高空像素雲帶（動態鋪滿整個寬闊天空）
-    for (let cxOff = 120, i = 0; cxOff < totalW - 140; cxOff += 290, i += 1) {
-      const cx = ox + cxOff;
-      const cy = oy + 62 + (i % 3) * 34;
+    if (!hasBgArt) {
+      // 路線 A 寬闊天空空域（340px 高：預留充裕上層空域畀戰機與飛行英雄／怪獸空戰！）
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(ox, oy, totalW, 56);
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(ox, oy + 56, totalW, 108);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(ox, oy + 164, totalW, surfH - 186);
       g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
-      g.fillRect(cx, cy, 96, 10);
-      g.fillRect(cx + 18, cy - 8, 56, 8);
-    }
+      g.fillRect(ox, oy + surfH - 54, totalW, 34);
 
-    // 遠景山脈與城市建築剪影
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.78);
-    for (let x = 0; x < totalW; x += 96) {
-      const hillH = 26 + ((x * 7) % 28);
-      g.fillRect(ox + x, oy + surfH - 18 - hillH, 80, hillH);
-    }
-    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.5);
-    for (let x = 36; x < totalW; x += 144) {
-      g.fillRect(ox + x, oy + surfH - 42, 26, 24);
-      g.fillRect(ox + x + 30, oy + surfH - 52, 20, 34);
-    }
+      // 沉實高空像素雲帶（動態鋪滿整個寬闊天空）
+      for (let cxOff = 120, i = 0; cxOff < totalW - 140; cxOff += 290, i += 1) {
+        const cx = ox + cxOff;
+        const cy = oy + 62 + (i % 3) * 34;
+        g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.45);
+        g.fillRect(cx, cy, 96, 10);
+        g.fillRect(cx + 18, cy - 8, 56, 8);
+      }
 
-    // 左右山坡土堤斜坡（僅佔底部 110px，上方保留完整寬闊空域）
-    g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
-    g.fillTriangle(ox, oy + surfH - 118, ox + tw * 2.4, oy + surfH - 16, ox, oy + surfH - 16);
-    g.fillTriangle(
-      ox + totalW,
-      oy + surfH - 118,
-      ox + totalW - tw * 2.4,
-      oy + surfH - 16,
-      ox + totalW,
-      oy + surfH - 16
-    );
-    g.fillStyle(PALETTE_HEX.EARTH_MID, 0.8);
-    g.fillTriangle(ox, oy + surfH - 102, ox + tw * 2.1, oy + surfH - 16, ox, oy + surfH - 16);
-    g.fillTriangle(
-      ox + totalW,
-      oy + surfH - 102,
-      ox + totalW - tw * 2.1,
-      oy + surfH - 16,
-      ox + totalW,
-      oy + surfH - 16
-    );
+      // 遠景山脈與城市建築剪影
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.78);
+      for (let x = 0; x < totalW; x += 96) {
+        const hillH = 26 + ((x * 7) % 28);
+        g.fillRect(ox + x, oy + surfH - 18 - hillH, 80, hillH);
+      }
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.5);
+      for (let x = 36; x < totalW; x += 144) {
+        g.fillRect(ox + x, oy + surfH - 42, 26, 24);
+        g.fillRect(ox + x + 30, oy + surfH - 52, 20, 34);
+      }
+
+      // 左右山坡土堤斜坡（僅佔底部 110px，上方保留完整寬闊空域）
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillTriangle(ox, oy + surfH - 118, ox + tw * 2.4, oy + surfH - 16, ox, oy + surfH - 16);
+      g.fillTriangle(
+        ox + totalW,
+        oy + surfH - 118,
+        ox + totalW - tw * 2.4,
+        oy + surfH - 16,
+        ox + totalW,
+        oy + surfH - 16
+      );
+      g.fillStyle(PALETTE_HEX.EARTH_MID, 0.8);
+      g.fillTriangle(ox, oy + surfH - 102, ox + tw * 2.1, oy + surfH - 16, ox, oy + surfH - 16);
+      g.fillTriangle(
+        ox + totalW,
+        oy + surfH - 102,
+        ox + totalW - tw * 2.1,
+        oy + surfH - 16,
+        ox + totalW,
+        oy + surfH - 16
+      );
+    }
 
     // 沉實地面草皮與厚表土層（地上／地下清晰分界）
     g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 0.85);
@@ -1312,12 +1323,18 @@ export class BaseScene extends Phaser.Scene {
     const surfScale = 1.45;
     const leftSlotStart = centerTx - 11;
     const rightSlotStart = centerTx + 1;
+    const hasDecorSheet = this.textures.exists('surf-decor-sheet');
     for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
       if (tx < leftSlotStart || tx >= rightSlotStart + MAX_TURRETS) {
-        const tree = this.add
-          .image(ox + (tx + 0.5) * tw, groundY, `surf-empty-${tx % 3}`)
-          .setOrigin(0.5, 1)
-          .setScale(surfScale);
+        const tree = hasDecorSheet
+          ? this.add
+              .image(ox + (tx + 0.5) * tw, groundY + 2, 'surf-decor-sheet', tx % 3)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(64, 88)
+          : this.add
+              .image(ox + (tx + 0.5) * tw, groundY, `surf-empty-${tx % 3}`)
+              .setOrigin(0.5, 1)
+              .setScale(surfScale);
         this.surfaceObjectLayer.add(tree);
       }
     }
@@ -1347,7 +1364,12 @@ export class BaseScene extends Phaser.Scene {
         }).setOrigin(0.5, 0);
         this.surfaceObjectLayer.add([img, lbl]);
       } else {
-        const decor = this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1).setScale(surfScale);
+        const decor = hasDecorSheet
+          ? this.add
+              .image(cx, groundY + 2, 'surf-decor-sheet', slot % 3)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(64, 88)
+          : this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1).setScale(surfScale);
         this.surfaceObjectLayer.add(decor);
       }
     }
@@ -1378,7 +1400,12 @@ export class BaseScene extends Phaser.Scene {
         }).setOrigin(0.5, 0);
         this.surfaceObjectLayer.add([img, lbl]);
       } else {
-        const decor = this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1).setScale(surfScale);
+        const decor = hasDecorSheet
+          ? this.add
+              .image(cx, groundY + 2, 'surf-decor-sheet', (slot + 1) % 3)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(64, 88)
+          : this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1).setScale(surfScale);
         this.surfaceObjectLayer.add(decor);
       }
     }
@@ -2012,6 +2039,9 @@ export class BaseScene extends Phaser.Scene {
     cam.pan(ox + (centerTx + 3) * tw, this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + 10, 420, 'Sine.easeInOut');
 
     // 1. 生成敵軍步兵＋敵軍機甲（由右側山谷向中央秘密基地入口推進）
+    const hasTrooperSheet = this.textures.exists('enemy-trooper-sheet');
+    const trooperDisplayH = 46;
+    const trooperDisplayW = Math.round((144 / 112) * trooperDisplayH);
     wave.enemies.forEach((e, idx) => {
       const isGiant = e.size === 'giant';
       const spawnX = ox + (centerTx + 9.5 + idx * 0.9) * tw;
@@ -2019,11 +2049,26 @@ export class BaseScene extends Phaser.Scene {
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
         .setScale(isGiant ? 1.8 : 0.95);
-      const spr = this.add
-        .sprite(spawnX, groundY, isGiant ? 'enemy-mech-0' : 'enemy-trooper-0')
-        .setOrigin(0.5, 1)
-        .setScale(isGiant ? 1.35 : 1.45);
-      spr.play(isGiant ? 'enemy-mech-walk' : 'enemy-trooper-walk');
+      let spr: Phaser.GameObjects.Sprite;
+      if (isGiant) {
+        spr = this.add
+          .sprite(spawnX, groundY, 'enemy-mech-0')
+          .setOrigin(0.5, 1)
+          .setScale(1.35);
+        spr.play('enemy-mech-walk');
+      } else if (hasTrooperSheet) {
+        spr = this.add
+          .sprite(spawnX, groundY, 'enemy-trooper-sheet', 0)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(trooperDisplayW, trooperDisplayH);
+        spr.play('enemy-trooper-ai-walk');
+      } else {
+        spr = this.add
+          .sprite(spawnX, groundY, 'enemy-trooper-0')
+          .setOrigin(0.5, 1)
+          .setScale(1.45);
+        spr.play('enemy-trooper-walk');
+      }
       this.surfaceBattleLayer.add([shadow, spr]);
 
       this.liveEnemies.push({
