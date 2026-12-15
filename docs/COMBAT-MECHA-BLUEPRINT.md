@@ -81,3 +81,4 @@
   - `https://threec2002.neocities.org/article/game_toy/azito3/azito06`
 - 維基資料：`https://w.atwiki.jp/azitopsps/pages/1.html`
 - 巴哈三層剖面參考：`https://forum.gamer.com.tw/G2.php?bsn=60539&sn=566`
+- YouTube 玩法與畫面參考：`https://www.youtube.com/watch?v=whI8zCHeLY4`
