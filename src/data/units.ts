@@ -606,13 +606,13 @@ export function getRosterByFaction(faction: FactionId): UnitDefinition[] {
 export const INITIAL_UNITS: UnitDefinition[] = [...JUSTICE_UNITS];
 
 /**
- * R1 角色擴充：正派 5 名英雄（H01–H05）＋邪派 5 名反派（V01–V05）
+ * R1 角色擴充：正派 5 名原創英雄（hero_h01–hero_h05）＋邪派 5 名原創反派（villain_v01–villain_v05）
  * 嚴格沿用 UnitDefinition，現有 10 名基礎角色數據不變。
  */
 export const R1_HERO_UNITS: UnitDefinition[] = [
   {
-    id: 'hero_wolverine',
-    name: '金剛狼',
+    id: 'hero_h01',
+    name: '鋼爪浪人・狼牙',
     faction: 'justice',
     category: 'hero',
     size: 'small',
@@ -631,8 +631,8 @@ export const R1_HERO_UNITS: UnitDefinition[] = [
     personality: 'good',
   },
   {
-    id: 'hero_iron_man',
-    name: '鐵甲奇俠',
+    id: 'hero_h02',
+    name: '赤金裝甲・曜',
     faction: 'justice',
     category: 'hero',
     size: 'small',
@@ -651,8 +651,8 @@ export const R1_HERO_UNITS: UnitDefinition[] = [
     personality: 'good',
   },
   {
-    id: 'hero_spider_man',
-    name: '蜘蛛俠',
+    id: 'hero_h03',
+    name: '蛛影遊俠・結',
     faction: 'justice',
     category: 'hero',
     size: 'small',
@@ -671,8 +671,8 @@ export const R1_HERO_UNITS: UnitDefinition[] = [
     personality: 'best',
   },
   {
-    id: 'hero_hulk',
-    name: '浩克',
+    id: 'hero_h04',
+    name: '翠嶽巨人・巖',
     faction: 'justice',
     category: 'hero',
     size: 'small',
@@ -681,9 +681,9 @@ export const R1_HERO_UNITS: UnitDefinition[] = [
     speed: 'normal',
     level: 3,
     maxHp: 140,
-    atk: 56,
-    def: 34,
-    special: 86,
+    atk: 54,
+    def: 36,
+    special: 84,
     specialName: '大地・崩擊',
     acquireMethod: 'event',
     unlockMission: 2,
@@ -691,8 +691,8 @@ export const R1_HERO_UNITS: UnitDefinition[] = [
     personality: 'normal',
   },
   {
-    id: 'hero_captain_america',
-    name: '美國隊長',
+    id: 'hero_h05',
+    name: '星盾隊長・盾',
     faction: 'justice',
     category: 'hero',
     size: 'small',
@@ -714,19 +714,19 @@ export const R1_HERO_UNITS: UnitDefinition[] = [
 
 export const R1_VILLAIN_UNITS: UnitDefinition[] = [
   {
-    id: 'villain_thanos',
-    name: '薩諾斯',
+    id: 'villain_v01',
+    name: '紫曜暴君・滅',
     faction: 'evil',
     category: 'hero',
     size: 'small',
     flying: false,
     element: 'dark',
     speed: 'normal',
-    level: 3,
-    maxHp: 140,
-    atk: 56,
-    def: 36,
-    special: 88,
+    level: 4,
+    maxHp: 156,
+    atk: 58,
+    def: 38,
+    special: 92,
     specialName: '紫曜・響指',
     acquireMethod: 'event',
     unlockMission: 5,
@@ -734,8 +734,8 @@ export const R1_VILLAIN_UNITS: UnitDefinition[] = [
     personality: 'worst',
   },
   {
-    id: 'villain_green_goblin',
-    name: '綠魔',
+    id: 'villain_v02',
+    name: '滑翔妖人・笑',
     faction: 'evil',
     category: 'hero',
     size: 'small',
@@ -754,8 +754,8 @@ export const R1_VILLAIN_UNITS: UnitDefinition[] = [
     personality: 'worst',
   },
   {
-    id: 'villain_doctor_doom',
-    name: '末日博士',
+    id: 'villain_v03',
+    name: '鐵面暴君・維',
     faction: 'evil',
     category: 'hero',
     size: 'small',
@@ -774,8 +774,8 @@ export const R1_VILLAIN_UNITS: UnitDefinition[] = [
     personality: 'bad',
   },
   {
-    id: 'villain_magneto',
-    name: '萬磁王',
+    id: 'villain_v04',
+    name: '磁力霸主・磁',
     faction: 'evil',
     category: 'hero',
     size: 'small',
@@ -794,8 +794,8 @@ export const R1_VILLAIN_UNITS: UnitDefinition[] = [
     personality: 'bad',
   },
   {
-    id: 'villain_loki',
-    name: '洛基',
+    id: 'villain_v05',
+    name: '詭計之神・詐',
     faction: 'evil',
     category: 'hero',
     size: 'small',
@@ -820,6 +820,263 @@ export const R1_ALL_UNITS: UnitDefinition[] = [
   ...R1_VILLAIN_UNITS,
 ];
 
+const LEGACY_R1_HERO_ID_MAP: Readonly<Record<string, string>> = {
+  hero_wolverine: 'hero_h01',
+  hero_iron_man: 'hero_h02',
+  hero_spider_man: 'hero_h03',
+  hero_hulk: 'hero_h04',
+  hero_captain_america: 'hero_h05',
+};
+
+const LEGACY_R1_VILLAIN_ID_MAP: Readonly<Record<string, string>> = {
+  villain_thanos: 'villain_v01',
+  villain_green_goblin: 'villain_v02',
+  villain_doctor_doom: 'villain_v03',
+  villain_magneto: 'villain_v04',
+  villain_loki: 'villain_v05',
+};
+
 export function findExpandedUnitById(id: string): UnitDefinition | undefined {
-  return R1_ALL_UNITS.find((u) => u.id === id);
+  const resolvedId = LEGACY_R1_HERO_ID_MAP[id] ?? LEGACY_R1_VILLAIN_ID_MAP[id] ?? id;
+  return R1_ALL_UNITS.find((u) => u.id === resolvedId);
+}
+
+/**
+ * LIVELY BASE：基地人員戰鬥階級與入侵反應數據（純增量，不改動既有經濟與單位數值）
+ * - civilian：文職／研究／醫護／後勤（弱 HP/ATK，遇敵撤離 flee）
+ * - security：士兵／警衛（顯著較強，於走廊迎擊入侵者 engage）
+ * - hero：主力英雄／怪人／司令（最強戰力 engage）
+ */
+export type StaffCombatTier = 'civilian' | 'security' | 'hero';
+export type StaffInvasionBehavior = 'flee' | 'engage';
+
+export type StaffRoleId =
+  | 'clerk_woman'
+  | 'clerk_man'
+  | 'researcher'
+  | 'medic'
+  | 'engineer'
+  | 'worker'
+  | 'cook'
+  | 'janitor'
+  | 'guard'
+  | 'soldier_man'
+  | 'soldier_woman'
+  | 'hero';
+
+export interface StaffCombatTierProfile {
+  tier: StaffCombatTier;
+  behavior: StaffInvasionBehavior;
+  baseHp: number;
+  baseAtk: number;
+  baseDef: number;
+  moveSpeed: number;
+  fleeSpeedMultiplier: number;
+  engageRangePx: number;
+  attackCooldownMs: number;
+}
+
+export const STAFF_COMBAT_TIERS: Readonly<Record<StaffCombatTier, StaffCombatTierProfile>> = {
+  civilian: {
+    tier: 'civilian',
+    behavior: 'flee',
+    baseHp: 35,
+    baseAtk: 4,
+    baseDef: 3,
+    moveSpeed: 30,
+    fleeSpeedMultiplier: 1.55,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  security: {
+    tier: 'security',
+    behavior: 'engage',
+    baseHp: 85,
+    baseAtk: 24,
+    baseDef: 14,
+    moveSpeed: 38,
+    fleeSpeedMultiplier: 1.15,
+    engageRangePx: 110,
+    attackCooldownMs: 850,
+  },
+  hero: {
+    tier: 'hero',
+    behavior: 'engage',
+    baseHp: 130,
+    baseAtk: 48,
+    baseDef: 28,
+    moveSpeed: 54,
+    fleeSpeedMultiplier: 1.0,
+    engageRangePx: 140,
+    attackCooldownMs: 650,
+  },
+};
+
+export interface StaffRoleCombatSpec {
+  roleId: StaffRoleId;
+  label: string;
+  tier: StaffCombatTier;
+  behavior: StaffInvasionBehavior;
+  maxHp: number;
+  atk: number;
+  def: number;
+  moveSpeed: number;
+  engageRangePx: number;
+  attackCooldownMs: number;
+}
+
+export const STAFF_ROLE_COMBAT_SPECS: Readonly<Record<StaffRoleId, StaffRoleCombatSpec>> = {
+  clerk_woman: {
+    roleId: 'clerk_woman',
+    label: '事務員',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 32,
+    atk: 3,
+    def: 2,
+    moveSpeed: 30,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  clerk_man: {
+    roleId: 'clerk_man',
+    label: '文書員',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 34,
+    atk: 4,
+    def: 3,
+    moveSpeed: 30,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  researcher: {
+    roleId: 'researcher',
+    label: '研究員',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 36,
+    atk: 4,
+    def: 3,
+    moveSpeed: 28,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  medic: {
+    roleId: 'medic',
+    label: '醫護員',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 38,
+    atk: 3,
+    def: 4,
+    moveSpeed: 32,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  engineer: {
+    roleId: 'engineer',
+    label: '技師',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 44,
+    atk: 7,
+    def: 5,
+    moveSpeed: 30,
+    engageRangePx: 0,
+    attackCooldownMs: 1300,
+  },
+  worker: {
+    roleId: 'worker',
+    label: '作業員',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 45,
+    atk: 7,
+    def: 6,
+    moveSpeed: 31,
+    engageRangePx: 0,
+    attackCooldownMs: 1300,
+  },
+  cook: {
+    roleId: 'cook',
+    label: '廚師',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 36,
+    atk: 4,
+    def: 3,
+    moveSpeed: 29,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  janitor: {
+    roleId: 'janitor',
+    label: '清潔員',
+    tier: 'civilian',
+    behavior: 'flee',
+    maxHp: 34,
+    atk: 4,
+    def: 3,
+    moveSpeed: 30,
+    engageRangePx: 0,
+    attackCooldownMs: 1400,
+  },
+  guard: {
+    roleId: 'guard',
+    label: '基地警衛',
+    tier: 'security',
+    behavior: 'engage',
+    maxHp: 82,
+    atk: 22,
+    def: 14,
+    moveSpeed: 38,
+    engageRangePx: 105,
+    attackCooldownMs: 900,
+  },
+  soldier_man: {
+    roleId: 'soldier_man',
+    label: '步槍兵',
+    tier: 'security',
+    behavior: 'engage',
+    maxHp: 90,
+    atk: 26,
+    def: 15,
+    moveSpeed: 40,
+    engageRangePx: 120,
+    attackCooldownMs: 820,
+  },
+  soldier_woman: {
+    roleId: 'soldier_woman',
+    label: '突擊女兵',
+    tier: 'security',
+    behavior: 'engage',
+    maxHp: 88,
+    atk: 27,
+    def: 14,
+    moveSpeed: 42,
+    engageRangePx: 120,
+    attackCooldownMs: 800,
+  },
+  hero: {
+    roleId: 'hero',
+    label: '英雄戰士',
+    tier: 'hero',
+    behavior: 'engage',
+    maxHp: 130,
+    atk: 48,
+    def: 28,
+    moveSpeed: 54,
+    engageRangePx: 140,
+    attackCooldownMs: 650,
+  },
+};
+
+export function getStaffCombatSpec(roleId: StaffRoleId): StaffRoleCombatSpec {
+  return STAFF_ROLE_COMBAT_SPECS[roleId];
+}
+
+export function getUnitCombatTier(category: UnitCategory): StaffCombatTier {
+  if (category === 'hero' || category === 'commander') return 'hero';
+  return 'civilian';
 }

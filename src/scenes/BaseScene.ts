@@ -17,6 +17,24 @@ import {
   TrapId,
   TurretId,
 } from '../data/rooms';
+import {
+  getStaffCombatSpec,
+  R1_HERO_UNITS,
+  R1_VILLAIN_UNITS,
+  STAFF_COMBAT_TIERS,
+  StaffCombatTier,
+  StaffInvasionBehavior,
+  StaffRoleId,
+} from '../data/units';
+import {
+  AmbientStaffRole,
+  getR1HeroSheetFrame,
+  getR1VillainSheetFrame,
+  LegacyStaffRoleKey,
+  R1_HEROES_SHEET_KEY,
+  R1_VILLAINS_SHEET_KEY,
+  resolveStaffSpriteVisual,
+} from '../graphics/rosterSprites';
 import { audioSystem } from '../systems/audioSystem';
 import { ECONOMY_LIMITS, EconomySystem } from '../systems/economy';
 import { EnemyAISystem, MissionClearScore } from '../systems/enemyAI';
@@ -167,19 +185,22 @@ const ROOM_SHORT_LABEL: Record<RoomId, string> = {
   hangar: '格納',
 };
 
-const ROOM_WORK_EMOTE: Record<RoomId, string> = {
-  command: '📡',
-  power: '⚡',
-  research: '🔬',
-  factory: '🔧',
-  warehouse: '📦',
-  security: '🛡',
-  rest: '☕',
-  medical: '💊',
-  granary: '🌾',
-  interrogation: '🚨',
-  aux_power: '🔋',
-  hangar: '🤖',
+const ROOM_WORK_INDICATOR: Record<
+  RoomId,
+  { color: number; kind: 'pulse' | 'spark' | 'cross' | 'gear' }
+> = {
+  command: { color: PALETTE_HEX.CYBER_CYAN, kind: 'pulse' },
+  power: { color: PALETTE_HEX.GOLD_BRIGHT, kind: 'spark' },
+  research: { color: PALETTE_HEX.CYBER_CYAN, kind: 'pulse' },
+  factory: { color: PALETTE_HEX.AMBER_ORANGE, kind: 'gear' },
+  warehouse: { color: PALETTE_HEX.SILVER_MIST, kind: 'gear' },
+  security: { color: PALETTE_HEX.EMERALD_GREEN, kind: 'pulse' },
+  rest: { color: PALETTE_HEX.EMERALD_GREEN, kind: 'cross' },
+  medical: { color: PALETTE_HEX.CRIMSON_RED, kind: 'cross' },
+  granary: { color: PALETTE_HEX.GOLD_BRIGHT, kind: 'gear' },
+  interrogation: { color: PALETTE_HEX.CRIMSON_RED, kind: 'spark' },
+  aux_power: { color: PALETTE_HEX.GOLD_BRIGHT, kind: 'spark' },
+  hangar: { color: PALETTE_HEX.ROYAL_PURPLE, kind: 'gear' },
 };
 
 /** 路線 A 統一工業像素畫風房間（全部 12/12 間房統一接入！） */
@@ -198,6 +219,89 @@ const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'aux_power',
 ]);
 
+/** LIVELY BASE：地下動態人員效能上限與各房型專屬人員配置 */
+const MAX_AMBIENT_STAFF = 16;
+
+const ROOM_STAFF_ROLES: Readonly<Record<RoomId, readonly AmbientStaffRole[]>> = {
+  command: ['clerk_woman', 'clerk_man'],
+  power: ['engineer', 'staff-worker'],
+  research: ['staff-scientist', 'clerk_woman', 'clerk_man'],
+  factory: ['engineer', 'staff-worker'],
+  warehouse: ['janitor', 'staff-worker', 'clerk_man'],
+  security: ['soldier_man', 'soldier_woman', 'staff-guard'],
+  rest: ['cook', 'clerk_woman', 'janitor'],
+  medical: ['medic', 'staff-scientist'],
+  granary: ['cook', 'clerk_man'],
+  interrogation: ['soldier_woman', 'staff-guard'],
+  aux_power: ['engineer', 'staff-worker'],
+  hangar: ['engineer', 'staff-worker', 'soldier_man'],
+};
+
+function ambientRoleToStaffRoleId(role: AmbientStaffRole): StaffRoleId {
+  switch (role) {
+    case 'staff-worker':
+      return 'worker';
+    case 'staff-scientist':
+      return 'researcher';
+    case 'staff-guard':
+      return 'guard';
+    default:
+      return role;
+  }
+}
+
+export interface UndergroundInvaderTarget {
+  id: string;
+  x: number;
+  ty: number;
+  hp: number;
+  maxHp: number;
+  atk: number;
+}
+
+export interface AmbientStaffCombatSnapshot {
+  roleKey: AmbientStaffRole;
+  combatRoleId: StaffRoleId;
+  tier: StaffCombatTier;
+  behavior: StaffInvasionBehavior;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  ty: number;
+  x: number;
+  reaction: 'ambient' | 'flee' | 'engage';
+}
+
+interface AmbientStaffAgent {
+  sprite: Phaser.GameObjects.Sprite;
+  shadow: Phaser.GameObjects.Image;
+  roleKey: AmbientStaffRole;
+  combatRoleId: StaffRoleId;
+  legacyRole: LegacyStaffRoleKey;
+  isVarietySheet: boolean;
+  useLegacyAiSheet: boolean;
+  combatTier: StaffCombatTier;
+  behavior: StaffInvasionBehavior;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  engageRangePx: number;
+  attackCooldownMs: number;
+  attackTimerMs: number;
+  homeRoomId: number | null;
+  ty: number;
+  dir: 1 | -1;
+  speed: number;
+  pauseMs: number;
+  emoteCooldownMs: number;
+  bobPhase: number;
+  baseScaleX: number;
+  baseScaleY: number;
+  reaction: 'ambient' | 'flee' | 'engage';
+}
+
 const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
   dept_store: '百貨',
   farm: '農田',
@@ -213,6 +317,16 @@ const TURRET_SHORT_LABEL: Record<TurretId, string> = {
   drill_bomb: '鑽地',
   shield: '防護',
 };
+
+/** Segment 5 綜合戰鬥特效表影格索引（fx-combat-sheet.png, 6x 192x192） */
+const FX_COMBAT_FRAME = {
+  ENERGY_ORB: 0,
+  MUZZLE_FLASH: 1,
+  MISSILE: 2,
+  STEAM_PUFF: 3,
+  SCORCH_DECAL: 4,
+  SPARK_BURST: 5,
+} as const;
 
 /**
  * BaseScene：完整版（T0–T13 全系統整合：含巨大兵器＋格納庫、粒子特效、4 格像素動畫、WebAudio SFX、過場橫幅與存讀檔）。
@@ -236,20 +350,29 @@ export class BaseScene extends Phaser.Scene {
 
   private tileSprites: Phaser.GameObjects.Image[][] = [];
   private structureSprites: (Phaser.GameObjects.Image | null)[][] = [];
+  private undergroundPropSprites: (Phaser.GameObjects.Image | null)[][] = [];
+  private geologyBlendGraphics!: Phaser.GameObjects.Graphics;
+  private excavationEdgeGraphics!: Phaser.GameObjects.Graphics;
   private surfaceBgLayer!: Phaser.GameObjects.Container;
+  private surfaceSkyTile: Phaser.GameObjects.TileSprite | null = null;
   private surfaceObjectLayer!: Phaser.GameObjects.Container;
   private roomVisualLayer!: Phaser.GameObjects.Container;
   private staffLayer!: Phaser.GameObjects.Container;
   private surfaceBattleLayer!: Phaser.GameObjects.Container;
+  private battleHpGraphics!: Phaser.GameObjects.Graphics;
   private liveBattleActive = false;
   private liveWaveIsMidBoss = false;
   private lowHpAlertShown = false;
   private turretFireCooldowns: number[] = [];
+  private turretSprites: Array<{ img: Phaser.GameObjects.Image; baseX: number } | null> = [];
+  private lastShakeAtMs = 0;
   private liveEnemies: Array<{
     sprite: Phaser.GameObjects.Sprite;
     shadow: Phaser.GameObjects.Image;
     name: string;
     isGiant: boolean;
+    isR1Villain: boolean;
+    flying: boolean;
     hp: number;
     maxHp: number;
     atk: number;
@@ -263,6 +386,9 @@ export class BaseScene extends Phaser.Scene {
     id: string;
     name: string;
     isWolverine: boolean;
+    isR1Hero: boolean;
+    flying: boolean;
+    isMelee: boolean;
     hp: number;
     maxHp: number;
     atk: number;
@@ -278,11 +404,14 @@ export class BaseScene extends Phaser.Scene {
     damage: number;
     explosive: boolean;
     lifeMs: number;
+    kind?: 'missile' | 'orb' | 'tracer';
+    smokeAccumMs?: number;
   }> = [];
   private liveJet: {
     sprite: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
     dir: 1 | -1;
     fireCooldownMs: number;
+    divingMs: number;
   } | null = null;
   private liveHeroMech: {
     sprite: Phaser.GameObjects.Sprite;
@@ -293,16 +422,8 @@ export class BaseScene extends Phaser.Scene {
     atk: number;
     fireCooldownMs: number;
   } | null = null;
-  private ambientStaff: Array<{
-    sprite: Phaser.GameObjects.Sprite;
-    shadow: Phaser.GameObjects.Image;
-    roleKey: string;
-    ty: number;
-    dir: 1 | -1;
-    speed: number;
-    pauseMs: number;
-    emoteCooldownMs: number;
-  }> = [];
+  private ambientStaff: AmbientStaffAgent[] = [];
+  private undergroundInvaders: UndergroundInvaderTarget[] = [];
   private lastFarmVisualSig = -1;
   private viewingSurface = false;
 
@@ -373,8 +494,12 @@ export class BaseScene extends Phaser.Scene {
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
+    this.undergroundInvaders = [];
     this.turretFireCooldowns = [];
+    this.turretSprites = [];
+    this.lastShakeAtMs = 0;
     this.lastHoverCoord = null;
+    this.surfaceSkyTile = null;
 
     const opName = this.faction === 'evil' ? '通訊員・黑咲' : '通訊員・小嵐';
     this.lastMessage = `${opName}：【${mission.title}】開始！${mission.briefing}`;
@@ -412,6 +537,7 @@ export class BaseScene extends Phaser.Scene {
 
     this.surfaceBattleLayer = this.add.container(0, 0);
     this.surfaceBattleLayer.setDepth(4900);
+    this.battleHpGraphics = this.add.graphics().setDepth(9530);
 
     this.createMarkers();
     this.createTestUnit();
@@ -436,6 +562,13 @@ export class BaseScene extends Phaser.Scene {
       if (this.cursors.right.isDown || this.wasd.d.isDown) cam.scrollX += panSpeed;
       if (this.cursors.up.isDown || this.wasd.w.isDown) cam.scrollY -= panSpeed;
       if (this.cursors.down.isDown || this.wasd.s.isDown) cam.scrollY += panSpeed;
+    }
+
+    if (this.surfaceSkyTile) {
+      const worldCenterX =
+        this.mapOriginX + (this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH) / 2;
+      const camCenterX = cam.scrollX + cam.width / 2;
+      this.surfaceSkyTile.tilePositionX = -(camCenterX - worldCenterX) * 0.12;
     }
 
     if (
@@ -703,10 +836,11 @@ export class BaseScene extends Phaser.Scene {
         const currTile = this.mapSystem.tiles[ty]?.[tx];
         if (savedTile && currTile) {
           Object.assign(currTile, savedTile);
-          this.refreshTileVisual(tx, ty);
+          this.refreshTileVisual(tx, ty, true);
         }
       }
     }
+    this.rebuildExcavationEdgeShadows();
     this.mapSystem.hasSpecialDevice = data.map.hasSpecialDevice;
     this.mapSystem.elevatorCount = data.map.elevatorCount;
     this.mapSystem.treasuresFound = data.map.treasuresFound;
@@ -715,6 +849,7 @@ export class BaseScene extends Phaser.Scene {
     this.roomSystem.traps.splice(0, this.roomSystem.traps.length, ...(data.traps ?? []));
     this.roomSystem.recomputePower(this.mapSystem);
     this.rebuildRoomVisuals();
+    this.syncAmbientStaffPopulation();
 
     this.facilitySystem.surface = data.surface ? [...data.surface] : [];
     this.facilitySystem.turrets = data.turrets ? [...data.turrets] : [];
@@ -1125,15 +1260,240 @@ export class BaseScene extends Phaser.Scene {
   private getGeologyTextureKey(geology: GeologyType): string {
     switch (geology) {
       case 'soft':
-        return this.textures.exists('tile-art-soft') ? 'tile-art-soft' : 'tile-soft';
+        return this.textures.exists('tile-art-soft-rich')
+          ? 'tile-art-soft-rich'
+          : this.textures.exists('tile-art-soft-dark')
+            ? 'tile-art-soft-dark'
+            : this.textures.exists('tile-art-soft')
+              ? 'tile-art-soft'
+              : 'tile-soft';
       case 'hard':
-        return this.textures.exists('tile-art-hard') ? 'tile-art-hard' : 'tile-hard';
+        return this.textures.exists('tile-art-hard-rich')
+          ? 'tile-art-hard-rich'
+          : this.textures.exists('tile-art-hard-dark')
+            ? 'tile-art-hard-dark'
+            : this.textures.exists('tile-art-hard')
+              ? 'tile-art-hard'
+              : 'tile-hard';
       case 'rock':
-        return this.textures.exists('tile-art-rock') ? 'tile-art-rock' : 'tile-rock';
+        return this.textures.exists('tile-art-rock-rich')
+          ? 'tile-art-rock-rich'
+          : this.textures.exists('tile-art-rock-dark')
+            ? 'tile-art-rock-dark'
+            : this.textures.exists('tile-art-rock')
+              ? 'tile-art-rock'
+              : 'tile-rock';
       case 'bedrock':
-        return this.textures.exists('tile-art-bedrock') ? 'tile-art-bedrock' : 'tile-bedrock';
+        return this.textures.exists('tile-art-bedrock-rich')
+          ? 'tile-art-bedrock-rich'
+          : this.textures.exists('tile-art-bedrock-dark')
+            ? 'tile-art-bedrock-dark'
+            : this.textures.exists('tile-art-bedrock')
+              ? 'tile-art-bedrock'
+              : 'tile-bedrock';
       case 'excavated':
         return 'tile-excavated';
+    }
+  }
+
+  private resolveStructureVisual(
+    structure: StructureType,
+    tx: number,
+    ty: number
+  ): { key: string; frame?: string; flipX: boolean } {
+    if (structure === 'corridor') {
+      if (this.textures.exists('struct-art-corridor')) {
+        const tex = this.textures.get('struct-art-corridor');
+        return tex.has('clean')
+          ? { key: 'struct-art-corridor', frame: 'clean', flipX: false }
+          : { key: 'struct-art-corridor', flipX: false };
+      }
+      return { key: 'struct-corridor', flipX: false };
+    }
+
+    if (structure === 'stairs') {
+      if (this.textures.exists('struct-art-stairs')) {
+        const tex = this.textures.get('struct-art-stairs');
+        const aboveStairs = this.mapSystem.getTile(tx, ty - 1)?.structure === 'stairs';
+        const belowStairs = this.mapSystem.getTile(tx, ty + 1)?.structure === 'stairs';
+        let flipX = false;
+        if (aboveStairs || belowStairs) {
+          flipX = ty % 2 === 1;
+        } else {
+          const upperLeftOpen = this.mapSystem.getTile(tx - 1, ty - 1)?.geology === 'excavated';
+          const upperRightOpen = this.mapSystem.getTile(tx + 1, ty - 1)?.geology === 'excavated';
+          flipX = upperLeftOpen && !upperRightOpen;
+        }
+        return tex.has('clean')
+          ? { key: 'struct-art-stairs', frame: 'clean', flipX }
+          : { key: 'struct-art-stairs', flipX };
+      }
+      return { key: 'struct-stairs', flipX: false };
+    }
+
+    if (structure === 'elevator') {
+      if (this.textures.exists('struct-art-elevator')) {
+        const tex = this.textures.get('struct-art-elevator');
+        const aboveElev = this.mapSystem.getTile(tx, ty - 1)?.structure === 'elevator';
+        const belowElev = this.mapSystem.getTile(tx, ty + 1)?.structure === 'elevator';
+        const desiredFrame = !aboveElev && belowElev
+          ? 'shaft-top'
+          : aboveElev && belowElev
+            ? 'shaft-mid'
+            : aboveElev && !belowElev
+              ? 'shaft-bot'
+              : 'cabin';
+        return tex.has(desiredFrame)
+          ? { key: 'struct-art-elevator', frame: desiredFrame, flipX: false }
+          : { key: 'struct-art-elevator', flipX: false };
+      }
+      return { key: 'struct-elevator', flipX: false };
+    }
+
+    return { key: `struct-${structure}`, flipX: false };
+  }
+
+  private applyStructureSpriteVisual(
+    sprite: Phaser.GameObjects.Image,
+    structure: StructureType,
+    tx: number,
+    ty: number
+  ): void {
+    const spec = this.resolveStructureVisual(structure, tx, ty);
+    if (spec.frame !== undefined) {
+      sprite.setTexture(spec.key, spec.frame);
+    } else {
+      sprite.setTexture(spec.key);
+    }
+    sprite.setFlipX(spec.flipX);
+    sprite.setDisplaySize(
+      GAME_CONSTANTS.CROSS_TILE_WIDTH,
+      GAME_CONSTANTS.CROSS_TILE_HEIGHT
+    );
+  }
+
+  private rebuildExcavationEdgeShadows(): void {
+    if (!this.excavationEdgeGraphics) return;
+    const g = this.excavationEdgeGraphics;
+    g.clear();
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const baseOx = this.mapOriginX;
+    const baseOy = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT;
+
+    for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
+      for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
+        const tile = this.mapSystem.getTile(tx, ty);
+        if (!tile || tile.geology !== 'excavated') continue;
+
+        const x = baseOx + tx * tw;
+        const y = baseOy + ty * th;
+        const topTile = this.mapSystem.getTile(tx, ty - 1);
+        const bottomTile = this.mapSystem.getTile(tx, ty + 1);
+        const leftTile = this.mapSystem.getTile(tx - 1, ty);
+        const rightTile = this.mapSystem.getTile(tx + 1, ty);
+
+        // 僅在「已開挖空間 ↔ 未開挖泥岩」交界畫上深暗凹槽陰影與細鋼邊，令基地從深色泥層跳出
+        if (topTile && topTile.geology !== 'excavated') {
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
+          g.fillRect(x, y - 4, tw, 4);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
+          g.fillRect(x, y - 1, tw, 2);
+          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
+          g.fillRect(x, y + 1, tw, 1);
+        }
+        if (bottomTile && bottomTile.geology !== 'excavated') {
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
+          g.fillRect(x, y + th, tw, 4);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
+          g.fillRect(x, y + th - 1, tw, 2);
+          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
+          g.fillRect(x, y + th - 2, tw, 1);
+        }
+        if (leftTile && leftTile.geology !== 'excavated') {
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
+          g.fillRect(x - 4, y, 4, th);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
+          g.fillRect(x - 1, y, 2, th);
+          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
+          g.fillRect(x + 1, y, 1, th);
+        }
+        if (rightTile && rightTile.geology !== 'excavated') {
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
+          g.fillRect(x + tw, y, 4, th);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
+          g.fillRect(x + tw - 1, y, 2, th);
+          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
+          g.fillRect(x + tw - 2, y, 1, th);
+        }
+      }
+    }
+
+    this.rebuildGeologyBoundaryShading();
+  }
+
+  private hashCell(tx: number, ty: number, salt = 0): number {
+    let h = (tx * 374761393 + ty * 668265263 + salt * 1442695041) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+
+  private getDepthGeologyTint(tx: number, ty: number): number {
+    const t = Phaser.Math.Clamp(ty / Math.max(1, this.mapSystem.height - 1), 0, 1);
+    const micro = (this.hashCell(tx, ty, 3) % 13) - 6;
+    const r = Phaser.Math.Clamp(Math.round(Phaser.Math.Linear(255, 148, t)) + micro, 0, 255);
+    const g = Phaser.Math.Clamp(Math.round(Phaser.Math.Linear(250, 158, t)) + micro, 0, 255);
+    const b = Phaser.Math.Clamp(Math.round(Phaser.Math.Linear(242, 192, t)) + micro, 0, 255);
+    return (r << 16) | (g << 8) | b;
+  }
+
+  /**
+   * 柔化未開挖地質層之間嘅方格接縫，並以微弱橫向地層陰影強化剖面層次（唔影響已開挖邊界辨識）
+   */
+  private rebuildGeologyBoundaryShading(): void {
+    if (!this.geologyBlendGraphics) return;
+    const g = this.geologyBlendGraphics;
+    g.clear();
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const baseOx = this.mapOriginX;
+    const baseOy = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT;
+
+    for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
+      for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
+        const tile = this.mapSystem.getTile(tx, ty);
+        if (!tile || tile.geology === 'excavated') continue;
+
+        const x = baseOx + tx * tw;
+        const y = baseOy + ty * th;
+
+        const rightTile = this.mapSystem.getTile(tx + 1, ty);
+        if (rightTile && rightTile.geology !== 'excavated' && rightTile.geology !== tile.geology) {
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.16);
+          g.fillRect(x + tw - 3, y, 6, th);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.24);
+          g.fillRect(x + tw - 1, y, 2, th);
+        }
+
+        const bottomTile = this.mapSystem.getTile(tx, ty + 1);
+        if (bottomTile && bottomTile.geology !== 'excavated' && bottomTile.geology !== tile.geology) {
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.16);
+          g.fillRect(x, y + th - 3, tw, 6);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.24);
+          g.fillRect(x, y + th - 1, tw, 2);
+        }
+
+        // 每 3 層喺未開挖地層加上微弱橫向地層陰影，強化沉積帶層次感
+        if (ty > 1 && ty % 3 === 0) {
+          const aboveTile = this.mapSystem.getTile(tx, ty - 1);
+          if (aboveTile && aboveTile.geology !== 'excavated') {
+            g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.1);
+            g.fillRect(x, y - 2, tw, 4);
+          }
+        }
+      }
     }
   }
 
@@ -1143,24 +1503,121 @@ export class BaseScene extends Phaser.Scene {
     tx: number,
     ty: number
   ): void {
-    sprite.setDisplaySize(
-      GAME_CONSTANTS.CROSS_TILE_WIDTH,
-      GAME_CONSTANTS.CROSS_TILE_HEIGHT
-    );
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     if (geology === 'excavated') {
+      sprite.setDisplaySize(tw, th);
       sprite.setFlip(false, false);
       sprite.setAngle(0);
+      sprite.clearTint();
+      return;
+    }
+
+    const isRichSubTiled =
+      sprite.texture.key.endsWith('-rich') && sprite.texture.has('sub-0-0');
+    if (isRichSubTiled) {
+      if (geology === 'rock' || geology === 'bedrock') {
+        // 3×3 巨型區塊鏡像無縫平鋪（6×6 週期），消除重複感與格線
+        const blockX = Math.floor(tx / 3);
+        const blockY = Math.floor(ty / 3);
+        const flipX = (blockX & 1) === 1;
+        const flipY = (blockY & 1) === 1;
+        const col = flipX ? 2 - (tx % 3) : tx % 3;
+        const row = flipY ? 2 - (ty % 3) : ty % 3;
+        sprite.setFrame(`sub-${col}-${row}`);
+        sprite.setFlip(flipX, flipY);
+      } else {
+        // 軟土／硬土保留垂直方向（樹根與沉積層自然朝向），橫向跨層錯位＋鏡像無縫平鋪
+        const blockY = Math.floor(ty / 3);
+        const txShifted = tx + blockY * 2;
+        const blockX = Math.floor(txShifted / 3);
+        const flipX = (blockX & 1) === 1;
+        const col = flipX ? 2 - (txShifted % 3) : txShifted % 3;
+        const row = ty % 3;
+        sprite.setFrame(`sub-${col}-${row}`);
+        sprite.setFlip(flipX, false);
+      }
     } else {
-      // 決定性翻轉打破相鄰地質磚重複接縫（保持像素對齊）
+      // Fallback 舊版地質磚：決定性翻轉打破相鄰重複接縫
       const hash = (tx * 7 + ty * 13) & 3;
       sprite.setFlip((hash & 1) === 1, (hash & 2) === 2);
-      sprite.setAngle(0);
     }
+
+    // 1px 微重疊消除高縮放下的地質格細縫（setFrame 後再設尺寸）
+    sprite.setDisplaySize(tw + 2, th + 2);
+    sprite.setAngle(0);
+    sprite.setTint(this.getDepthGeologyTint(tx, ty));
   }
 
   /**
-   * 地面帶背景（天空＋像素雲＋遠景剪影＋草地／表土分界線＋地下層數標尺）
-   * 嚴格使用 PALETTE_HEX 16 色色板。
+   * 喺未開挖泥岩格上決定性散布低密度地下裝飾（約 8% 格），置於房間／結構／單位之下；
+   * 淺層偏重樹根／水晶／菇，深層偏重化石／石板／巨岩。
+   */
+  private syncUndergroundPropAt(tx: number, ty: number): void {
+    const existing = this.undergroundPropSprites[ty]?.[tx] ?? null;
+    if (existing) {
+      existing.destroy();
+      if (this.undergroundPropSprites[ty]) this.undergroundPropSprites[ty][tx] = null;
+    }
+
+    if (!this.textures.exists('underground-props-sheet')) return;
+    if (tx <= 0 || tx >= this.mapSystem.width - 1 || ty <= 0) return;
+
+    const tileData = this.mapSystem.getTile(tx, ty);
+    if (!tileData || tileData.geology === 'excavated' || tileData.structure !== 'none') return;
+    if (this.roomSystem.getRoomAt(tx, ty)) return;
+
+    if (this.hashCell(tx, ty, 11) % 100 >= 8) return;
+
+    let pool: readonly number[];
+    if (tileData.geology === 'soft' || ty <= 7) {
+      pool = [2, 2, 3, 3, 7, 1, 5];
+    } else if (tileData.geology === 'bedrock' || ty >= 16) {
+      pool = [4, 4, 6, 6, 0, 3, 5];
+    } else {
+      pool = [1, 3, 4, 0, 6, 5, 7];
+    }
+    const frame = pool[this.hashCell(tx, ty, 19) % pool.length]!;
+
+    const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const sizePx = 34 + (this.hashCell(tx, ty, 23) % 15);
+    const jitterX = (this.hashCell(tx, ty, 37) % 19) - 9;
+    const jitterY =
+      frame === 2
+        ? -6 - (this.hashCell(tx, ty, 53) % 6)
+        : (this.hashCell(tx, ty, 53) % 17) - 8;
+    const flipX = (this.hashCell(tx, ty, 71) & 1) === 1;
+
+    const prop = this.add.image(
+      pos.x + jitterX,
+      pos.y + jitterY,
+      'underground-props-sheet',
+      frame
+    );
+    prop.setOrigin(0.5, 0.5);
+    prop.setDisplaySize(sizePx, sizePx);
+    prop.setFlipX(flipX);
+    prop.setDepth(1350);
+    if (frame === 3) {
+      prop.setTint(this.getDepthGeologyTint(tx, Math.floor(ty * 0.5)));
+      prop.setAlpha(0.94);
+    } else {
+      prop.setTint(this.getDepthGeologyTint(tx, ty));
+      prop.setAlpha(0.88);
+    }
+
+    if (this.undergroundPropSprites[ty]) {
+      this.undergroundPropSprites[ty][tx] = prop;
+    }
+  }
+
+  private getSurfaceGroundY(): number {
+    return this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+  }
+
+  /**
+   * 地面帶背景（日景晴空＋橫向視差＋草皮／表土剖面過渡條＋地下層數標尺）
+   * 保留舊版夜空背景與程式草皮條作為 fallback。
    */
   private buildSurfaceBackdrop(): void {
     this.surfaceBgLayer = this.add.container(0, 0);
@@ -1173,8 +1630,15 @@ export class BaseScene extends Phaser.Scene {
     const ox = this.mapOriginX;
     const oy = this.mapOriginY;
 
-    const hasBgArt = this.textures.exists('bg-sky-mountain-city');
-    if (hasBgArt) {
+    const hasDaylightSky = this.textures.exists('bg-sky-daylight');
+    const hasLegacyBg = this.textures.exists('bg-sky-mountain-city');
+    const hasBgArt = hasDaylightSky || hasLegacyBg;
+    if (hasDaylightSky) {
+      this.surfaceSkyTile = this.add
+        .tileSprite(ox, oy, totalW, surfH, 'bg-sky-daylight')
+        .setOrigin(0, 0);
+      this.surfaceBgLayer.add(this.surfaceSkyTile);
+    } else if (hasLegacyBg) {
       const bgImg = this.add
         .image(ox, oy, 'bg-sky-mountain-city')
         .setOrigin(0, 0)
@@ -1238,42 +1702,36 @@ export class BaseScene extends Phaser.Scene {
       );
     }
 
-    // 沉實地面草皮與厚表土層（地上／地下清晰分界）
-    g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 0.85);
-    g.fillRect(ox, oy + surfH - 16, totalW, 5);
-    g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
-    g.fillRect(ox, oy + surfH - 11, totalW, 5);
-    g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
-    g.fillRect(ox, oy + surfH - 6, totalW, 4);
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-    g.fillRect(ox, oy + surfH - 2, totalW, 2);
+    const hasGroundTile = this.textures.exists('tile-surface-ground');
+    if (hasGroundTile) {
+      // 地表草皮／表土剖面過渡條（1024x72 以 0.5x NEAREST 橫向平鋪，高 35px 裁去底緣 2px 雜邊；
+      // 置於 depth 1500：覆蓋地質磚接縫，同時低於入口豎井結構 2000 與地上建築 3500）
+      this.add
+        .tileSprite(ox, oy + surfH - 16, totalW, 35, 'tile-surface-ground')
+        .setOrigin(0, 0)
+        .setTileScale(0.5, 0.5)
+        .setDepth(1500);
+      // 底緣微暗泥土過渡陰影，令深棕表土自然融入地下地質層
+      const groundBlend = this.add.graphics().setDepth(1501);
+      groundBlend.fillStyle(PALETTE_HEX.EARTH_DARK, 0.45);
+      groundBlend.fillRect(ox, oy + surfH + 17, totalW, 3);
+    } else {
+      // Fallback：舊版 16px 沉實地面草皮與厚表土條
+      g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 0.85);
+      g.fillRect(ox, oy + surfH - 16, totalW, 5);
+      g.fillStyle(PALETTE_HEX.EARTH_MID, 1);
+      g.fillRect(ox, oy + surfH - 11, totalW, 5);
+      g.fillStyle(PALETTE_HEX.EARTH_DARK, 1);
+      g.fillRect(ox, oy + surfH - 6, totalW, 4);
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(ox, oy + surfH - 2, totalW, 2);
+    }
 
     // 基地整體外框線
     const totalH = surfH + this.mapSystem.height * th;
     g.lineStyle(2, PALETTE_HEX.STEEL_GRAY, 1);
     g.strokeRect(ox - 1, oy - 1, totalW + 2, totalH + 2);
     this.surfaceBgLayer.add(g);
-
-    // 地面分區標示（隨寬闊地圖自動置中）
-    const centerTx = Math.floor(this.mapSystem.width / 2);
-    const tagStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontFamily: '"Microsoft JhengHei", "PingFang HK", sans-serif',
-      fontSize: '12px',
-      color: PALETTE.PURE_WHITE,
-      backgroundColor: PALETTE.DEEP_NAVY,
-      padding: { x: 6, y: 2 },
-    };
-    const leftTag = this.add.text(ox + tw * (centerTx - 6.5), oy + 8, '▲ 地上偽裝設施區 (上限10)', tagStyle).setOrigin(0.5, 0);
-    const midTag = this.add.text(ox + tw * centerTx, oy + 8, '▼ 秘密基地入口', {
-      ...tagStyle,
-      color: PALETTE.GOLD_BRIGHT,
-    }).setOrigin(0.5, 0);
-    const rightTag = this.add.text(ox + tw * (centerTx + 6.5), oy + 8, '▲ 地上防禦砲台區 (上限10)', tagStyle).setOrigin(0.5, 0);
-    [leftTag, midTag, rightTag].forEach((t) => {
-      t.setResolution(2);
-      t.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
-    });
-    this.surfaceBgLayer.add([leftTag, midTag, rightTag]);
 
     // 地下樓層深度標尺（B1–B22，畫喺左側剛石邊界上）
     const floorLayer = this.add.container(0, 0);
@@ -1297,10 +1755,11 @@ export class BaseScene extends Phaser.Scene {
    */
   private rebuildSurfaceVisuals(): void {
     this.surfaceObjectLayer.removeAll(true);
+    this.turretSprites = [];
 
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
-    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+    const groundY = this.getSurfaceGroundY();
 
     // 組合所有地上偽裝設施（FacilitySystem.surface + EconomySystem 農田／建造中農田）
     const surfaceEntries: Array<{ type: SurfaceFacilityId; constructing: boolean }> = [];
@@ -1330,7 +1789,7 @@ export class BaseScene extends Phaser.Scene {
           ? this.add
               .image(ox + (tx + 0.5) * tw, groundY + 2, 'surf-decor-sheet', tx % 3)
               .setOrigin(0.5, 1)
-              .setDisplaySize(64, 88)
+              .setDisplaySize(44, 56)
           : this.add
               .image(ox + (tx + 0.5) * tw, groundY, `surf-empty-${tx % 3}`)
               .setOrigin(0.5, 1)
@@ -1355,20 +1814,24 @@ export class BaseScene extends Phaser.Scene {
         const badgeText = entry.constructing
           ? `${SURFACE_SHORT_LABEL[entry.type]}*`
           : SURFACE_SHORT_LABEL[entry.type];
-        const lbl = this.add.text(cx, groundY + 1, badgeText, {
-          fontFamily: 'monospace',
-          fontSize: '10px',
-          color: entry.constructing ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE,
-          backgroundColor: PALETTE.VOID_BLACK,
-          padding: { x: 3, y: 0 },
-        }).setOrigin(0.5, 0);
+        const lbl = this.add
+          .text(cx, groundY + 4, badgeText, {
+            fontFamily: 'monospace',
+            fontSize: '8px',
+            color: entry.constructing ? PALETTE.GOLD_BRIGHT : PALETTE.SILVER_MIST,
+            backgroundColor: 'rgba(11, 16, 32, 0.52)',
+            padding: { x: 2, y: 0 },
+          })
+          .setOrigin(0.5, 0)
+          .setAlpha(entry.constructing ? 0.9 : 0.72)
+          .setResolution(2);
         this.surfaceObjectLayer.add([img, lbl]);
       } else {
         const decor = hasDecorSheet
           ? this.add
               .image(cx, groundY + 2, 'surf-decor-sheet', slot % 3)
               .setOrigin(0.5, 1)
-              .setDisplaySize(64, 88)
+              .setDisplaySize(44, 56)
           : this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1).setScale(surfScale);
         this.surfaceObjectLayer.add(decor);
       }
@@ -1391,20 +1854,26 @@ export class BaseScene extends Phaser.Scene {
         const img = hasAi
           ? this.add.image(cx, groundY + 2, aiKey).setOrigin(0.5, 1).setDisplaySize(76, 76)
           : this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
-        const lbl = this.add.text(cx, groundY + 1, TURRET_SHORT_LABEL[turret.type], {
-          fontFamily: 'monospace',
-          fontSize: '10px',
-          color: PALETTE.CYBER_CYAN,
-          backgroundColor: PALETTE.VOID_BLACK,
-          padding: { x: 3, y: 0 },
-        }).setOrigin(0.5, 0);
+        const lbl = this.add
+          .text(cx, groundY + 4, TURRET_SHORT_LABEL[turret.type], {
+            fontFamily: 'monospace',
+            fontSize: '8px',
+            color: PALETTE.CYBER_CYAN,
+            backgroundColor: 'rgba(11, 16, 32, 0.52)',
+            padding: { x: 2, y: 0 },
+          })
+          .setOrigin(0.5, 0)
+          .setAlpha(0.72)
+          .setResolution(2);
         this.surfaceObjectLayer.add([img, lbl]);
+        this.turretSprites[slot] = { img, baseX: cx };
       } else {
+        this.turretSprites[slot] = null;
         const decor = hasDecorSheet
           ? this.add
               .image(cx, groundY + 2, 'surf-decor-sheet', (slot + 1) % 3)
               .setOrigin(0.5, 1)
-              .setDisplaySize(64, 88)
+              .setDisplaySize(44, 56)
           : this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1).setScale(surfScale);
         this.surfaceObjectLayer.add(decor);
       }
@@ -1414,9 +1883,12 @@ export class BaseScene extends Phaser.Scene {
   private buildCrossSectionMap(): void {
     this.tileSprites = [];
     this.structureSprites = [];
+    this.undergroundPropSprites = [];
     for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
       const spriteRow: Phaser.GameObjects.Image[] = [];
       const structRow: (Phaser.GameObjects.Image | null)[] = [];
+      const propRow: (Phaser.GameObjects.Image | null)[] = [];
+      this.undergroundPropSprites.push(propRow);
       for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
         const tileData = this.mapSystem.getTile(tx, ty);
         const geology = tileData?.geology ?? 'bedrock';
@@ -1431,20 +1903,37 @@ export class BaseScene extends Phaser.Scene {
         sprite.setDepth(1000 + ty);
         spriteRow.push(sprite);
         if (tileData && tileData.structure !== 'none') {
-          const structImg = this.add.image(pos.x, pos.y, `struct-${tileData.structure}`);
+          const spec = this.resolveStructureVisual(tileData.structure, tx, ty);
+          const structImg =
+            spec.frame !== undefined
+              ? this.add.image(pos.x, pos.y, spec.key, spec.frame)
+              : this.add.image(pos.x, pos.y, spec.key);
           structImg.setOrigin(0.5, 0.5);
+          structImg.setFlipX(spec.flipX);
+          structImg.setDisplaySize(
+            GAME_CONSTANTS.CROSS_TILE_WIDTH,
+            GAME_CONSTANTS.CROSS_TILE_HEIGHT
+          );
           structImg.setDepth(2000 + ty);
           structRow.push(structImg);
         } else {
           structRow.push(null);
         }
+        propRow.push(null);
+        this.syncUndergroundPropAt(tx, ty);
       }
       this.tileSprites.push(spriteRow);
       this.structureSprites.push(structRow);
     }
+
+    this.geologyBlendGraphics = this.add.graphics();
+    this.geologyBlendGraphics.setDepth(1200);
+    this.excavationEdgeGraphics = this.add.graphics();
+    this.excavationEdgeGraphics.setDepth(4050);
+    this.rebuildExcavationEdgeShadows();
   }
 
-  private refreshTileVisual(tx: number, ty: number): void {
+  private refreshTileVisual(tx: number, ty: number, skipNeighborSync = false): void {
     const tileData = this.mapSystem.getTile(tx, ty);
     const sprite = this.tileSprites[ty]?.[tx];
     if (!tileData || !sprite) return;
@@ -1457,18 +1946,35 @@ export class BaseScene extends Phaser.Scene {
         existingStruct.destroy();
         if (this.structureSprites[ty]) this.structureSprites[ty][tx] = null;
       }
-      return;
-    }
-
-    const structKey = `struct-${tileData.structure}`;
-    if (existingStruct) {
-      existingStruct.setTexture(structKey);
+    } else if (existingStruct) {
+      this.applyStructureSpriteVisual(existingStruct, tileData.structure, tx, ty);
     } else {
       const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
-      const structImg = this.add.image(pos.x, pos.y, structKey);
+      const spec = this.resolveStructureVisual(tileData.structure, tx, ty);
+      const structImg =
+        spec.frame !== undefined
+          ? this.add.image(pos.x, pos.y, spec.key, spec.frame)
+          : this.add.image(pos.x, pos.y, spec.key);
       structImg.setOrigin(0.5, 0.5);
+      structImg.setFlipX(spec.flipX);
+      structImg.setDisplaySize(
+        GAME_CONSTANTS.CROSS_TILE_WIDTH,
+        GAME_CONSTANTS.CROSS_TILE_HEIGHT
+      );
       structImg.setDepth(2000 + ty);
       if (this.structureSprites[ty]) this.structureSprites[ty][tx] = structImg;
+    }
+    this.syncUndergroundPropAt(tx, ty);
+
+    if (!skipNeighborSync) {
+      // 同步上下相鄰電梯井節段與轉折樓梯朝向，並重繪開挖邊緣陰影
+      for (const ny of [ty - 1, ty + 1]) {
+        const neighbor = this.mapSystem.getTile(tx, ny);
+        if (neighbor && (neighbor.structure === 'elevator' || neighbor.structure === 'stairs')) {
+          this.refreshTileVisual(tx, ny, true);
+        }
+      }
+      this.rebuildExcavationEdgeShadows();
     }
   }
 
@@ -1495,14 +2001,32 @@ export class BaseScene extends Phaser.Scene {
         const centerY =
           this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * th + boxH / 2;
 
-        // 格納庫專用：自動向上鋪設貫通至地表嘅「巨型垂直發射井」（兩側暖黃誘導燈）
-        if (room.type === 'hangar' && this.textures.exists('hangar-launch-shaft')) {
+        // 格納庫專用：自動向上鋪設貫通至地表嘅「巨型垂直發射井」（優先使用新工業像素素材，保留程式 fallback）
+        const hasArtShaft = this.textures.exists('hangar-art-launch-shaft');
+        const hasFallbackShaft = this.textures.exists('hangar-launch-shaft');
+        if (room.type === 'hangar' && (hasArtShaft || hasFallbackShaft)) {
+          const shaftTexKey = hasArtShaft ? 'hangar-art-launch-shaft' : 'hangar-launch-shaft';
+          const shaftFrame =
+            hasArtShaft && this.textures.get(shaftTexKey).has('segment') ? 'segment' : undefined;
           for (let sy = 0; sy < room.ty; sy += 1) {
             const shaftY =
               this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + sy * th + th / 2;
-            const shaftImg = this.add.image(centerX, shaftY, 'hangar-launch-shaft');
+            const shaftImg =
+              shaftFrame !== undefined
+                ? this.add.image(centerX, shaftY, shaftTexKey, shaftFrame)
+                : this.add.image(centerX, shaftY, shaftTexKey);
             shaftImg.setOrigin(0.5, 0.5);
+            shaftImg.setDisplaySize(boxW, th);
             this.roomVisualLayer.add(shaftImg);
+          }
+          if (room.ty > 0) {
+            const shaftTotalH = room.ty * th;
+            const shaftTopY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT;
+            const shaftOutline = this.add
+              .rectangle(centerX, shaftTopY + shaftTotalH / 2, boxW + 2, shaftTotalH)
+              .setOrigin(0.5, 0.5)
+              .setStrokeStyle(2, PALETTE_HEX.VOID_BLACK, 0.72);
+            this.roomVisualLayer.add(shaftOutline);
           }
           // 地表隱藏發射井裝甲邊框
           const hatchY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 12;
@@ -1512,16 +2036,28 @@ export class BaseScene extends Phaser.Scene {
           this.roomVisualLayer.add(hatchRim);
         }
 
-        // 路線 A 統一無泥邊房間圖：按房間實際長方形貼滿顯示（零黑邊、零裁走重點）
-        const img = this.add.image(centerX, centerY, artKey);
+        // 路線 A 統一無泥邊房間圖：3×1 司令室使用裁切影格避免橫向壓扁，其餘按房間實際長方形貼滿顯示
+        const useCommandWideFrame =
+          room.type === 'command' &&
+          room.width === 3 &&
+          room.height === 1 &&
+          this.textures.get(artKey).has('wide-3x1');
+        const img = useCommandWideFrame
+          ? this.add.image(centerX, centerY, artKey, 'wide-3x1')
+          : this.add.image(centerX, centerY, artKey);
         img.setOrigin(0.5, 0.5);
         img.setDisplaySize(boxW, boxH);
         this.roomVisualLayer.add(img);
 
-        // 細鋼構外框線，與相鄰走廊樓板無縫銜接
+        // 深暗外框陰影＋細鋼構邊線，令房間由深沉泥層中清晰跳出並與相鄰走廊銜接
+        const shadowFrame = this.add.rectangle(centerX, centerY, boxW + 2, boxH + 2);
+        shadowFrame.setOrigin(0.5, 0.5);
+        shadowFrame.setStrokeStyle(2, PALETTE_HEX.VOID_BLACK, 0.72);
+        this.roomVisualLayer.add(shadowFrame);
+
         const frame = this.add.rectangle(centerX, centerY, boxW - 1, boxH - 1);
         frame.setOrigin(0.5, 0.5);
-        frame.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.9);
+        frame.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
         this.roomVisualLayer.add(frame);
       }
 
@@ -1564,31 +2100,39 @@ export class BaseScene extends Phaser.Scene {
       );
 
       let badge = ROOM_SHORT_LABEL[room.type];
-      let color: string = PALETTE.PURE_WHITE;
+      let color: string = PALETTE.SILVER_MIST;
+      let isAlertState = false;
       if (room.status === 'constructing') {
         badge = `${badge} ${room.remainingBuildHours.toFixed(1)}h`;
         color = PALETTE.GOLD_BRIGHT;
+        isAlertState = true;
       } else if (room.status === 'unpowered') {
         badge = `${badge}[停電]`;
         color = PALETTE.CRIMSON_RED;
+        isAlertState = true;
       } else if (room.hp < room.maxHp) {
         badge = `${badge} ${room.hp}%`;
         color = PALETTE.AMBER_ORANGE;
+        isAlertState = true;
       }
 
-      // AI 圖像房間將短 label 擺喺頂部細字 overlay，保留畫面主體清晰可見
-      const labelY = useAiArt
-        ? this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * GAME_CONSTANTS.CROSS_TILE_HEIGHT + 7
-        : midPos.y;
-      const label = this.add.text(midPos.x, labelY, badge, {
-        fontFamily: 'monospace',
-        fontSize: useAiArt ? '9px' : '10px',
-        color,
-        backgroundColor: PALETTE.VOID_BLACK,
-        padding: { x: 2, y: 0 },
-      });
-      label.setOrigin(0.5, 0.5);
-      if (useAiArt) label.setAlpha(0.88);
+      // AI 圖像房間改用低調左上微徽章，不壓蓋畫面主體；異常狀態才提高對比
+      const roomTopY =
+        this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+      const roomLeftX = this.mapOriginX + room.tx * GAME_CONSTANTS.CROSS_TILE_WIDTH;
+      const labelX = useAiArt && !isAlertState ? roomLeftX + 4 : midPos.x;
+      const labelY = useAiArt ? roomTopY + (isAlertState ? 6 : 3) : midPos.y;
+      const label = this.add
+        .text(labelX, labelY, badge, {
+          fontFamily: 'monospace',
+          fontSize: useAiArt ? '8px' : '9px',
+          color,
+          backgroundColor: isAlertState ? 'rgba(11, 16, 32, 0.78)' : 'rgba(11, 16, 32, 0.45)',
+          padding: { x: 2, y: 0 },
+        })
+        .setOrigin(useAiArt && !isAlertState ? 0 : 0.5, useAiArt && !isAlertState ? 0 : 0.5)
+        .setAlpha(isAlertState ? 0.92 : useAiArt ? 0.62 : 0.85)
+        .setResolution(2);
       this.roomVisualLayer.add(label);
     }
   }
@@ -1625,122 +2169,453 @@ export class BaseScene extends Phaser.Scene {
     this.staffLayer.removeAll(true);
     this.ambientStaff = [];
 
-    const roles = ['staff-worker', 'staff-scientist', 'staff-guard'];
-    const floors = [1, 1, 2, 2, 1, 2];
+    const starterRoles: readonly AmbientStaffRole[] = [
+      'clerk_woman',
+      'staff-scientist',
+      'engineer',
+      'soldier_man',
+      'cook',
+      'janitor',
+      'staff-guard',
+    ];
+    const floors = [1, 1, 2, 2, 1, 2, 1];
     const centerTx = Math.floor(this.mapSystem.width / 2);
-    const cols = [centerTx - 2, centerTx + 1, centerTx - 2, centerTx + 1, centerTx - 1, centerTx];
+    const cols = [
+      centerTx - 2,
+      centerTx + 1,
+      centerTx - 2,
+      centerTx + 1,
+      centerTx - 1,
+      centerTx,
+      centerTx + 1,
+    ];
     for (let i = 0; i < floors.length; i += 1) {
       const ty = floors[i]!;
-      const tx = cols[i]!;
-      this.addAmbientStaffMember(tx, ty, roles[i % roles.length]!, i);
+      const desiredTx = cols[i]!;
+      const tx = this.mapSystem.canWalkOn(desiredTx, ty) ? desiredTx : centerTx;
+      const role = starterRoles[i % starterRoles.length]!;
+      this.addAmbientStaffMember(tx, ty, role, i, null);
     }
+
+    this.syncAmbientStaffPopulation();
   }
 
-  private addAmbientStaffMember(tx: number, ty: number, roleKey: string, seedIdx: number): void {
+  private addAmbientStaffMember(
+    tx: number,
+    ty: number,
+    roleKey: AmbientStaffRole,
+    seedIdx: number,
+    homeRoomId: number | null = null
+  ): void {
+    if (this.ambientStaff.length >= MAX_AMBIENT_STAFF) return;
+
     const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
     const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
-    const x = pos.x + (seedIdx % 2 === 0 ? -14 : 14);
+    const x = pos.x + (seedIdx % 2 === 0 ? -12 : 12);
 
-    const sheetKey = `${roleKey}-sheet`;
-    const useAiSheet = this.textures.exists(sheetKey);
-    const shadow = this.add.image(x, floorY + 1, 'unit-shadow').setOrigin(0.5, 0.5).setScale(0.9);
-    const spr = useAiSheet
-      ? this.add.sprite(x, floorY, sheetKey, 0).setOrigin(0.5, 1).setDisplaySize(46, 46)
-      : this.add.sprite(x, floorY, `${roleKey}-0`).setOrigin(0.5, 1).setScale(1.35);
-    spr.play(useAiSheet ? `${roleKey}-ai-walk` : `${roleKey}-walk`);
+    const visual = resolveStaffSpriteVisual(this.textures, roleKey);
+    const combatRoleId = ambientRoleToStaffRoleId(roleKey);
+    const combatSpec = getStaffCombatSpec(combatRoleId);
+
+    const shadow = this.add
+      .image(x, floorY + 1, 'unit-shadow')
+      .setOrigin(0.5, 0.5)
+      .setScale(0.9);
+    const spr =
+      visual.isVarietySheet || visual.useLegacyAiSheet
+        ? this.add
+            .sprite(x, floorY, visual.textureKey, visual.frame)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(46, 46)
+        : this.add
+            .sprite(x, floorY, visual.textureKey, visual.frame)
+            .setOrigin(0.5, 1)
+            .setScale(1.35);
+
+    if (!visual.isVarietySheet) {
+      const walkKey = visual.useLegacyAiSheet
+        ? `${visual.legacyRole}-ai-walk`
+        : `${visual.legacyRole}-walk`;
+      if (this.anims.exists(walkKey)) {
+        spr.play(walkKey);
+      }
+    }
     this.staffLayer.add([shadow, spr]);
 
+    const speedJitter = (seedIdx % 3) * 4 - 2;
     this.ambientStaff.push({
       sprite: spr,
       shadow,
       roleKey,
+      combatRoleId,
+      legacyRole: visual.legacyRole,
+      isVarietySheet: visual.isVarietySheet,
+      useLegacyAiSheet: visual.useLegacyAiSheet,
+      combatTier: combatSpec.tier,
+      behavior: combatSpec.behavior,
+      hp: combatSpec.maxHp,
+      maxHp: combatSpec.maxHp,
+      atk: combatSpec.atk,
+      def: combatSpec.def,
+      engageRangePx: combatSpec.engageRangePx,
+      attackCooldownMs: combatSpec.attackCooldownMs,
+      attackTimerMs: 0,
+      homeRoomId,
       ty,
       dir: seedIdx % 2 === 0 ? 1 : -1,
-      speed: 28 + (seedIdx % 3) * 8,
-      pauseMs: (seedIdx % 4) * 350,
-      emoteCooldownMs: 2500 + (seedIdx % 5) * 900,
+      speed: Math.max(22, combatSpec.moveSpeed + speedJitter),
+      pauseMs: (seedIdx % 4) * 400,
+      emoteCooldownMs: 4200 + (seedIdx % 5) * 1200,
+      bobPhase: seedIdx * 1.37,
+      baseScaleX: spr.scaleX,
+      baseScaleY: spr.scaleY,
+      reaction: 'ambient',
     });
   }
 
   /**
-   * 隨基地擴建動態增加人手（上限 12 名），等新起好嘅房間同樓層都有人工作
+   * 隨基地擴建動態增加各房型專屬人手（效能安全上限 MAX_AMBIENT_STAFF），
+   * 研究室=研究員/事務員、保健室=醫護、工場=技師/作業員、糧庫/保養=廚師/事務員、保安=士兵/警衛、司令=事務員。
    */
   private syncAmbientStaffPopulation(): void {
-    const targetCount = Math.min(12, 6 + this.roomSystem.rooms.length);
+    const targetCount = Math.min(MAX_AMBIENT_STAFF, 7 + this.roomSystem.rooms.length);
     if (this.ambientStaff.length >= targetCount) return;
 
-    const roles = ['staff-worker', 'staff-scientist', 'staff-guard'];
+    // 第一輪：確保每間已建成房間至少有 1 名對應職種人員
     for (const room of this.roomSystem.rooms) {
       if (this.ambientStaff.length >= targetCount) break;
-      const hasStaffOnFloor = this.ambientStaff.some((a) => a.ty === room.ty);
-      if (!hasStaffOnFloor && this.mapSystem.canWalkOn(room.tx, room.ty)) {
-        const role =
-          room.type === 'research' || room.type === 'medical'
-            ? 'staff-scientist'
-            : room.type === 'security' || room.type === 'command'
-              ? 'staff-guard'
-              : roles[this.ambientStaff.length % roles.length]!;
-        this.addAmbientStaffMember(room.tx, room.ty, role, this.ambientStaff.length);
-      }
+      if (room.status === 'constructing') continue;
+      const alreadyAssigned = this.ambientStaff.some((a) => a.homeRoomId === room.id);
+      if (alreadyAssigned) continue;
+      if (!this.mapSystem.canWalkOn(room.tx, room.ty)) continue;
+
+      const pool = ROOM_STAFF_ROLES[room.type];
+      const role = pool[(room.id + this.ambientStaff.length) % pool.length]!;
+      const spawnTx =
+        room.width > 1 && this.mapSystem.canWalkOn(room.tx + 1, room.ty)
+          ? room.tx + (room.id % room.width)
+          : room.tx;
+      this.addAmbientStaffMember(spawnTx, room.ty, role, this.ambientStaff.length, room.id);
+    }
+
+    // 第二輪：若仍有空間，為關鍵房間補第 2 名互補人員（例如研究室補文書員、保安室補女兵/警衛）
+    for (const room of this.roomSystem.rooms) {
+      if (this.ambientStaff.length >= targetCount) break;
+      if (room.status === 'constructing') continue;
+      const roomStaffCount = this.ambientStaff.filter((a) => a.homeRoomId === room.id).length;
+      if (roomStaffCount >= 2) continue;
+      if (!this.mapSystem.canWalkOn(room.tx, room.ty)) continue;
+
+      const pool = ROOM_STAFF_ROLES[room.type];
+      const role = pool[(room.id + roomStaffCount) % pool.length]!;
+      this.addAmbientStaffMember(room.tx, room.ty, role, this.ambientStaff.length, room.id);
     }
   }
 
-  private spawnStaffEmote(x: number, y: number, symbol: string): void {
-    const bubble = this.add
-      .text(x, y - 34, symbol, {
-        fontFamily: 'monospace',
-        fontSize: '12px',
-        color: PALETTE.GOLD_BRIGHT,
-        backgroundColor: PALETTE.VOID_BLACK,
-        padding: { x: 2, y: 1 },
-      })
-      .setOrigin(0.5, 1)
-      .setDepth(9200);
+  /**
+   * 地下入侵戰鬥掛鉤：註冊當前地底入侵者列表，文職自動撤離、警衛／士兵於走廊主動迎擊。
+   */
+  public setUndergroundInvaders(invaders: UndergroundInvaderTarget[]): void {
+    this.undergroundInvaders = invaders;
+  }
+
+  public clearUndergroundInvaders(): void {
+    this.undergroundInvaders = [];
+    for (const agent of this.ambientStaff) {
+      agent.reaction = 'ambient';
+      agent.sprite.setAngle(0);
+    }
+  }
+
+  public getAmbientStaffCombatSnapshot(): AmbientStaffCombatSnapshot[] {
+    return this.ambientStaff.map((a) => ({
+      roleKey: a.roleKey,
+      combatRoleId: a.combatRoleId,
+      tier: a.combatTier,
+      behavior: a.behavior,
+      hp: a.hp,
+      maxHp: a.maxHp,
+      atk: a.atk,
+      def: a.def,
+      ty: a.ty,
+      x: a.sprite.x,
+      reaction: a.reaction,
+    }));
+  }
+
+  private spawnStaffEmote(x: number, y: number, roomType: RoomId): void {
+    const spec = ROOM_WORK_INDICATOR[roomType];
+    const g = this.add.graphics({ x, y: y - 42 }).setDepth(9200);
+    // 10x10 像素風狀態微標（無系統 Emoji，嚴格使用 16 色色板）
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.85);
+    g.fillRect(-5, -5, 10, 10);
+    g.lineStyle(1, PALETTE_HEX.SLATE_BLUE, 0.9);
+    g.strokeRect(-5, -5, 10, 10);
+    g.fillStyle(spec.color, 1);
+    if (spec.kind === 'cross') {
+      g.fillRect(-1, -3, 2, 6);
+      g.fillRect(-3, -1, 6, 2);
+    } else if (spec.kind === 'spark') {
+      g.fillRect(0, -3, 2, 3);
+      g.fillRect(-2, -1, 4, 2);
+      g.fillRect(-2, 1, 2, 2);
+    } else if (spec.kind === 'pulse') {
+      g.fillRect(-3, 1, 2, 2);
+      g.fillRect(-1, -1, 2, 4);
+      g.fillRect(1, -3, 2, 6);
+    } else {
+      g.fillRect(-2, -2, 4, 4);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.9);
+      g.fillRect(-1, -1, 2, 2);
+    }
+
     this.tweens.add({
-      targets: bubble,
-      y: y - 50,
+      targets: g,
+      y: y - 56,
       alpha: 0,
-      duration: 1100,
+      duration: 950,
       ease: 'Cubic.easeOut',
-      onComplete: () => bubble.destroy(),
+      onComplete: () => g.destroy(),
     });
+  }
+
+  private spawnStaffStatusIcon(x: number, y: number, kind: 'flee' | 'engage' | 'chat'): void {
+    const g = this.add.graphics({ x, y: y - 44 }).setDepth(9210);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.88);
+    g.fillRect(-5, -5, 10, 9);
+    g.fillRect(-1, 4, 2, 2);
+    const borderColor =
+      kind === 'engage'
+        ? PALETTE_HEX.CRIMSON_RED
+        : kind === 'flee'
+          ? PALETTE_HEX.AMBER_ORANGE
+          : PALETTE_HEX.CYBER_CYAN;
+    g.lineStyle(1, borderColor, 0.95);
+    g.strokeRect(-5, -5, 10, 9);
+
+    if (kind === 'flee') {
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(-1, -3, 2, 4);
+      g.fillRect(-1, 2, 2, 1);
+    } else if (kind === 'engage') {
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(-3, -1, 6, 1);
+      g.fillRect(-1, -3, 1, 5);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(-1, -1, 2, 2);
+    } else {
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(-3, -1, 1, 1);
+      g.fillRect(0, -1, 1, 1);
+      g.fillRect(3, -1, 1, 1);
+    }
+
+    this.tweens.add({
+      targets: g,
+      y: y - 58,
+      alpha: 0,
+      duration: 900,
+      ease: 'Cubic.easeOut',
+      onComplete: () => g.destroy(),
+    });
+  }
+
+  private applyStaffWalkVisual(agent: AmbientStaffAgent, floorY: number, speedScale: number): void {
+    if (agent.isVarietySheet) {
+      const hop = Math.abs(Math.sin(this.time.now * 0.011 * speedScale + agent.bobPhase)) * 2.4;
+      agent.sprite.y = floorY - hop;
+      agent.sprite.setScale(agent.baseScaleX, agent.baseScaleY);
+      agent.sprite.setAngle(agent.dir * 2.5);
+    } else {
+      const walkAnim = agent.useLegacyAiSheet
+        ? `${agent.legacyRole}-ai-walk`
+        : `${agent.legacyRole}-walk`;
+      if (agent.sprite.anims.currentAnim?.key !== walkAnim && this.anims.exists(walkAnim)) {
+        agent.sprite.play(walkAnim);
+      }
+      agent.sprite.y = floorY;
+      agent.sprite.setAngle(0);
+    }
+    agent.shadow.setPosition(agent.sprite.x, floorY + 1);
+  }
+
+  private applyStaffIdleVisual(agent: AmbientStaffAgent, floorY: number): void {
+    agent.sprite.setAngle(0);
+    if (agent.isVarietySheet) {
+      const wave = Math.sin(this.time.now * 0.0038 + agent.bobPhase);
+      const bobY = wave > 0.35 ? -1 : 0;
+      const breathe = wave * 0.025;
+      agent.sprite.y = floorY + bobY;
+      agent.sprite.setScale(
+        agent.baseScaleX * (1 - breathe * 0.5),
+        agent.baseScaleY * (1 + breathe)
+      );
+    } else if (agent.useLegacyAiSheet) {
+      const workAnim = `${agent.legacyRole}-ai-work`;
+      if (agent.sprite.anims.currentAnim?.key !== workAnim && this.anims.exists(workAnim)) {
+        agent.sprite.play(workAnim);
+      }
+      agent.sprite.y = floorY;
+    } else {
+      if (agent.sprite.anims.isPlaying) {
+        agent.sprite.stop();
+        agent.sprite.setTexture(`${agent.legacyRole}-0`);
+      }
+      const bob = Math.sin(this.time.now * 0.012 + agent.bobPhase) > 0.5 ? -1 : 0;
+      agent.sprite.y = floorY + bob;
+    }
+    agent.shadow.setPosition(agent.sprite.x, floorY + 1);
+  }
+
+  /**
+   * 執行地底入侵／地面警報下嘅人員反應（文職撤離、警衛／士兵迎擊）。
+   * 回傳 true 代表此幀已由戰鬥／撤離邏輯接管。
+   */
+  private updateStaffInvasionReaction(
+    agent: AmbientStaffAgent,
+    delta: number,
+    dt: number,
+    floorY: number,
+    tw: number
+  ): boolean {
+    agent.attackTimerMs = Math.max(0, agent.attackTimerMs - delta);
+
+    // 1. 地底走廊入侵者掛鉤（若已有入侵者於同樓層）
+    if (this.undergroundInvaders.length > 0) {
+      let nearest: UndergroundInvaderTarget | null = null;
+      let nearestDist = Infinity;
+      for (const inv of this.undergroundInvaders) {
+        if (inv.hp <= 0 || inv.ty !== agent.ty) continue;
+        const d = Math.abs(inv.x - agent.sprite.x);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearest = inv;
+        }
+      }
+
+      if (nearest && nearestDist <= 260) {
+        if (agent.behavior === 'flee') {
+          agent.reaction = 'flee';
+          const awayDir: 1 | -1 = nearest.x >= agent.sprite.x ? -1 : 1;
+          agent.dir = awayDir;
+          const fleeSpeed = agent.speed * STAFF_COMBAT_TIERS[agent.combatTier].fleeSpeedMultiplier;
+          const nextX = agent.sprite.x + awayDir * fleeSpeed * dt;
+          const nextTx = Math.floor((nextX + awayDir * 14 - this.mapOriginX) / tw);
+          if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+            agent.sprite.x = nextX;
+            agent.sprite.setFlipX(awayDir < 0);
+            this.applyStaffWalkVisual(agent, floorY, 1.45);
+          } else {
+            this.applyStaffIdleVisual(agent, floorY);
+          }
+          if (agent.emoteCooldownMs <= 0) {
+            this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'flee');
+            agent.emoteCooldownMs = 4500 + this.rng() * 2500;
+          }
+          return true;
+        }
+
+        // 士兵／警衛於走廊主動迎擊入侵者
+        agent.reaction = 'engage';
+        const faceDir: 1 | -1 = nearest.x >= agent.sprite.x ? 1 : -1;
+        agent.dir = faceDir;
+        agent.sprite.setFlipX(faceDir < 0);
+        if (nearestDist > agent.engageRangePx) {
+          const nextX = agent.sprite.x + faceDir * agent.speed * 1.25 * dt;
+          const nextTx = Math.floor((nextX + faceDir * 14 - this.mapOriginX) / tw);
+          if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+            agent.sprite.x = nextX;
+            this.applyStaffWalkVisual(agent, floorY, 1.25);
+          } else {
+            this.applyStaffIdleVisual(agent, floorY);
+          }
+        } else {
+          this.applyStaffIdleVisual(agent, floorY);
+          if (agent.attackTimerMs <= 0) {
+            agent.attackTimerMs = agent.attackCooldownMs;
+            nearest.hp = Math.max(0, nearest.hp - agent.atk);
+            this.spawnMuzzleFlash(agent.sprite.x + faceDir * 14, floorY - 24, faceDir, 0.14);
+            this.spawnSparkBurst(nearest.x, floorY - 22, false);
+            this.game.events.emit('underground:staffEngage', {
+              roleKey: agent.roleKey,
+              tier: agent.combatTier,
+              targetId: nearest.id,
+              damage: agent.atk,
+            });
+            if (agent.emoteCooldownMs <= 0) {
+              this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'engage');
+              agent.emoteCooldownMs = 5000 + this.rng() * 2500;
+            }
+          }
+        }
+        return true;
+      }
+    }
+
+    // 2. 地面受襲警報反應（不影響地面即時戰邏輯）：上層文職避開入口豎井、警衛向入口警戒
+    if (this.liveBattleActive && agent.ty <= 2) {
+      const entranceX = this.mapOriginX + Math.floor(this.mapSystem.width / 2) * tw;
+      const distToShaft = Math.abs(agent.sprite.x - entranceX);
+      if (agent.behavior === 'flee' && distToShaft < 150) {
+        agent.reaction = 'flee';
+        const awayDir: 1 | -1 = agent.sprite.x >= entranceX ? 1 : -1;
+        agent.dir = awayDir;
+        const fleeSpeed = agent.speed * STAFF_COMBAT_TIERS.civilian.fleeSpeedMultiplier;
+        const nextX = agent.sprite.x + awayDir * fleeSpeed * dt;
+        const nextTx = Math.floor((nextX + awayDir * 14 - this.mapOriginX) / tw);
+        if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+          agent.sprite.x = nextX;
+          agent.sprite.setFlipX(awayDir < 0);
+          this.applyStaffWalkVisual(agent, floorY, 1.35);
+          if (agent.emoteCooldownMs <= 0) {
+            this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'flee');
+            agent.emoteCooldownMs = 6500 + this.rng() * 3500;
+          }
+          return true;
+        }
+      } else if (agent.behavior === 'engage' && distToShaft > 48 && distToShaft < 260) {
+        agent.reaction = 'engage';
+        const toShaftDir: 1 | -1 = entranceX >= agent.sprite.x ? 1 : -1;
+        agent.dir = toShaftDir;
+        const nextX = agent.sprite.x + toShaftDir * agent.speed * 1.2 * dt;
+        const nextTx = Math.floor((nextX + toShaftDir * 14 - this.mapOriginX) / tw);
+        if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+          agent.sprite.x = nextX;
+          agent.sprite.setFlipX(toShaftDir < 0);
+          this.applyStaffWalkVisual(agent, floorY, 1.2);
+          if (agent.emoteCooldownMs <= 0) {
+            this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'engage');
+            agent.emoteCooldownMs = 7000 + this.rng() * 3500;
+          }
+          return true;
+        }
+      }
+    }
+
+    agent.reaction = 'ambient';
+    return false;
   }
 
   private updateAmbientStaff(delta: number): void {
     const dt = delta / 1000;
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     for (const agent of this.ambientStaff) {
+      if (!agent.sprite.visible) continue;
       agent.emoteCooldownMs = Math.max(0, agent.emoteCooldownMs - delta);
 
-      const useAiSheet = this.textures.exists(`${agent.roleKey}-sheet`);
-      const walkAnim = useAiSheet ? `${agent.roleKey}-ai-walk` : `${agent.roleKey}-walk`;
-      const workAnim = `${agent.roleKey}-ai-work`;
+      const floorY =
+        crossTileToWorld(12, agent.ty, this.mapOriginX, this.mapOriginY).y +
+        GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 -
+        5;
 
-      if (agent.pauseMs > 0) {
-        agent.pauseMs -= delta;
-        const floorY =
-          crossTileToWorld(12, agent.ty, this.mapOriginX, this.mapOriginY).y +
-          GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 -
-          5;
-        if (useAiSheet) {
-          if (agent.sprite.anims.currentAnim?.key !== workAnim) {
-            agent.sprite.play(workAnim);
-          }
-          agent.sprite.y = floorY;
-        } else {
-          if (agent.sprite.anims.isPlaying) {
-            agent.sprite.stop();
-            agent.sprite.setTexture(`${agent.roleKey}-0`);
-          }
-          const bob = Math.sin(this.time.now * 0.012 + agent.ty) > 0.5 ? -1 : 0;
-          agent.sprite.y = floorY + bob;
-        }
-        agent.shadow.setPosition(agent.sprite.x, floorY + 1);
+      if (this.updateStaffInvasionReaction(agent, delta, dt, floorY, tw)) {
         continue;
       }
 
-      if (agent.sprite.anims.currentAnim?.key !== walkAnim) {
-        agent.sprite.play(walkAnim);
+      if (agent.pauseMs > 0) {
+        agent.pauseMs -= delta;
+        this.applyStaffIdleVisual(agent, floorY);
+        continue;
       }
 
       const nextX = agent.sprite.x + agent.dir * agent.speed * dt;
@@ -1751,7 +2626,7 @@ export class BaseScene extends Phaser.Scene {
       if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
         agent.sprite.x = nextX;
         agent.sprite.setFlipX(agent.dir < 0);
-        agent.shadow.setPosition(nextX, agent.sprite.y + 1);
+        this.applyStaffWalkVisual(agent, floorY, 1);
 
         // 經過樓梯或電梯時有機會轉樓層
         const currTile = this.mapSystem.getTile(currTx, agent.ty);
@@ -1765,7 +2640,7 @@ export class BaseScene extends Phaser.Scene {
           if (this.mapSystem.canWalkOn(currTx, targetTy)) {
             agent.ty = targetTy;
             const newPos = crossTileToWorld(currTx, targetTy, this.mapOriginX, this.mapOriginY);
-            const newFloorY = newPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 6;
+            const newFloorY = newPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
             agent.sprite.setPosition(newPos.x, newFloorY);
             agent.shadow.setPosition(newPos.x, newFloorY + 1);
             agent.pauseMs = 350;
@@ -1773,19 +2648,24 @@ export class BaseScene extends Phaser.Scene {
           }
         }
 
-        // 喺房間入面偶爾停低做嘢＋彈出細小工作圖示
+        // 喺房間或走廊偶爾停低做嘢＋節制彈出像素狀態圖示
         if (this.rng() < 0.0055) {
-          agent.pauseMs = 1100 + this.rng() * 1500;
+          agent.pauseMs = 1200 + this.rng() * 1600;
           const room = this.roomSystem.getRoomAt(currTx, agent.ty);
-          if (room && agent.emoteCooldownMs <= 0) {
-            this.spawnStaffEmote(agent.sprite.x, agent.sprite.y, ROOM_WORK_EMOTE[room.type]);
-            agent.emoteCooldownMs = 4500 + this.rng() * 3500;
+          if (agent.emoteCooldownMs <= 0) {
+            if (room) {
+              this.spawnStaffEmote(agent.sprite.x, floorY, room.type);
+              agent.emoteCooldownMs = 6000 + this.rng() * 4500;
+            } else if (this.rng() < 0.35) {
+              this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'chat');
+              agent.emoteCooldownMs = 7500 + this.rng() * 4500;
+            }
           }
         }
       } else {
         agent.dir = agent.dir === 1 ? -1 : 1;
         agent.sprite.setFlipX(agent.dir < 0);
-        agent.pauseMs = 450 + this.rng() * 750;
+        agent.pauseMs = 550 + this.rng() * 850;
       }
     }
   }
@@ -2018,9 +2898,11 @@ export class BaseScene extends Phaser.Scene {
     squad: ReturnType<PersonnelSystem['getSquadMembers']>
   ): void {
     this.surfaceBattleLayer.removeAll(true);
+    this.battleHpGraphics.clear();
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
+    this.undergroundInvaders = [];
     this.liveJet = null;
     this.liveHeroMech = null;
     this.turretFireCooldowns = this.facilitySystem.turrets.map(() => 250);
@@ -2030,7 +2912,7 @@ export class BaseScene extends Phaser.Scene {
 
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
-    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+    const groundY = this.getSurfaceGroundY();
     const centerTx = Math.floor(this.mapSystem.width / 2);
     const entranceX = ox + centerTx * tw;
 
@@ -2049,19 +2931,19 @@ export class BaseScene extends Phaser.Scene {
       const shadow = this.add
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
-        .setScale(isGiant ? 1.8 : 0.95);
+        .setScale(isGiant ? 2.6 : 0.95);
       let spr: Phaser.GameObjects.Sprite;
       if (isGiant && hasEnemyMechSheet) {
         spr = this.add
           .sprite(spawnX, groundY, 'enemy-mech-sheet', 0)
           .setOrigin(0.5, 1)
-          .setDisplaySize(78, 84);
+          .setDisplaySize(120, 130);
         spr.play('enemy-mech-ai-walk');
       } else if (isGiant) {
         spr = this.add
           .sprite(spawnX, groundY, 'enemy-mech-0')
           .setOrigin(0.5, 1)
-          .setScale(1.35);
+          .setScale(2.2);
         spr.play('enemy-mech-walk');
       } else if (hasTrooperSheet) {
         spr = this.add
@@ -2083,6 +2965,8 @@ export class BaseScene extends Phaser.Scene {
         shadow,
         name: e.name,
         isGiant,
+        isR1Villain: false,
+        flying: false,
         hp: e.hp,
         maxHp: e.maxHp,
         atk: e.atk,
@@ -2092,41 +2976,176 @@ export class BaseScene extends Phaser.Scene {
       });
     });
 
+    // 1.1 ROSTER R1 邪派原創反派輪換增援（與既有步兵／機甲並肩進攻，原圖面向左不翻轉，保留程式貼圖 fallback）
+    if (R1_VILLAIN_UNITS.length > 0) {
+      const villainDef = R1_VILLAIN_UNITS[this.wavesCleared % R1_VILLAIN_UNITS.length];
+      if (villainDef) {
+        const vFrame = getR1VillainSheetFrame(villainDef.id);
+        const hasR1VillainsSheet = this.textures.exists(R1_VILLAINS_SHEET_KEY);
+        const isBossTyrant = villainDef.id === 'villain_v01';
+        const vIdx = wave.enemies.length;
+        const spawnX = ox + (centerTx + 9.5 + vIdx * 0.9) * tw;
+        const spawnY = villainDef.flying ? groundY - 14 : groundY;
+        const shadow = this.add
+          .image(spawnX, groundY + 1, 'unit-shadow')
+          .setOrigin(0.5, 0.5)
+          .setScale(isBossTyrant ? 1.35 : 1.05);
+
+        let vSpr: Phaser.GameObjects.Sprite;
+        if (hasR1VillainsSheet && vFrame !== undefined) {
+          const displaySize = isBossTyrant ? 66 : 56;
+          vSpr = this.add
+            .sprite(spawnX, spawnY, R1_VILLAINS_SHEET_KEY, vFrame)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(displaySize, displaySize);
+        } else if (this.textures.exists(`sprite-${villainDef.id}-walk-0`)) {
+          vSpr = this.add
+            .sprite(spawnX, spawnY, `sprite-${villainDef.id}-walk-0`)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(48, 48)
+            .setFlipX(true);
+          if (this.anims.exists(`${villainDef.id}-walk`)) {
+            vSpr.play(`${villainDef.id}-walk`);
+          }
+        } else if (hasTrooperSheet) {
+          vSpr = this.add
+            .sprite(spawnX, groundY, 'enemy-trooper-sheet', 0)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(trooperDisplayW, trooperDisplayH);
+          vSpr.play('enemy-trooper-ai-walk');
+        } else {
+          vSpr = this.add
+            .sprite(spawnX, groundY, 'enemy-trooper-0')
+            .setOrigin(0.5, 1)
+            .setScale(1.45);
+          vSpr.play('enemy-trooper-walk');
+        }
+        this.surfaceBattleLayer.add([shadow, vSpr]);
+
+        const vSpeed =
+          villainDef.speed === 'superfast' ? 62 : villainDef.speed === 'fast' ? 52 : 44;
+        this.liveEnemies.push({
+          sprite: vSpr,
+          shadow,
+          name: villainDef.name,
+          isGiant: false,
+          isR1Villain: true,
+          flying: villainDef.flying,
+          hp: villainDef.maxHp,
+          maxHp: villainDef.maxHp,
+          atk: villainDef.atk,
+          speed: vSpeed,
+          fireCooldownMs: 900 + vIdx * 320,
+          rangePx: villainDef.flying ? 195 : 165,
+        });
+      }
+    }
+
     // 2. 我方英雄由中央基地入口行出地面迎戰（第一位由金剛狼帶隊！）
     // 修正分身 bug：金剛狼同派出去迎戰嘅警衛離開地底基地，戰鬥結束先返入基地！
     if (this.testUnit) this.testUnit.setVisible(false);
     if (this.wolverineShadow) this.wolverineShadow.setVisible(false);
     let hiddenGuards = 0;
     for (const st of this.ambientStaff) {
-      if (st.roleKey === 'staff-guard' && hiddenGuards < 2) {
+      if (st.combatTier === 'security' && hiddenGuards < 2) {
         st.sprite.setVisible(false);
         st.shadow.setVisible(false);
         hiddenGuards += 1;
       }
     }
 
-    const activeDefs = squad.slice(0, 3);
+    // 優先派出已招募嘅 R1 原創英雄；若正義方尚未招募任何 R1 英雄，由輪換池支援 1 名 R1 原創英雄登場
+    const ownedR1Defs = squad.filter((u) => getR1HeroSheetFrame(u.id) !== undefined);
+    const otherSquadDefs = squad.filter((u) => getR1HeroSheetFrame(u.id) === undefined);
+    const activeDefs: Array<{
+      id: string;
+      name: string;
+      hp: number;
+      maxHp: number;
+      atk: number;
+      def: number;
+      flying: boolean;
+      speed: string;
+    }> = [...ownedR1Defs, ...otherSquadDefs].slice(0, 3);
+
+    if (this.faction === 'justice' && ownedR1Defs.length === 0 && R1_HERO_UNITS.length > 0) {
+      const guestHero = R1_HERO_UNITS[this.wavesCleared % R1_HERO_UNITS.length];
+      if (guestHero) {
+        const guestEntry = {
+          id: guestHero.id,
+          name: guestHero.name,
+          hp: guestHero.maxHp,
+          maxHp: guestHero.maxHp,
+          atk: guestHero.atk,
+          def: guestHero.def,
+          flying: guestHero.flying,
+          speed: guestHero.speed,
+        };
+        if (activeDefs.length >= 3) {
+          activeDefs[activeDefs.length - 1] = guestEntry;
+        } else {
+          activeDefs.push(guestEntry);
+        }
+      }
+    }
+
+    const hasR1HeroesSheet = this.textures.exists(R1_HEROES_SHEET_KEY);
     activeDefs.forEach((u, idx) => {
-      const isWolv = idx === 0 && this.textures.exists('wolverine-sheet');
+      const r1Frame = getR1HeroSheetFrame(u.id);
+      const isR1Hero = r1Frame !== undefined;
+      const isWolv = !isR1Hero && idx === 0 && this.textures.exists('wolverine-sheet');
       const spawnX = entranceX + 18 + idx * 34;
+      const spawnY = isR1Hero && u.flying ? groundY - 14 : groundY;
+      const isTankGolem = u.id === 'hero_h04' || u.id === 'hero_hulk';
       const shadow = this.add
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
-        .setScale(1.1);
-      const spr = isWolv
-        ? this.add.sprite(spawnX, groundY, 'wolverine-sheet', 0).setOrigin(0.5, 1).setDisplaySize(50, 50)
-        : this.add
-            .sprite(
-              spawnX,
-              groundY,
-              this.textures.exists('staff-guard-sheet') ? 'staff-guard-sheet' : 'staff-guard-0',
-              0
-            )
-            .setOrigin(0.5, 1)
-            .setDisplaySize(46, 46);
-      if (isWolv) spr.play('wolv-run');
-      else if (this.textures.exists('staff-guard-sheet')) spr.play('staff-guard-ai-walk');
+        .setScale(isTankGolem ? 1.4 : 1.1);
+
+      let spr: Phaser.GameObjects.Sprite;
+      if (isR1Hero && hasR1HeroesSheet && r1Frame !== undefined) {
+        const displaySize = isTankGolem ? 66 : 56;
+        spr = this.add
+          .sprite(spawnX, spawnY, R1_HEROES_SHEET_KEY, r1Frame)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(displaySize, displaySize);
+      } else if (isR1Hero && this.textures.exists(`sprite-${u.id}-walk-0`)) {
+        spr = this.add
+          .sprite(spawnX, spawnY, `sprite-${u.id}-walk-0`)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(48, 48);
+        if (this.anims.exists(`${u.id}-walk`)) {
+          spr.play(`${u.id}-walk`);
+        }
+      } else if (isWolv) {
+        spr = this.add
+          .sprite(spawnX, groundY, 'wolverine-sheet', 0)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(50, 50);
+        spr.play('wolv-run');
+      } else {
+        spr = this.add
+          .sprite(
+            spawnX,
+            groundY,
+            this.textures.exists('staff-guard-sheet') ? 'staff-guard-sheet' : 'staff-guard-0',
+            0
+          )
+          .setOrigin(0.5, 1)
+          .setDisplaySize(46, 46);
+        if (this.textures.exists('staff-guard-sheet')) spr.play('staff-guard-ai-walk');
+      }
       this.surfaceBattleLayer.add([shadow, spr]);
+
+      const isMeleeR1 =
+        isR1Hero && (r1Frame === 0 || r1Frame === 3 || r1Frame === 4);
+      const moveSpeed = isWolv
+        ? 68
+        : u.speed === 'superfast'
+          ? 76
+          : u.speed === 'fast'
+            ? 66
+            : 54;
 
       this.liveDefenders.push({
         sprite: spr,
@@ -2134,11 +3153,14 @@ export class BaseScene extends Phaser.Scene {
         id: u.id,
         name: isWolv ? '金剛狼' : u.name,
         isWolverine: isWolv,
+        isR1Hero,
+        flying: u.flying,
+        isMelee: isWolv || isMeleeR1,
         hp: u.hp,
         maxHp: u.maxHp,
         atk: u.atk,
         def: u.def,
-        speed: isWolv ? 68 : 54,
+        speed: moveSpeed,
         attackCooldownMs: 400 + idx * 200,
       });
     });
@@ -2165,6 +3187,7 @@ export class BaseScene extends Phaser.Scene {
         sprite: jetSpr,
         dir: 1,
         fireCooldownMs: 650,
+        divingMs: 0,
       };
     }
 
@@ -2187,17 +3210,17 @@ export class BaseScene extends Phaser.Scene {
       const mechShadow = this.add
         .image(launchX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
-        .setScale(1.85)
+        .setScale(2.6)
         .setAlpha(0);
       const mechSpr = hasHeroMechSheet
         ? this.add
             .sprite(launchX, startY, 'hero-mech-sheet', 0)
             .setOrigin(0.5, 1)
-            .setDisplaySize(81, 88)
+            .setDisplaySize(120, 130)
         : this.add
             .sprite(launchX, startY, 'hero-mech-0')
             .setOrigin(0.5, 1)
-            .setScale(1.45);
+            .setScale(2.2);
       mechSpr.play(hasHeroMechSheet ? 'hero-mech-ai-walk' : 'hero-mech-walk');
       this.surfaceBattleLayer.add([mechShadow, mechSpr]);
 
@@ -2212,7 +3235,13 @@ export class BaseScene extends Phaser.Scene {
         fireCooldownMs: 900,
       };
       this.liveHeroMech = mechObj;
-      // 垂直由發射井升上地面演出！
+      // 垂直由發射井升上地面演出（井口噴出白色蒸氣排氣雲）
+      this.spawnHangarLaunchSteam(launchX, groundY, 5);
+      this.time.delayedCall(380, () => {
+        if (this.liveBattleActive && mechSpr.active) {
+          this.spawnHangarLaunchSteam(launchX, groundY, 3);
+        }
+      });
       this.tweens.add({
         targets: mechSpr,
         y: groundY,
@@ -2221,7 +3250,8 @@ export class BaseScene extends Phaser.Scene {
         onComplete: () => {
           mechObj.launching = false;
           mechShadow.setAlpha(1);
-          this.spawnSurfaceExplosion(launchX, groundY - 4, false);
+          this.spawnHangarLaunchSteam(launchX, groundY, 4);
+          this.triggerSubtleShake('light');
         },
       });
     }
@@ -2232,26 +3262,259 @@ export class BaseScene extends Phaser.Scene {
     this.emitHudState();
   }
 
-  private spawnSurfaceExplosion(x: number, y: number, big = false): void {
-    const count = big ? 4 : 2;
-    for (let i = 0; i < count; i += 1) {
+  private triggerSubtleShake(intensity: 'light' | 'heavy'): void {
+    const now = this.time.now;
+    if (now - this.lastShakeAtMs < 180) return;
+    this.lastShakeAtMs = now;
+    if (intensity === 'heavy') {
+      this.cameras.main.shake(140, 0.0032);
+    } else {
+      this.cameras.main.shake(85, 0.0018);
+    }
+  }
+
+  private triggerTurretRecoil(slot: number, dir: number): void {
+    const entry = this.turretSprites[slot];
+    if (!entry || !entry.img.active) return;
+    this.tweens.killTweensOf(entry.img);
+    entry.img.x = entry.baseX - dir * 4;
+    this.tweens.add({
+      targets: entry.img,
+      x: entry.baseX,
+      duration: 110,
+      ease: 'Cubic.easeOut',
+    });
+  }
+
+  private spawnMuzzleFlash(x: number, y: number, dir: number, scale = 0.22): void {
+    if (this.textures.exists('fx-combat-sheet')) {
+      const flash = this.add
+        .image(x, y, 'fx-combat-sheet', FX_COMBAT_FRAME.MUZZLE_FLASH)
+        .setDepth(9525)
+        .setScale(scale)
+        .setFlipX(dir < 0);
+      this.tweens.add({
+        targets: flash,
+        scaleX: scale * 1.25,
+        scaleY: scale * 1.25,
+        alpha: 0,
+        duration: 110,
+        ease: 'Cubic.easeOut',
+        onComplete: () => flash.destroy(),
+      });
+      return;
+    }
+    const g = this.add.graphics().setDepth(9525);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.9);
+    g.fillCircle(x, y, 7);
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+    g.fillCircle(x, y, 3.5);
+    this.tweens.add({
+      targets: g,
+      alpha: 0,
+      duration: 90,
+      onComplete: () => g.destroy(),
+    });
+  }
+
+  private spawnSparkBurst(x: number, y: number, big = false): void {
+    if (this.textures.exists('fx-combat-sheet')) {
+      const baseScale = big ? 0.28 : 0.18;
+      const spark = this.add
+        .image(x, y, 'fx-combat-sheet', FX_COMBAT_FRAME.SPARK_BURST)
+        .setDepth(9535)
+        .setScale(baseScale)
+        .setRotation((this.rng() - 0.5) * 0.9);
+      this.tweens.add({
+        targets: spark,
+        scaleX: baseScale * 1.35,
+        scaleY: baseScale * 1.35,
+        alpha: 0,
+        duration: 160,
+        ease: 'Cubic.easeOut',
+        onComplete: () => spark.destroy(),
+      });
+      return;
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const angle = (Math.PI * 2 * i) / 3 + this.rng() * 0.6;
+      const p = this.add.image(x, y, 'fx-spark').setDepth(9535);
+      this.tweens.add({
+        targets: p,
+        x: x + Math.cos(angle) * 14,
+        y: y + Math.sin(angle) * 14,
+        alpha: 0,
+        duration: 180,
+        ease: 'Cubic.easeOut',
+        onComplete: () => p.destroy(),
+      });
+    }
+  }
+
+  private spawnMissileSmokeParticle(x: number, y: number): void {
+    if (this.textures.exists('fx-combat-sheet')) {
+      const startScale = 0.08 + this.rng() * 0.03;
       const puff = this.add
-        .image(x + (this.rng() - 0.5) * 26, y - 10 + (this.rng() - 0.5) * 18, 'fx-explosion-puff')
-        .setDepth(9520)
-        .setScale(big ? 1.35 : 0.9);
+        .image(x, y, 'fx-combat-sheet', FX_COMBAT_FRAME.STEAM_PUFF)
+        .setDepth(9495)
+        .setScale(startScale)
+        .setAlpha(0.75);
       this.tweens.add({
         targets: puff,
-        scaleX: big ? 1.85 : 1.25,
-        scaleY: big ? 1.85 : 1.25,
-        y: puff.y - 12,
+        y: y - 8,
+        scaleX: startScale * 1.65,
+        scaleY: startScale * 1.65,
         alpha: 0,
-        duration: 380 + i * 90,
+        duration: 360,
         ease: 'Cubic.easeOut',
         onComplete: () => puff.destroy(),
       });
+      return;
     }
-    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
-    const scorch = this.add.image(x, groundY + 1, 'fx-scorch').setDepth(3400).setAlpha(0.75);
+    const puff = this.add
+      .image(x, y, 'fx-explosion-puff')
+      .setDepth(9495)
+      .setScale(0.32)
+      .setTint(PALETTE_HEX.SILVER_MIST)
+      .setAlpha(0.7);
+    this.tweens.add({
+      targets: puff,
+      y: y - 6,
+      scaleX: 0.55,
+      scaleY: 0.55,
+      alpha: 0,
+      duration: 300,
+      ease: 'Cubic.easeOut',
+      onComplete: () => puff.destroy(),
+    });
+  }
+
+  private spawnHangarLaunchSteam(launchX: number, groundY: number, count = 4): void {
+    const hasCombatSheet = this.textures.exists('fx-combat-sheet');
+    for (let i = 0; i < count; i += 1) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const spreadX = side * (16 + this.rng() * 34);
+      const startX = launchX + side * (6 + this.rng() * 14);
+      const startY = groundY - 4 - this.rng() * 8;
+      if (hasCombatSheet) {
+        const startScale = 0.18 + this.rng() * 0.08;
+        const steam = this.add
+          .image(startX, startY, 'fx-combat-sheet', FX_COMBAT_FRAME.STEAM_PUFF)
+          .setDepth(9522)
+          .setScale(startScale)
+          .setAlpha(0.9);
+        this.tweens.add({
+          targets: steam,
+          x: startX + spreadX,
+          y: startY - 18 - this.rng() * 26,
+          scaleX: startScale * 1.9,
+          scaleY: startScale * 1.9,
+          alpha: 0,
+          duration: 650 + Math.round(this.rng() * 280),
+          ease: 'Cubic.easeOut',
+          onComplete: () => steam.destroy(),
+        });
+      } else {
+        const steam = this.add
+          .image(startX, startY, 'fx-explosion-puff')
+          .setDepth(9522)
+          .setScale(0.7)
+          .setTint(PALETTE_HEX.PURE_WHITE)
+          .setAlpha(0.8);
+        this.tweens.add({
+          targets: steam,
+          x: startX + spreadX,
+          y: startY - 18 - this.rng() * 20,
+          scaleX: 1.3,
+          scaleY: 1.3,
+          alpha: 0,
+          duration: 600,
+          ease: 'Cubic.easeOut',
+          onComplete: () => steam.destroy(),
+        });
+      }
+    }
+  }
+
+  private createEnergyOrbSprite(
+    x: number,
+    y: number,
+    dir: number,
+    scaleMult = 1,
+    tint?: number
+  ): Phaser.GameObjects.Image {
+    const orb = this.textures.exists('fx-combat-sheet')
+      ? this.add
+          .image(x, y, 'fx-combat-sheet', FX_COMBAT_FRAME.ENERGY_ORB)
+          .setDepth(9510)
+          .setScale(0.16 * scaleMult)
+          .setFlipX(dir < 0)
+      : this.add.image(x, y, 'fx-energy-orb').setDepth(9500).setScale(scaleMult);
+    if (tint !== undefined) {
+      orb.setTint(tint);
+    }
+    return orb;
+  }
+
+  private spawnSurfaceExplosion(x: number, y: number, big = false): void {
+    const hasAnimExplosion =
+      this.textures.exists('fx-explosion-sheet') && this.anims.exists('fx-explosion-anim');
+    if (hasAnimExplosion) {
+      const mainScale = big ? 0.62 : 0.32;
+      const blast = this.add
+        .sprite(x, y - 6, 'fx-explosion-sheet', 0)
+        .setDepth(9520)
+        .setScale(mainScale);
+      blast.play('fx-explosion-anim');
+      blast.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+        if (blast.active) blast.destroy();
+      });
+
+      if (big) {
+        for (let i = 0; i < 2; i += 1) {
+          const ox = (this.rng() - 0.5) * 38;
+          const oy = -10 + (this.rng() - 0.5) * 24;
+          const subScale = 0.36 + this.rng() * 0.12;
+          this.time.delayedCall(90 + i * 95, () => {
+            if (!this.scene.isActive()) return;
+            const sub = this.add
+              .sprite(x + ox, y + oy, 'fx-explosion-sheet', 0)
+              .setDepth(9521)
+              .setScale(subScale);
+            sub.play('fx-explosion-anim');
+            sub.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+              if (sub.active) sub.destroy();
+            });
+          });
+        }
+      }
+    } else {
+      const count = big ? 4 : 2;
+      for (let i = 0; i < count; i += 1) {
+        const puff = this.add
+          .image(x + (this.rng() - 0.5) * 26, y - 10 + (this.rng() - 0.5) * 18, 'fx-explosion-puff')
+          .setDepth(9520)
+          .setScale(big ? 1.35 : 0.9);
+        this.tweens.add({
+          targets: puff,
+          scaleX: big ? 1.85 : 1.25,
+          scaleY: big ? 1.85 : 1.25,
+          y: puff.y - 12,
+          alpha: 0,
+          duration: 380 + i * 90,
+          ease: 'Cubic.easeOut',
+          onComplete: () => puff.destroy(),
+        });
+      }
+    }
+    const groundY = this.getSurfaceGroundY();
+    const scorch = this.textures.exists('fx-combat-sheet')
+      ? this.add
+          .image(x, groundY + 2, 'fx-combat-sheet', FX_COMBAT_FRAME.SCORCH_DECAL)
+          .setDepth(3400)
+          .setScale(big ? 0.32 : 0.2)
+          .setAlpha(big ? 0.85 : 0.7)
+      : this.add.image(x, groundY + 1, 'fx-scorch').setDepth(3400).setAlpha(0.75);
     this.tweens.add({
       targets: scorch,
       alpha: 0,
@@ -2260,7 +3523,179 @@ export class BaseScene extends Phaser.Scene {
       onComplete: () => scorch.destroy(),
     });
     if (big) {
-      this.cameras.main.shake(160, 0.004);
+      this.triggerSubtleShake('heavy');
+    }
+  }
+
+  private playOneShotAnim(
+    sprite: Phaser.GameObjects.Sprite,
+    oneShotKey: string,
+    returnLoopKey: string
+  ): void {
+    if (!sprite.active || !this.anims.exists(oneShotKey)) return;
+    sprite.off(Phaser.Animations.Events.ANIMATION_COMPLETE);
+    sprite.play(oneShotKey);
+    sprite.once(
+      Phaser.Animations.Events.ANIMATION_COMPLETE,
+      (anim: Phaser.Animations.Animation) => {
+        if (sprite.active && anim.key === oneShotKey && this.anims.exists(returnLoopKey)) {
+          sprite.play(returnLoopKey);
+        }
+      }
+    );
+  }
+
+  private applyUnitHitFeedback(
+    sprite: Phaser.GameObjects.Sprite,
+    shadow: Phaser.GameObjects.Image,
+    knockbackDir: number,
+    isGiant: boolean,
+    hitAnimKey?: string,
+    walkAnimKey?: string
+  ): void {
+    if (!sprite.active) return;
+    sprite.setTintFill(PALETTE_HEX.PURE_WHITE);
+    this.time.delayedCall(110, () => {
+      if (sprite.active) sprite.clearTint();
+    });
+
+    const kb = isGiant ? 5 : 8;
+    sprite.x += knockbackDir * kb;
+    if (shadow.active) shadow.x = sprite.x;
+
+    if (hitAnimKey && walkAnimKey) {
+      this.playOneShotAnim(sprite, hitAnimKey, walkAnimKey);
+    }
+    if (isGiant) {
+      this.triggerSubtleShake('light');
+    }
+  }
+
+  private spawnLaserBeam(x1: number, y1: number, x2: number, y2: number): void {
+    const beam = this.add.graphics().setDepth(9515);
+    // 外層青色光暈＋中層高對比青光＋內芯純白光束
+    beam.lineStyle(6, PALETTE_HEX.CYBER_CYAN, 0.35);
+    beam.lineBetween(x1, y1, x2, y2);
+    beam.lineStyle(3, PALETTE_HEX.CYBER_CYAN, 0.95);
+    beam.lineBetween(x1, y1, x2, y2);
+    beam.lineStyle(1.5, PALETTE_HEX.PURE_WHITE, 1);
+    beam.lineBetween(x1, y1, x2, y2);
+    // 砲口與命中點亮斑
+    beam.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.8);
+    beam.fillCircle(x1, y1, 5);
+    beam.fillCircle(x2, y2, 7);
+    beam.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+    beam.fillCircle(x1, y1, 2.5);
+    beam.fillCircle(x2, y2, 3.5);
+
+    this.tweens.add({
+      targets: beam,
+      alpha: 0,
+      duration: 180,
+      ease: 'Cubic.easeOut',
+      onComplete: () => beam.destroy(),
+    });
+  }
+
+  private drawPixelHpBar(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    ratio: number,
+    fillColor: number
+  ): void {
+    const clamped = Phaser.Math.Clamp(ratio, 0, 1);
+    const g = this.battleHpGraphics;
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+    g.fillRect(x - 1, y - 1, w + 2, h + 2);
+    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.95);
+    g.fillRect(x, y, w, h);
+    const fillW = Math.round(w * clamped);
+    if (fillW > 0) {
+      g.fillStyle(fillColor, 1);
+      g.fillRect(x, y, fillW, h);
+    }
+  }
+
+  private renderLiveBattleHpBars(): void {
+    this.battleHpGraphics.clear();
+    if (!this.liveBattleActive) return;
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const groundY = this.getSurfaceGroundY();
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+
+    // 敵軍血條
+    for (const e of this.liveEnemies) {
+      if (!e.sprite.active) continue;
+      const w = e.isGiant ? 56 : e.isR1Villain ? 32 : 26;
+      const h = e.isGiant ? 5 : 4;
+      const ratio = e.maxHp > 0 ? e.hp / e.maxHp : 0;
+      const color = ratio < 0.35 ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.CRIMSON_RED;
+      this.drawPixelHpBar(
+        Math.round(e.sprite.x - w / 2),
+        Math.round(e.sprite.y - (e.isGiant ? 136 : e.isR1Villain ? 66 : 54)),
+        w,
+        h,
+        ratio,
+        color
+      );
+    }
+
+    // 我方英雄血條
+    for (const d of this.liveDefenders) {
+      if (!d.sprite.active) continue;
+      const w = 28;
+      const h = 4;
+      const ratio = d.maxHp > 0 ? d.hp / d.maxHp : 0;
+      const color =
+        ratio < 0.3
+          ? PALETTE_HEX.CRIMSON_RED
+          : ratio < 0.55
+            ? PALETTE_HEX.GOLD_BRIGHT
+            : PALETTE_HEX.EMERALD_GREEN;
+      this.drawPixelHpBar(
+        Math.round(d.sprite.x - w / 2),
+        Math.round(d.sprite.y - 56),
+        w,
+        h,
+        ratio,
+        color
+      );
+    }
+
+    // 我方巨大機械人血條
+    if (this.liveHeroMech && !this.liveHeroMech.launching && this.liveHeroMech.sprite.active) {
+      const m = this.liveHeroMech;
+      const w = 56;
+      const h = 5;
+      const ratio = m.maxHp > 0 ? m.hp / m.maxHp : 0;
+      const color =
+        ratio < 0.3
+          ? PALETTE_HEX.CRIMSON_RED
+          : ratio < 0.55
+            ? PALETTE_HEX.GOLD_BRIGHT
+            : PALETTE_HEX.CYBER_CYAN;
+      this.drawPixelHpBar(
+        Math.round(m.sprite.x - w / 2),
+        Math.round(m.sprite.y - 136),
+        w,
+        h,
+        ratio,
+        color
+      );
+    }
+
+    // 地上防禦砲台狀態血條
+    for (let slot = 0; slot < this.facilitySystem.turrets.length; slot += 1) {
+      const turret = this.facilitySystem.turrets[slot];
+      if (!turret) continue;
+      const turretX = ox + (centerTx + 1 + slot) * tw + tw / 2;
+      const barColor =
+        turret.type === 'shield' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.CYBER_CYAN;
+      this.drawPixelHpBar(Math.round(turretX - 13), Math.round(groundY - 82), 26, 4, 1, barColor);
     }
   }
 
@@ -2268,7 +3703,7 @@ export class BaseScene extends Phaser.Scene {
     const dt = delta / 1000;
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
-    const groundY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT - 10;
+    const groundY = this.getSurfaceGroundY();
     const centerTx = Math.floor(this.mapSystem.width / 2);
     const entranceX = ox + centerTx * tw;
 
@@ -2290,12 +3725,6 @@ export class BaseScene extends Phaser.Scene {
       const hasAmmo = this.economySystem.state.ammo > 0;
       if (hasAmmo) this.economySystem.state.ammo = Math.max(0, this.economySystem.state.ammo - 1);
 
-      const tex =
-        turret.type === 'laser'
-          ? 'fx-energy-orb'
-          : turret.type === 'missile' || turret.type === 'drill_bomb'
-            ? 'fx-missile'
-            : 'fx-tracer';
       const dmg =
         turret.type === 'drill_bomb'
           ? 34
@@ -2304,17 +3733,57 @@ export class BaseScene extends Phaser.Scene {
             : turret.type === 'laser'
               ? 18
               : 12;
-      const proj = this.add.image(turretX, turretY, tex).setDepth(9500).setFlipX(dir < 0);
-      this.liveProjectiles.push({
-        sprite: proj,
-        vx: dir * (turret.type === 'machine_gun' ? 380 : 280),
-        vy: turret.type === 'missile' ? -18 : 10,
-        fromSide: 'player',
-        damage: dmg,
-        explosive: turret.type === 'missile' || turret.type === 'drill_bomb',
-        lifeMs: 2600,
-      });
-      audioSystem.playSfx('click');
+      this.triggerTurretRecoil(slot, dir);
+      this.spawnMuzzleFlash(
+        turretX + dir * 20,
+        turretY - 2,
+        dir,
+        turret.type === 'missile' || turret.type === 'drill_bomb' ? 0.26 : 0.2
+      );
+      if (turret.type === 'laser') {
+        const targetY = target.flying ? target.sprite.y - 26 : groundY - (target.isGiant ? 66 : 24);
+        this.spawnLaserBeam(turretX, turretY, target.sprite.x, targetY);
+        target.hp -= dmg;
+        const hitAnim = target.isR1Villain
+          ? undefined
+          : target.isGiant
+            ? 'enemy-mech-ai-hit'
+            : 'enemy-trooper-ai-hit';
+        const walkAnim = target.isR1Villain
+          ? undefined
+          : target.isGiant
+            ? 'enemy-mech-ai-walk'
+            : 'enemy-trooper-ai-walk';
+        this.applyUnitHitFeedback(target.sprite, target.shadow, dir, target.isGiant, hitAnim, walkAnim);
+        this.spawnSparkBurst(target.sprite.x, targetY, target.isGiant);
+        this.spawnSurfaceExplosion(target.sprite.x, targetY, false);
+        audioSystem.playSfx('special');
+      } else {
+        const isMissile = turret.type === 'missile' || turret.type === 'drill_bomb';
+        const proj =
+          isMissile && this.textures.exists('fx-combat-sheet')
+            ? this.add
+                .image(turretX, turretY, 'fx-combat-sheet', FX_COMBAT_FRAME.MISSILE)
+                .setDepth(9505)
+                .setScale(0.24)
+                .setFlipX(dir < 0)
+            : this.add
+                .image(turretX, turretY, isMissile ? 'fx-missile' : 'fx-tracer')
+                .setDepth(9500)
+                .setFlipX(dir < 0);
+        this.liveProjectiles.push({
+          sprite: proj,
+          vx: dir * (turret.type === 'machine_gun' ? 380 : 280),
+          vy: turret.type === 'missile' ? -18 : 10,
+          fromSide: 'player',
+          damage: dmg,
+          explosive: isMissile,
+          lifeMs: 2600,
+          kind: isMissile ? 'missile' : 'tracer',
+          smokeAccumMs: 0,
+        });
+        audioSystem.playSfx('click');
+      }
       this.turretFireCooldowns[slot] =
         (turret.type === 'machine_gun' ? 480 : turret.type === 'laser' ? 850 : 1200) *
         (hasAmmo ? 1 : 1.6);
@@ -2324,7 +3793,9 @@ export class BaseScene extends Phaser.Scene {
     if (this.liveJet) {
       const j = this.liveJet;
       j.sprite.x += j.dir * 260 * dt;
-      j.sprite.y = this.mapOriginY + 84 + Math.sin(this.time.now * 0.005) * 10;
+      j.divingMs = Math.max(0, j.divingMs - delta);
+      const diveOffset = j.divingMs > 0 ? Math.sin((j.divingMs / 450) * Math.PI) * 18 : 0;
+      j.sprite.y = this.mapOriginY + 84 + Math.sin(this.time.now * 0.005) * 10 + diveOffset;
       if (j.sprite.x > ox + 23 * tw) {
         j.dir = -1;
         j.sprite.setFlipX(true);
@@ -2334,11 +3805,25 @@ export class BaseScene extends Phaser.Scene {
       }
       j.fireCooldownMs -= delta;
       const target = this.liveEnemies[0];
+      if (
+        target &&
+        j.fireCooldownMs > 0 &&
+        j.fireCooldownMs <= 450 &&
+        j.divingMs <= 0 &&
+        Math.abs(target.sprite.x - j.sprite.x) < 420
+      ) {
+        j.divingMs = 450;
+        if (j.sprite instanceof Phaser.GameObjects.Sprite && this.textures.exists('hero-jet-sheet')) {
+          this.playOneShotAnim(j.sprite, 'hero-jet-ai-dive', 'hero-jet-ai-fly');
+        }
+      }
       if (target && j.fireCooldownMs <= 0 && Math.abs(target.sprite.x - j.sprite.x) < 380) {
         const dx = target.sprite.x - j.sprite.x;
         const dy = groundY - 22 - j.sprite.y;
         const len = Math.max(1, Math.hypot(dx, dy));
-        const orb = this.add.image(j.sprite.x, j.sprite.y + 10, 'fx-energy-orb').setDepth(9500);
+        const orb = this.createEnergyOrbSprite(j.sprite.x, j.sprite.y + 10, 1, 1.0);
+        orb.setFlipX(false).setRotation(Math.atan2(dy, dx));
+        this.spawnMuzzleFlash(j.sprite.x + j.dir * 26, j.sprite.y + 8, j.dir, 0.18);
         this.liveProjectiles.push({
           sprite: orb,
           vx: (dx / len) * 340,
@@ -2347,7 +3832,11 @@ export class BaseScene extends Phaser.Scene {
           damage: 22,
           explosive: true,
           lifeMs: 1800,
+          kind: 'orb',
         });
+        if (j.sprite instanceof Phaser.GameObjects.Sprite && this.textures.exists('hero-jet-sheet')) {
+          this.playOneShotAnim(j.sprite, 'hero-jet-ai-fire', 'hero-jet-ai-fly');
+        }
         j.fireCooldownMs = 1150;
       }
     }
@@ -2367,10 +3856,11 @@ export class BaseScene extends Phaser.Scene {
         }
         if (m.fireCooldownMs <= 0 && Math.abs(dist) <= 420) {
           const dir = dist >= 0 ? 1 : -1;
-          const orb = this.add
-            .image(m.sprite.x + dir * 28, groundY - 38, 'fx-energy-orb')
-            .setDepth(9510)
-            .setScale(1.3);
+          if (this.textures.exists('hero-mech-sheet')) {
+            this.playOneShotAnim(m.sprite, 'hero-mech-ai-fire', 'hero-mech-ai-walk');
+          }
+          this.spawnMuzzleFlash(m.sprite.x + dir * 50, groundY - 62, dir, 0.3);
+          const orb = this.createEnergyOrbSprite(m.sprite.x + dir * 48, groundY - 62, dir, 1.4);
           this.liveProjectiles.push({
             sprite: orb,
             vx: dir * 300,
@@ -2379,6 +3869,7 @@ export class BaseScene extends Phaser.Scene {
             damage: Math.max(24, Math.round(m.atk * 0.6)),
             explosive: true,
             lifeMs: 2200,
+            kind: 'orb',
           });
           audioSystem.playSfx('special');
           m.fireCooldownMs = 1050;
@@ -2389,44 +3880,94 @@ export class BaseScene extends Phaser.Scene {
     // 2. 我方英雄推進＋近戰揮爪／遠程光彈
     for (const def of this.liveDefenders) {
       def.attackCooldownMs = Math.max(0, def.attackCooldownMs - delta);
+      if (def.isR1Hero && def.flying) {
+        def.sprite.y = groundY - 14 + Math.sin(this.time.now * 0.008) * 4;
+      }
       const target = this.liveEnemies[0];
       if (!target) continue;
       const dist = target.sprite.x - def.sprite.x;
-      const stopDist = def.isWolverine ? 44 : 110;
+      const stopDist = def.isWolverine ? 44 : def.isMelee ? 52 : def.isR1Hero ? 135 : 110;
       if (Math.abs(dist) > stopDist) {
         const dir = dist >= 0 ? 1 : -1;
         def.sprite.x += dir * def.speed * dt;
         def.sprite.setFlipX(dir < 0);
-        def.shadow.setPosition(def.sprite.x, groundY + 1);
-      } else if (def.attackCooldownMs <= 0) {
-        if (def.isWolverine) {
-          if (this.textures.exists('wolverine-sheet')) def.sprite.play('wolv-attack');
-          const slash = this.add
-            .image(target.sprite.x - 10, groundY - 26, 'fx-claw-slash')
-            .setDepth(9540);
-          this.tweens.add({
-            targets: slash,
-            alpha: 0,
-            scaleX: 1.4,
-            scaleY: 1.4,
-            duration: 240,
-            onComplete: () => slash.destroy(),
-          });
-          target.hp -= Math.max(12, Math.round(def.atk * 0.55));
-          audioSystem.playSfx('special');
-        } else {
-          const orb = this.add.image(def.sprite.x + 14, groundY - 26, 'fx-energy-orb').setDepth(9500);
-          this.liveProjectiles.push({
-            sprite: orb,
-            vx: dist >= 0 ? 270 : -270,
-            vy: 0,
-            fromSide: 'player',
-            damage: Math.max(10, Math.round(def.atk * 0.45)),
-            explosive: false,
-            lifeMs: 1800,
-          });
+        if (def.isR1Hero && !def.flying) {
+          def.sprite.y = groundY - Math.abs(Math.sin(this.time.now * 0.014)) * 3;
         }
-        def.attackCooldownMs = def.isWolverine ? 650 : 950;
+        def.shadow.setPosition(def.sprite.x, groundY + 1);
+      } else {
+        if (def.isR1Hero && !def.flying) {
+          def.sprite.y = groundY;
+        }
+        if (def.attackCooldownMs <= 0) {
+          const defDir = dist >= 0 ? 1 : -1;
+          if (def.isMelee) {
+            if (def.isWolverine && this.textures.exists('wolverine-sheet')) {
+              this.playOneShotAnim(def.sprite, 'wolv-attack', 'wolv-run');
+            } else if (def.isR1Hero) {
+              const lungeX = def.sprite.x;
+              this.tweens.add({
+                targets: def.sprite,
+                x: lungeX + defDir * 10,
+                duration: 90,
+                yoyo: true,
+                ease: 'Sine.easeOut',
+              });
+            }
+            const slash = this.add
+              .image(target.sprite.x - defDir * 10, groundY - 26, 'fx-claw-slash')
+              .setDepth(9540)
+              .setFlipX(defDir < 0);
+            this.tweens.add({
+              targets: slash,
+              alpha: 0,
+              scaleX: 1.4,
+              scaleY: 1.4,
+              duration: 240,
+              onComplete: () => slash.destroy(),
+            });
+            target.hp -= Math.max(12, Math.round(def.atk * 0.55));
+            const hitAnim = target.isR1Villain
+              ? undefined
+              : target.isGiant
+                ? 'enemy-mech-ai-hit'
+                : 'enemy-trooper-ai-hit';
+            const walkAnim = target.isR1Villain
+              ? undefined
+              : target.isGiant
+                ? 'enemy-mech-ai-walk'
+                : 'enemy-trooper-ai-walk';
+            this.applyUnitHitFeedback(
+              target.sprite,
+              target.shadow,
+              defDir,
+              target.isGiant,
+              hitAnim,
+              walkAnim
+            );
+            this.spawnSparkBurst(target.sprite.x, groundY - 28, target.isGiant);
+            audioSystem.playSfx('special');
+          } else {
+            const orbY = def.flying ? def.sprite.y - 26 : groundY - 26;
+            const orb = this.createEnergyOrbSprite(
+              def.sprite.x + defDir * 14,
+              orbY,
+              defDir,
+              0.85
+            );
+            this.liveProjectiles.push({
+              sprite: orb,
+              vx: defDir * 270,
+              vy: 0,
+              fromSide: 'player',
+              damage: Math.max(10, Math.round(def.atk * 0.45)),
+              explosive: false,
+              lifeMs: 1800,
+              kind: 'orb',
+            });
+          }
+          def.attackCooldownMs = def.isMelee ? 680 : 950;
+        }
       }
     }
 
@@ -2434,29 +3975,55 @@ export class BaseScene extends Phaser.Scene {
     let entranceBreached = false;
     for (const enemy of this.liveEnemies) {
       enemy.fireCooldownMs = Math.max(0, enemy.fireCooldownMs - delta);
+      if (enemy.isR1Villain && enemy.flying) {
+        enemy.sprite.y = groundY - 14 + Math.sin(this.time.now * 0.008) * 4;
+      }
       const nearestDef = this.liveDefenders[0];
       const targetX = nearestDef ? nearestDef.sprite.x : entranceX;
       const dist = enemy.sprite.x - targetX;
       if (dist > enemy.rangePx * 0.65) {
         enemy.sprite.x -= enemy.speed * dt;
+        if (enemy.isR1Villain && !enemy.flying) {
+          enemy.sprite.y = groundY - Math.abs(Math.sin(this.time.now * 0.014)) * 3;
+        }
         enemy.shadow.setPosition(enemy.sprite.x, groundY + 1);
+      } else if (enemy.isR1Villain && !enemy.flying) {
+        enemy.sprite.y = groundY;
       }
       if (enemy.sprite.x <= entranceX + 12 && !nearestDef) {
         entranceBreached = true;
       }
       if (nearestDef && Math.abs(dist) <= enemy.rangePx && enemy.fireCooldownMs <= 0) {
-        const orb = this.add
-          .image(enemy.sprite.x - 16, groundY - (enemy.isGiant ? 34 : 18), 'fx-energy-orb')
-          .setDepth(9500)
-          .setTint(PALETTE_HEX.CRIMSON_RED);
+        if (enemy.isGiant && this.textures.exists('enemy-mech-sheet')) {
+          this.playOneShotAnim(enemy.sprite, 'enemy-mech-ai-fire', 'enemy-mech-ai-walk');
+        } else if (!enemy.isGiant && !enemy.isR1Villain && this.textures.exists('enemy-trooper-sheet')) {
+          this.playOneShotAnim(enemy.sprite, 'enemy-trooper-ai-fire', 'enemy-trooper-ai-walk');
+        }
+        const enemyDir = dist >= 0 ? -1 : 1;
+        if (enemy.isGiant) {
+          this.spawnMuzzleFlash(enemy.sprite.x + enemyDir * 48, groundY - 62, enemyDir, 0.3);
+        }
+        const orbY = enemy.isGiant
+          ? groundY - 62
+          : enemy.flying
+            ? enemy.sprite.y - 26
+            : groundY - (enemy.isR1Villain ? 28 : 22);
+        const orb = this.createEnergyOrbSprite(
+          enemy.sprite.x + enemyDir * (enemy.isGiant ? 44 : 18),
+          orbY,
+          enemyDir,
+          enemy.isGiant ? 1.35 : enemy.isR1Villain ? 1.0 : 0.85,
+          enemy.isR1Villain ? PALETTE_HEX.ROYAL_PURPLE : PALETTE_HEX.CRIMSON_RED
+        );
         this.liveProjectiles.push({
           sprite: orb,
-          vx: dist >= 0 ? -240 : 240,
+          vx: enemyDir * 240,
           vy: 0,
           fromSide: 'enemy',
           damage: Math.max(6, Math.round(enemy.atk * 0.35)),
           explosive: enemy.isGiant,
           lifeMs: 2200,
+          kind: 'orb',
         });
         enemy.fireCooldownMs = enemy.isGiant ? 1350 : 1150;
       }
@@ -2468,12 +4035,42 @@ export class BaseScene extends Phaser.Scene {
       p.lifeMs -= delta;
       p.sprite.x += p.vx * dt;
       p.sprite.y += p.vy * dt;
+      if (p.kind === 'missile') {
+        p.smokeAccumMs = (p.smokeAccumMs ?? 0) + delta;
+        if (p.smokeAccumMs >= 55) {
+          p.smokeAccumMs = 0;
+          const tailDir = p.vx >= 0 ? 1 : -1;
+          this.spawnMissileSmokeParticle(
+            p.sprite.x - tailDir * 14,
+            p.sprite.y + (this.rng() - 0.5) * 4
+          );
+        }
+      }
 
       let hit = false;
       if (p.fromSide === 'player') {
         for (const e of this.liveEnemies) {
           if (Math.abs(p.sprite.x - e.sprite.x) < (e.isGiant ? 30 : 20)) {
             e.hp -= p.damage;
+            const hitAnim = e.isR1Villain
+              ? undefined
+              : e.isGiant
+                ? 'enemy-mech-ai-hit'
+                : 'enemy-trooper-ai-hit';
+            const walkAnim = e.isR1Villain
+              ? undefined
+              : e.isGiant
+                ? 'enemy-mech-ai-walk'
+                : 'enemy-trooper-ai-walk';
+            this.applyUnitHitFeedback(
+              e.sprite,
+              e.shadow,
+              p.vx >= 0 ? 1 : -1,
+              e.isGiant,
+              hitAnim,
+              walkAnim
+            );
+            this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive || e.isGiant);
             this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
             hit = true;
             break;
@@ -2485,9 +4082,11 @@ export class BaseScene extends Phaser.Scene {
             const hasShield = this.facilitySystem.turrets.some((t) => t.type === 'shield');
             const mitigated = Math.max(2, Math.round((p.damage - d.def * 0.15) * (hasShield ? 0.5 : 1)));
             d.hp -= mitigated;
+            this.applyUnitHitFeedback(d.sprite, d.shadow, p.vx >= 0 ? 1 : -1, false);
             if (d.isWolverine && this.textures.exists('wolverine-sheet')) {
-              d.sprite.play('wolv-guard');
+              this.playOneShotAnim(d.sprite, 'wolv-guard', 'wolv-run');
             }
+            this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive);
             this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
             if (!this.lowHpAlertShown && d.hp > 0 && d.hp < d.maxHp * 0.3) {
               this.lowHpAlertShown = true;
@@ -2512,7 +4111,7 @@ export class BaseScene extends Phaser.Scene {
     for (let i = this.liveEnemies.length - 1; i >= 0; i -= 1) {
       const e = this.liveEnemies[i]!;
       if (e.hp <= 0) {
-        this.spawnSurfaceExplosion(e.sprite.x, groundY - 20, true);
+        this.spawnSurfaceExplosion(e.sprite.x, e.flying ? e.sprite.y - 20 : groundY - 20, true);
         audioSystem.playSfx('explosion');
         e.sprite.destroy();
         e.shadow.destroy();
@@ -2529,21 +4128,25 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 6. 勝負結算
+    // 6. 勝負結算與即時血條更新
     if (this.liveEnemies.length === 0) {
       this.finishLiveSurfaceBattle(true);
     } else if (entranceBreached || this.liveDefenders.length === 0) {
       this.finishLiveSurfaceBattle(false);
+    } else {
+      this.renderLiveBattleHpBars();
     }
   }
 
   private finishLiveSurfaceBattle(victory: boolean): void {
     this.liveBattleActive = false;
+    this.battleHpGraphics.clear();
     this.liveJet = null;
     this.liveHeroMech = null;
     for (const p of this.liveProjectiles) p.sprite.destroy();
     this.liveProjectiles = [];
     this.surfaceBattleLayer.removeAll(true);
+    this.battleHpGraphics.clear();
     this.liveEnemies = [];
 
     const survivors = this.liveDefenders.map((d) => ({
@@ -2560,6 +4163,8 @@ export class BaseScene extends Phaser.Scene {
     for (const st of this.ambientStaff) {
       st.sprite.setVisible(true);
       st.shadow.setVisible(true);
+      st.reaction = 'ambient';
+      st.sprite.setAngle(0);
     }
 
     if (victory) {
@@ -2646,6 +4251,7 @@ export class BaseScene extends Phaser.Scene {
       } else {
         this.hoverMarker.setVisible(false);
         this.lastHoverCoord = null;
+    this.surfaceSkyTile = null;
         this.emitHudState();
       }
     });
@@ -2766,6 +4372,7 @@ export class BaseScene extends Phaser.Scene {
         this.economySystem.state.dailyMaintenance =
           this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
         this.rebuildRoomVisuals();
+        this.syncAmbientStaffPopulation();
       }
       this.lastMessage = res.message;
       this.emitHudState();
@@ -2819,6 +4426,7 @@ export class BaseScene extends Phaser.Scene {
         this.economySystem.state.dailyMaintenance =
           this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
         this.rebuildRoomVisuals();
+        this.syncAmbientStaffPopulation();
       }
       this.lastMessage = res.message;
       this.emitHudState();

@@ -27,7 +27,201 @@ interface CharacterVisualSpec {
     | 'loki';
 }
 
+/**
+ * R1 原創正派英雄精靈表鍵名與影格索引（public/assets/sprites/roster-r1-heroes-sheet.png, 960x192, 5x 192x192 面向右）
+ */
+export const R1_HEROES_SHEET_KEY = 'roster-r1-heroes-sheet';
+
+export const R1_HERO_SHEET_FRAME: Readonly<Record<string, number>> = {
+  hero_h01: 0, // 鋼爪浪人・狼牙（indigo ronin twin energy blades）
+  hero_h02: 1, // 赤金裝甲・曜（bronze steampunk armor）
+  hero_h03: 2, // 蛛影遊俠・結（violet hooded acrobat）
+  hero_h04: 3, // 翠嶽巨人・巖（moss stone golem giant）
+  hero_h05: 4, // 星盾隊長・盾（teal lancer captain sun shield）
+};
+
+const LEGACY_R1_HERO_FRAME: Readonly<Record<string, number>> = {
+  hero_wolverine: 0,
+  hero_iron_man: 1,
+  hero_spider_man: 2,
+  hero_hulk: 3,
+  hero_captain_america: 4,
+};
+
+export function getR1HeroSheetFrame(unitId: string): number | undefined {
+  return R1_HERO_SHEET_FRAME[unitId] ?? LEGACY_R1_HERO_FRAME[unitId];
+}
+
+/**
+ * R1 原創邪派反派精靈表鍵名與影格索引（public/assets/sprites/roster-r1-villains-sheet.png, 960x192, 5x 192x192 面向左）
+ */
+export const R1_VILLAINS_SHEET_KEY = 'roster-r1-villains-sheet';
+
+export const R1_VILLAIN_SHEET_FRAME: Readonly<Record<string, number>> = {
+  villain_v01: 0, // 紫曜暴君・滅（violet crystal star-relic tyrant）
+  villain_v02: 1, // 滑翔妖人・笑（emerald bat-wing glider pilot）
+  villain_v03: 2, // 鐵面暴君・維（iron-masked sorcerer monarch）
+  villain_v04: 3, // 磁力霸主・磁（crimson-cape storm master）
+  villain_v05: 4, // 詭計之神・詐（green-gold illusion trickster）
+};
+
+const LEGACY_R1_VILLAIN_FRAME: Readonly<Record<string, number>> = {
+  villain_thanos: 0,
+  villain_green_goblin: 1,
+  villain_doctor_doom: 2,
+  villain_magneto: 3,
+  villain_loki: 4,
+};
+
+export function getR1VillainSheetFrame(unitId: string): number | undefined {
+  return R1_VILLAIN_SHEET_FRAME[unitId] ?? LEGACY_R1_VILLAIN_FRAME[unitId];
+}
+
+/**
+ * LIVELY BASE：基地多樣化人員精靈表（public/assets/sprites/staff-variety-sheet.png, 1024x128, 8x 128x128）
+ * 0 clerk woman tablet, 1 clerk man documents, 2 medic nurse, 3 engineer wrench,
+ * 4 cook tray, 5 janitor mop, 6 soldier rifle, 7 soldier woman rifle
+ */
+export const STAFF_VARIETY_SHEET_KEY = 'staff-variety-sheet';
+
+export type StaffVarietyRole =
+  | 'clerk_woman'
+  | 'clerk_man'
+  | 'medic'
+  | 'engineer'
+  | 'cook'
+  | 'janitor'
+  | 'soldier_man'
+  | 'soldier_woman';
+
+export type LegacyStaffRoleKey = 'staff-worker' | 'staff-scientist' | 'staff-guard';
+
+export type AmbientStaffRole = LegacyStaffRoleKey | StaffVarietyRole;
+
+export const STAFF_VARIETY_FRAME: Readonly<Record<StaffVarietyRole, number>> = {
+  clerk_woman: 0,
+  clerk_man: 1,
+  medic: 2,
+  engineer: 3,
+  cook: 4,
+  janitor: 5,
+  soldier_man: 6,
+  soldier_woman: 7,
+};
+
+export const STAFF_VARIETY_FALLBACK_KEY: Readonly<Record<StaffVarietyRole, LegacyStaffRoleKey>> = {
+  clerk_woman: 'staff-scientist',
+  clerk_man: 'staff-scientist',
+  medic: 'staff-scientist',
+  engineer: 'staff-worker',
+  cook: 'staff-worker',
+  janitor: 'staff-worker',
+  soldier_man: 'staff-guard',
+  soldier_woman: 'staff-guard',
+};
+
+export function isStaffVarietyRole(role: AmbientStaffRole): role is StaffVarietyRole {
+  return role in STAFF_VARIETY_FRAME;
+}
+
+export function getStaffFallbackLegacyRole(role: AmbientStaffRole): LegacyStaffRoleKey {
+  if (isStaffVarietyRole(role)) {
+    return STAFF_VARIETY_FALLBACK_KEY[role];
+  }
+  return role;
+}
+
+export interface ResolvedStaffSpriteVisual {
+  textureKey: string;
+  frame: number;
+  isVarietySheet: boolean;
+  legacyRole: LegacyStaffRoleKey;
+  useLegacyAiSheet: boolean;
+}
+
+/**
+ * 解析基地人員貼圖：優先使用 staff-variety-sheet，缺少時自動 fallback 至既有 staff-*-sheet 或程式像素精靈。
+ */
+export function resolveStaffSpriteVisual(
+  textures: Phaser.Textures.TextureManager,
+  role: AmbientStaffRole
+): ResolvedStaffSpriteVisual {
+  const legacyRole = getStaffFallbackLegacyRole(role);
+  if (isStaffVarietyRole(role) && textures.exists(STAFF_VARIETY_SHEET_KEY)) {
+    return {
+      textureKey: STAFF_VARIETY_SHEET_KEY,
+      frame: STAFF_VARIETY_FRAME[role],
+      isVarietySheet: true,
+      legacyRole,
+      useLegacyAiSheet: false,
+    };
+  }
+  const legacySheetKey = `${legacyRole}-sheet`;
+  if (textures.exists(legacySheetKey)) {
+    return {
+      textureKey: legacySheetKey,
+      frame: 0,
+      isVarietySheet: false,
+      legacyRole,
+      useLegacyAiSheet: true,
+    };
+  }
+  return {
+    textureKey: `${legacyRole}-0`,
+    frame: 0,
+    isVarietySheet: false,
+    legacyRole,
+    useLegacyAiSheet: false,
+  };
+}
+
 const R1_VISUAL_SPECS: CharacterVisualSpec[] = [
+  {
+    id: 'hero_h01',
+    primary: PALETTE_HEX.DEEP_NAVY,
+    secondary: PALETTE_HEX.SLATE_BLUE,
+    accent: PALETTE_HEX.CYBER_CYAN,
+    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
+    weaponColor: PALETTE_HEX.CYBER_CYAN,
+    style: 'wolverine',
+  },
+  {
+    id: 'hero_h02',
+    primary: PALETTE_HEX.AMBER_ORANGE,
+    secondary: PALETTE_HEX.GOLD_BRIGHT,
+    accent: PALETTE_HEX.CYBER_CYAN,
+    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
+    weaponColor: PALETTE_HEX.CYBER_CYAN,
+    style: 'iron_man',
+  },
+  {
+    id: 'hero_h03',
+    primary: PALETTE_HEX.ROYAL_PURPLE,
+    secondary: PALETTE_HEX.DEEP_NAVY,
+    accent: PALETTE_HEX.SILVER_MIST,
+    visorOrFace: PALETTE_HEX.PURE_WHITE,
+    weaponColor: PALETTE_HEX.SILVER_MIST,
+    style: 'spider_man',
+  },
+  {
+    id: 'hero_h04',
+    primary: PALETTE_HEX.EMERALD_GREEN,
+    secondary: PALETTE_HEX.ROCK_DARK,
+    accent: PALETTE_HEX.EARTH_LIGHT,
+    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
+    weaponColor: PALETTE_HEX.EARTH_LIGHT,
+    bulky: true,
+    style: 'hulk',
+  },
+  {
+    id: 'hero_h05',
+    primary: PALETTE_HEX.CYBER_CYAN,
+    secondary: PALETTE_HEX.SLATE_BLUE,
+    accent: PALETTE_HEX.GOLD_BRIGHT,
+    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
+    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
+    style: 'captain_america',
+  },
   {
     id: 'hero_wolverine',
     primary: PALETTE_HEX.GOLD_BRIGHT,
@@ -73,6 +267,52 @@ const R1_VISUAL_SPECS: CharacterVisualSpec[] = [
     visorOrFace: PALETTE_HEX.EARTH_LIGHT,
     weaponColor: PALETTE_HEX.CRIMSON_RED,
     style: 'captain_america',
+  },
+  {
+    id: 'villain_v01',
+    primary: PALETTE_HEX.ROYAL_PURPLE,
+    secondary: PALETTE_HEX.GOLD_BRIGHT,
+    accent: PALETTE_HEX.DEEP_NAVY,
+    visorOrFace: PALETTE_HEX.ROYAL_PURPLE,
+    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
+    bulky: true,
+    style: 'thanos',
+  },
+  {
+    id: 'villain_v02',
+    primary: PALETTE_HEX.EMERALD_GREEN,
+    secondary: PALETTE_HEX.ROYAL_PURPLE,
+    accent: PALETTE_HEX.AMBER_ORANGE,
+    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
+    weaponColor: PALETTE_HEX.AMBER_ORANGE,
+    style: 'green_goblin',
+  },
+  {
+    id: 'villain_v03',
+    primary: PALETTE_HEX.EMERALD_GREEN,
+    secondary: PALETTE_HEX.SILVER_MIST,
+    accent: PALETTE_HEX.STEEL_GRAY,
+    visorOrFace: PALETTE_HEX.SILVER_MIST,
+    weaponColor: PALETTE_HEX.CYBER_CYAN,
+    style: 'doctor_doom',
+  },
+  {
+    id: 'villain_v04',
+    primary: PALETTE_HEX.CRIMSON_RED,
+    secondary: PALETTE_HEX.ROYAL_PURPLE,
+    accent: PALETTE_HEX.SILVER_MIST,
+    visorOrFace: PALETTE_HEX.DEEP_NAVY,
+    weaponColor: PALETTE_HEX.SILVER_MIST,
+    style: 'magneto',
+  },
+  {
+    id: 'villain_v05',
+    primary: PALETTE_HEX.EMERALD_GREEN,
+    secondary: PALETTE_HEX.GOLD_BRIGHT,
+    accent: PALETTE_HEX.DEEP_NAVY,
+    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
+    weaponColor: PALETTE_HEX.CYBER_CYAN,
+    style: 'loki',
   },
   {
     id: 'villain_thanos',
