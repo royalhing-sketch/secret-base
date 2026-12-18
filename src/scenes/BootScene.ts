@@ -62,8 +62,34 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 64,
       frameHeight: 64,
     });
+    // LIVELY BASE：8 格多樣化基地人員精靈表（1024x128, 8x 128x128）
+    this.load.spritesheet('staff-variety-sheet', './assets/sprites/staff-variety-sheet.png', {
+      frameWidth: 128,
+      frameHeight: 128,
+    });
     // Stage 1A 地面背景／裝飾／敵方步兵像素素材
     this.load.image('bg-sky-mountain-city', './assets/background/bg-sky-mountain-city.png');
+    // Segment 3 日景晴空遠景與地表草皮／表土過渡條
+    this.load.image('bg-sky-daylight', './assets/background/bg-sky-daylight.png');
+    this.load.image('tile-surface-ground', './assets/tiles/tile-surface-ground.png');
+    // Segment 4 地底結構件（走廊／樓梯／電梯／格納庫發射井）與深沉低噪地質磚
+    this.load.image('struct-art-corridor', './assets/tiles/struct-corridor.png');
+    this.load.image('struct-art-stairs', './assets/tiles/struct-stairs.png');
+    this.load.image('struct-art-elevator', './assets/tiles/struct-elevator.png');
+    this.load.image('hangar-art-launch-shaft', './assets/tiles/hangar-launch-shaft.png');
+    this.load.image('tile-art-soft-dark', './assets/tiles/tile-soil-soft-dark.png');
+    this.load.image('tile-art-hard-dark', './assets/tiles/tile-soil-hard-dark.png');
+    this.load.image('tile-art-rock-dark', './assets/tiles/tile-rock-dark.png');
+    this.load.image('tile-art-bedrock-dark', './assets/tiles/tile-bedrock-dark.png');
+    // Segment 4B：細節化暗地層地質磚（216x216）與地下裝飾精靈表（1152x144, 8x 144x144）
+    this.load.image('tile-art-soft-rich', './assets/tiles/tile-soil-soft-rich.png');
+    this.load.image('tile-art-hard-rich', './assets/tiles/tile-soil-hard-rich.png');
+    this.load.image('tile-art-rock-rich', './assets/tiles/tile-rock-rich.png');
+    this.load.image('tile-art-bedrock-rich', './assets/tiles/tile-bedrock-rich.png');
+    this.load.spritesheet('underground-props-sheet', './assets/tiles/underground-props-sheet.png', {
+      frameWidth: 144,
+      frameHeight: 144,
+    });
     this.load.spritesheet('surf-decor-sheet', './assets/surface/surf-decor-sheet.png', {
       frameWidth: 128,
       frameHeight: 176,
@@ -84,6 +110,28 @@ export class BootScene extends Phaser.Scene {
     this.load.spritesheet('hero-jet-sheet', './assets/sprites/hero-jet-sheet.png', {
       frameWidth: 256,
       frameHeight: 96,
+    });
+    // Segment 5：多幀像素爆炸與綜合戰鬥特效精靈表（1152x192, 6x 192x192）
+    this.load.spritesheet('fx-explosion-sheet', './assets/fx/fx-explosion-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    this.load.spritesheet('fx-combat-sheet', './assets/fx/fx-combat-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // Segment 6：原創 16-bit 陣營通訊員立繪（256x256 透明底）
+    this.load.image('portrait-operator-justice', './assets/portraits/portrait-operator-justice.png');
+    this.load.image('portrait-operator-evil', './assets/portraits/portrait-operator-evil.png');
+    // ROSTER R1：原創正派英雄 5 格精靈表（960x192, 5x 192x192 面向右）
+    this.load.spritesheet('roster-r1-heroes-sheet', './assets/sprites/roster-r1-heroes-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // ROSTER R1：原創邪派反派 5 格精靈表（960x192, 5x 192x192 面向左）
+    this.load.spritesheet('roster-r1-villains-sheet', './assets/sprites/roster-r1-villains-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
     });
   }
 
@@ -122,15 +170,64 @@ export class BootScene extends Phaser.Scene {
       'staff-worker-sheet',
       'staff-scientist-sheet',
       'staff-guard-sheet',
+      'staff-variety-sheet',
       'bg-sky-mountain-city',
+      'bg-sky-daylight',
+      'tile-surface-ground',
+      'struct-art-corridor',
+      'struct-art-stairs',
+      'struct-art-elevator',
+      'hangar-art-launch-shaft',
+      'tile-art-soft-dark',
+      'tile-art-hard-dark',
+      'tile-art-rock-dark',
+      'tile-art-bedrock-dark',
+      'tile-art-soft-rich',
+      'tile-art-hard-rich',
+      'tile-art-rock-rich',
+      'tile-art-bedrock-rich',
+      'underground-props-sheet',
       'surf-decor-sheet',
       'enemy-trooper-sheet',
       'enemy-mech-sheet',
       'hero-mech-sheet',
       'hero-jet-sheet',
+      'fx-explosion-sheet',
+      'fx-combat-sheet',
+      'portrait-operator-justice',
+      'portrait-operator-evil',
+      'roster-r1-heroes-sheet',
+      'roster-r1-villains-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+      }
+    }
+
+    // 修正 hero-jet-sheet 第 2 格（frame 1）左緣細小殘點：裁去左側 6px 邊緣
+    if (this.textures.exists('hero-jet-sheet')) {
+      const jetTex = this.textures.get('hero-jet-sheet');
+      const jetFrame1 = jetTex.get(1);
+      if (jetFrame1 && jetFrame1.cutWidth > 12) {
+        jetFrame1.cutX += 6;
+        jetFrame1.cutWidth -= 6;
+        jetFrame1.width = jetFrame1.cutWidth;
+        jetFrame1.updateUVs();
+      }
+    }
+
+    // Segment 4：為地底結構圖與 3×1 司令室註冊乾淨裁切影格，消除底緣殘片與橫向拉伸
+    this.registerSegment4SubFrames();
+    // Segment 4B：為 216x216 細節化地質磚切出 3×3（72x72）無縫子影格，並裁除裝飾表第 6 格頂緣殘點
+    this.registerSegment4BGeologySubFrames();
+    // Segment 6：裁去正義通訊員立繪右緣殘影，保留完整乾淨半身立繪
+    if (this.textures.exists('portrait-operator-justice')) {
+      const portraitTex = this.textures.get('portrait-operator-justice');
+      if (!portraitTex.has('clean')) {
+        const base = portraitTex.get();
+        if (base && base.width >= 220 && base.height >= 220) {
+          portraitTex.add('clean', 0, 0, 0, Math.round(base.width * 0.82), base.height);
+        }
       }
     }
 
@@ -181,51 +278,121 @@ export class BootScene extends Phaser.Scene {
       }
     }
 
-    // 註冊 Stage 1A 敵方步兵行走動畫（frames 0,1；frames 2,3 為 fire/hit 備用）
-    if (
-      this.textures.exists('enemy-trooper-sheet') &&
-      !this.anims.exists('enemy-trooper-ai-walk')
-    ) {
-      this.anims.create({
-        key: 'enemy-trooper-ai-walk',
-        frames: this.anims.generateFrameNumbers('enemy-trooper-sheet', { frames: [0, 1] }),
-        frameRate: 6,
-        repeat: -1,
-      });
+    // 註冊 Stage 1A 敵方步兵行走／開火／受擊動畫（frames 0,1 walk; 2 fire; 3 hit）
+    if (this.textures.exists('enemy-trooper-sheet')) {
+      if (!this.anims.exists('enemy-trooper-ai-walk')) {
+        this.anims.create({
+          key: 'enemy-trooper-ai-walk',
+          frames: this.anims.generateFrameNumbers('enemy-trooper-sheet', { frames: [0, 1] }),
+          frameRate: 6,
+          repeat: -1,
+        });
+      }
+      if (!this.anims.exists('enemy-trooper-ai-fire')) {
+        this.anims.create({
+          key: 'enemy-trooper-ai-fire',
+          frames: this.anims.generateFrameNumbers('enemy-trooper-sheet', { frames: [2, 2, 0] }),
+          frameRate: 10,
+          repeat: 0,
+        });
+      }
+      if (!this.anims.exists('enemy-trooper-ai-hit')) {
+        this.anims.create({
+          key: 'enemy-trooper-ai-hit',
+          frames: this.anims.generateFrameNumbers('enemy-trooper-sheet', { frames: [3, 3, 0] }),
+          frameRate: 10,
+          repeat: 0,
+        });
+      }
     }
 
-    // 註冊 Stage 1B 敵我重裝機甲步行與支援戰機飛行動畫（frames 0,1；frames 2,3 為 fire/hit/dive 備用）
-    if (
-      this.textures.exists('enemy-mech-sheet') &&
-      !this.anims.exists('enemy-mech-ai-walk')
-    ) {
-      this.anims.create({
-        key: 'enemy-mech-ai-walk',
-        frames: this.anims.generateFrameNumbers('enemy-mech-sheet', { frames: [0, 1] }),
-        frameRate: 5,
-        repeat: -1,
-      });
+    // 註冊 Stage 1B 敵我重裝機甲步行／開火／受擊動畫（frames 0,1 walk; 2 fire; 3 hit）
+    if (this.textures.exists('enemy-mech-sheet')) {
+      if (!this.anims.exists('enemy-mech-ai-walk')) {
+        this.anims.create({
+          key: 'enemy-mech-ai-walk',
+          frames: this.anims.generateFrameNumbers('enemy-mech-sheet', { frames: [0, 1] }),
+          frameRate: 5,
+          repeat: -1,
+        });
+      }
+      if (!this.anims.exists('enemy-mech-ai-fire')) {
+        this.anims.create({
+          key: 'enemy-mech-ai-fire',
+          frames: this.anims.generateFrameNumbers('enemy-mech-sheet', { frames: [2, 2, 0] }),
+          frameRate: 8,
+          repeat: 0,
+        });
+      }
+      if (!this.anims.exists('enemy-mech-ai-hit')) {
+        this.anims.create({
+          key: 'enemy-mech-ai-hit',
+          frames: this.anims.generateFrameNumbers('enemy-mech-sheet', { frames: [3, 3, 0] }),
+          frameRate: 8,
+          repeat: 0,
+        });
+      }
     }
-    if (
-      this.textures.exists('hero-mech-sheet') &&
-      !this.anims.exists('hero-mech-ai-walk')
-    ) {
-      this.anims.create({
-        key: 'hero-mech-ai-walk',
-        frames: this.anims.generateFrameNumbers('hero-mech-sheet', { frames: [0, 1] }),
-        frameRate: 5,
-        repeat: -1,
-      });
+    if (this.textures.exists('hero-mech-sheet')) {
+      if (!this.anims.exists('hero-mech-ai-walk')) {
+        this.anims.create({
+          key: 'hero-mech-ai-walk',
+          frames: this.anims.generateFrameNumbers('hero-mech-sheet', { frames: [0, 1] }),
+          frameRate: 5,
+          repeat: -1,
+        });
+      }
+      if (!this.anims.exists('hero-mech-ai-fire')) {
+        this.anims.create({
+          key: 'hero-mech-ai-fire',
+          frames: this.anims.generateFrameNumbers('hero-mech-sheet', { frames: [2, 2, 0] }),
+          frameRate: 8,
+          repeat: 0,
+        });
+      }
+      if (!this.anims.exists('hero-mech-ai-hit')) {
+        this.anims.create({
+          key: 'hero-mech-ai-hit',
+          frames: this.anims.generateFrameNumbers('hero-mech-sheet', { frames: [3, 3, 0] }),
+          frameRate: 8,
+          repeat: 0,
+        });
+      }
     }
-    if (
-      this.textures.exists('hero-jet-sheet') &&
-      !this.anims.exists('hero-jet-ai-fly')
-    ) {
+    // 支援戰機精靈表實圖幀序：frames 0,1 fly; frame 2 dive（俯衝傾角）; frame 3 fire（機鼻砲火）
+    if (this.textures.exists('hero-jet-sheet')) {
+      if (!this.anims.exists('hero-jet-ai-fly')) {
+        this.anims.create({
+          key: 'hero-jet-ai-fly',
+          frames: this.anims.generateFrameNumbers('hero-jet-sheet', { frames: [0, 1] }),
+          frameRate: 7,
+          repeat: -1,
+        });
+      }
+      if (!this.anims.exists('hero-jet-ai-dive')) {
+        this.anims.create({
+          key: 'hero-jet-ai-dive',
+          frames: this.anims.generateFrameNumbers('hero-jet-sheet', { frames: [2, 2, 2] }),
+          frameRate: 6,
+          repeat: 0,
+        });
+      }
+      if (!this.anims.exists('hero-jet-ai-fire')) {
+        this.anims.create({
+          key: 'hero-jet-ai-fire',
+          frames: this.anims.generateFrameNumbers('hero-jet-sheet', { frames: [3, 3, 0] }),
+          frameRate: 10,
+          repeat: 0,
+        });
+      }
+    }
+    // Segment 5：6 幀像素爆炸動畫（白閃→火球→火花→煙雲爆開→濃煙→餘煙）
+    if (this.textures.exists('fx-explosion-sheet') && !this.anims.exists('fx-explosion-anim')) {
       this.anims.create({
-        key: 'hero-jet-ai-fly',
-        frames: this.anims.generateFrameNumbers('hero-jet-sheet', { frames: [0, 1] }),
-        frameRate: 7,
-        repeat: -1,
+        key: 'fx-explosion-anim',
+        frames: this.anims.generateFrameNumbers('fx-explosion-sheet', { start: 0, end: 5 }),
+        frameRate: 14,
+        repeat: 0,
       });
     }
     // 地下剖面圖地質圖塊（40x28 正交矩形）
@@ -286,6 +453,80 @@ export class BootScene extends Phaser.Scene {
 
     this.scene.start('BaseScene');
     this.scene.launch('UIScene');
+  }
+
+  /**
+   * Segment 4：為新地底結構圖與 3×1 司令室建立精準子影格：
+   * - struct-art-corridor / struct-art-stairs 裁去底部 ~29% 透明間隙與殘留圖塊；
+   * - struct-art-elevator 切成頂部滑輪／中層發光電梯廂／底坑三段與單格廂體；
+   * - hangar-art-launch-shaft 裁出 2:1 桁架誘導燈節段以便垂直無縫平鋪；
+   * - room-art-command 裁去頂部多餘空白牆面，令 3×1 司令室不再橫向壓扁。
+   */
+  private registerSegment4SubFrames(): void {
+    const addFrame = (
+      key: string,
+      frameName: string,
+      yStartRatio: number,
+      heightRatio: number
+    ): void => {
+      if (!this.textures.exists(key)) return;
+      const tex = this.textures.get(key);
+      if (tex.has(frameName)) return;
+      const base = tex.get();
+      if (!base || base.width <= 0 || base.height <= 0) return;
+      const cutY = Math.max(0, Math.round(base.height * yStartRatio));
+      const cutH = Math.max(1, Math.min(base.height - cutY, Math.round(base.height * heightRatio)));
+      tex.add(frameName, 0, 0, cutY, base.width, cutH);
+    };
+
+    addFrame('struct-art-corridor', 'clean', 0, 0.705);
+    addFrame('struct-art-stairs', 'clean', 0, 0.705);
+    addFrame('struct-art-elevator', 'shaft-top', 0, 0.34);
+    addFrame('struct-art-elevator', 'shaft-mid', 0.33, 0.34);
+    addFrame('struct-art-elevator', 'shaft-bot', 0.66, 0.34);
+    addFrame('struct-art-elevator', 'cabin', 0.2, 0.52);
+    addFrame('hangar-art-launch-shaft', 'segment', 0, 0.38);
+    addFrame('room-art-command', 'wide-3x1', 0.26, 0.69);
+  }
+
+  /**
+   * Segment 4B：為 216x216 細節化地質磚建立 3×3（72x72）子影格供相鄰格子無縫平鋪，
+   * 並裁去 underground-props-sheet 第 6 格（石板）頂緣微小雜點。
+   */
+  private registerSegment4BGeologySubFrames(): void {
+    const richKeys = [
+      'tile-art-soft-rich',
+      'tile-art-hard-rich',
+      'tile-art-rock-rich',
+      'tile-art-bedrock-rich',
+    ];
+    for (const key of richKeys) {
+      if (!this.textures.exists(key)) continue;
+      const tex = this.textures.get(key);
+      const base = tex.get();
+      if (!base || base.width < 216 || base.height < 216) continue;
+      const cellW = Math.floor(base.width / 3);
+      const cellH = Math.floor(base.height / 3);
+      for (let row = 0; row < 3; row += 1) {
+        for (let col = 0; col < 3; col += 1) {
+          const frameName = `sub-${col}-${row}`;
+          if (!tex.has(frameName)) {
+            tex.add(frameName, 0, col * cellW, row * cellH, cellW, cellH);
+          }
+        }
+      }
+    }
+
+    if (this.textures.exists('underground-props-sheet')) {
+      const propTex = this.textures.get('underground-props-sheet');
+      const slabFrame = propTex.get(6);
+      if (slabFrame && slabFrame.cutHeight > 28) {
+        slabFrame.cutY += 14;
+        slabFrame.cutHeight -= 14;
+        slabFrame.height = slabFrame.cutHeight;
+        slabFrame.updateUVs();
+      }
+    }
   }
 
   private createParticleTexture(key: string, color: number): void {
