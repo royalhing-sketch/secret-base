@@ -462,6 +462,12 @@ export class BootScene extends Phaser.Scene {
     this.createParticleTexture('fx-gold', PALETTE_HEX.GOLD_BRIGHT);
     this.createParticleTexture('fx-boom', PALETTE_HEX.CRIMSON_RED);
 
+    // pixelArt: false 下，確保所有預載與程式生成嘅精靈／地質／房間／背景／特效／立繪貼圖一律採用 NEAREST 濾鏡
+    for (const key of this.textures.getTextureKeys()) {
+      if (key.startsWith('__')) continue;
+      this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+    }
+
     this.scene.start('BaseScene');
     this.scene.launch('UIScene');
   }
