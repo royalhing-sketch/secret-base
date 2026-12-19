@@ -1553,3 +1553,883 @@ export const GIANT_MONSTER_UNITS: UnitDefinition[] = [
     personality: 'worst',
   },
 ];
+
+/**
+ * 戰隊五人合體深化配置（正邪雙陣營共用結構，100% 原創）
+ * 戰隊風格：五名英雄各自駕駛專屬機體部件（戰機＝胴體/頭部、戰車＝右腳、跑車＝右腕、直升機＝左腕、列車/潛艦＝左腳/基座）
+ * 合體前以載具形態作戰，合體時五機飛來依序對接組成巨大機器人！
+ */
+export type SentaiVehicleKind = 'jet' | 'tank' | 'car' | 'helicopter' | 'submarine_train';
+export type SentaiDockPartSlot =
+  | 'torso_head'
+  | 'right_leg'
+  | 'right_arm'
+  | 'left_arm'
+  | 'left_leg_base';
+
+export interface SentaiVehicleSpec {
+  heroId: string;
+  unitNumber: number;
+  vehicleKind: SentaiVehicleKind;
+  vehicleName: string;
+  shortLabel: string;
+  partSlot: SentaiDockPartSlot;
+  partLabel: string;
+  color: number;
+  accentColor: number;
+  flying: boolean;
+  cruiseOffsetY: number;
+  approachOffsetX: number;
+  approachOffsetY: number;
+  dockOffsetX: number;
+  dockOffsetY: number;
+  speedPx: number;
+  rangePx: number;
+}
+
+export interface SentaiFusionSpec {
+  faction: FactionId;
+  teamName: string;
+  mechId: string;
+  mechName: string;
+  finisherName: string;
+  memberIds: readonly [string, string, string, string, string];
+  auraColors: readonly [number, number, number, number, number];
+  vehicles: readonly [
+    SentaiVehicleSpec,
+    SentaiVehicleSpec,
+    SentaiVehicleSpec,
+    SentaiVehicleSpec,
+    SentaiVehicleSpec,
+  ];
+  durationMs: number;
+  cooldownMs: number;
+  finisherCooldownMs: number;
+  hpBonusMultiplier: number;
+  atkBonusMultiplier: number;
+  finisherDamage: number;
+  giantBonusMultiplier: number;
+  defuseHpThresholdRatio: number;
+}
+
+export const SENTAI_FUSION_CONFIG: Readonly<Record<FactionId, SentaiFusionSpec>> = {
+  justice: {
+    faction: 'justice',
+    teamName: '五色護衛陣',
+    mechId: 'giant_g03',
+    mechName: '五色戰隊合體機・王',
+    finisherName: '五極星辰全屏斬',
+    memberIds: ['hero_zero', 'hero_retsu', 'hero_hayabusa', 'hero_nagi', 'hero_gaia'],
+    auraColors: [0xe63946, 0xff7a2f, 0xffd447, 0x36e2f8, 0x3ddc84],
+    vehicles: [
+      {
+        heroId: 'hero_zero',
+        unitNumber: 1,
+        vehicleKind: 'jet',
+        vehicleName: '蒼穹戰機 1號',
+        shortLabel: '1號 戰機',
+        partSlot: 'torso_head',
+        partLabel: '胴體／頭部',
+        color: 0xe63946,
+        accentColor: 0xffd447,
+        flying: true,
+        cruiseOffsetY: 78,
+        approachOffsetX: 0,
+        approachOffsetY: -124,
+        dockOffsetX: 0,
+        dockOffsetY: -22,
+        speedPx: 86,
+        rangePx: 230,
+      },
+      {
+        heroId: 'hero_retsu',
+        unitNumber: 2,
+        vehicleKind: 'tank',
+        vehicleName: '赤炎重戰車 2號',
+        shortLabel: '2號 戰車',
+        partSlot: 'right_leg',
+        partLabel: '右腳裝甲',
+        color: 0xff7a2f,
+        accentColor: 0xffd447,
+        flying: false,
+        cruiseOffsetY: 0,
+        approachOffsetX: 98,
+        approachOffsetY: 56,
+        dockOffsetX: 20,
+        dockOffsetY: 42,
+        speedPx: 50,
+        rangePx: 185,
+      },
+      {
+        heroId: 'hero_hayabusa',
+        unitNumber: 3,
+        vehicleKind: 'car',
+        vehicleName: '疾風突擊車 3號',
+        shortLabel: '3號 跑車',
+        partSlot: 'right_arm',
+        partLabel: '右腕武裝',
+        color: 0xffd447,
+        accentColor: 0xf8fafc,
+        flying: false,
+        cruiseOffsetY: 0,
+        approachOffsetX: 136,
+        approachOffsetY: -14,
+        dockOffsetX: 38,
+        dockOffsetY: -8,
+        speedPx: 78,
+        rangePx: 165,
+      },
+      {
+        heroId: 'hero_nagi',
+        unitNumber: 4,
+        vehicleKind: 'helicopter',
+        vehicleName: '銀翼直升機 4號',
+        shortLabel: '4號 直升機',
+        partSlot: 'left_arm',
+        partLabel: '左腕武裝',
+        color: 0x36e2f8,
+        accentColor: 0xf8fafc,
+        flying: true,
+        cruiseOffsetY: 54,
+        approachOffsetX: -136,
+        approachOffsetY: -14,
+        dockOffsetX: -38,
+        dockOffsetY: -8,
+        speedPx: 74,
+        rangePx: 215,
+      },
+      {
+        heroId: 'hero_gaia',
+        unitNumber: 5,
+        vehicleKind: 'submarine_train',
+        vehicleName: '大地裝甲列車 5號',
+        shortLabel: '5號 列車',
+        partSlot: 'left_leg_base',
+        partLabel: '左腳／基座',
+        color: 0x3ddc84,
+        accentColor: 0xffd447,
+        flying: false,
+        cruiseOffsetY: 0,
+        approachOffsetX: -98,
+        approachOffsetY: 56,
+        dockOffsetX: -20,
+        dockOffsetY: 42,
+        speedPx: 54,
+        rangePx: 190,
+      },
+    ],
+    durationMs: 22000,
+    cooldownMs: 32000,
+    finisherCooldownMs: 9000,
+    hpBonusMultiplier: 1.45,
+    atkBonusMultiplier: 1.55,
+    finisherDamage: 260,
+    giantBonusMultiplier: 1.25,
+    defuseHpThresholdRatio: 0.2,
+  },
+  evil: {
+    faction: 'evil',
+    teamName: '五災霸道陣',
+    mechId: 'giant_g03',
+    mechName: '五災霸道魔神・皇',
+    finisherName: '暗黑五極終焉砲',
+    memberIds: ['evil_scorp', 'evil_abyss', 'evil_lava', 'evil_volt', 'evil_frost'],
+    auraColors: [0xff2e4c, 0x9b5de5, 0xff7a2f, 0x36e2f8, 0xcbd5e1],
+    vehicles: [
+      {
+        heroId: 'evil_scorp',
+        unitNumber: 1,
+        vehicleKind: 'jet',
+        vehicleName: '血曜魔戰機 1號',
+        shortLabel: '1號 魔戰機',
+        partSlot: 'torso_head',
+        partLabel: '胴體／頭部',
+        color: 0xff2e4c,
+        accentColor: 0xffd447,
+        flying: true,
+        cruiseOffsetY: 78,
+        approachOffsetX: 0,
+        approachOffsetY: -124,
+        dockOffsetX: 0,
+        dockOffsetY: -22,
+        speedPx: 86,
+        rangePx: 230,
+      },
+      {
+        heroId: 'evil_lava',
+        unitNumber: 2,
+        vehicleKind: 'tank',
+        vehicleName: '熔岩魔戰車 2號',
+        shortLabel: '2號 魔戰車',
+        partSlot: 'right_leg',
+        partLabel: '右腳裝甲',
+        color: 0xff7a2f,
+        accentColor: 0xff2e4c,
+        flying: false,
+        cruiseOffsetY: 0,
+        approachOffsetX: 98,
+        approachOffsetY: 56,
+        dockOffsetX: 20,
+        dockOffsetY: 42,
+        speedPx: 50,
+        rangePx: 185,
+      },
+      {
+        heroId: 'evil_volt',
+        unitNumber: 3,
+        vehicleKind: 'car',
+        vehicleName: '雷霆突擊車 3號',
+        shortLabel: '3號 突擊車',
+        partSlot: 'right_arm',
+        partLabel: '右腕武裝',
+        color: 0x36e2f8,
+        accentColor: 0x9b5de5,
+        flying: false,
+        cruiseOffsetY: 0,
+        approachOffsetX: 136,
+        approachOffsetY: -14,
+        dockOffsetX: 38,
+        dockOffsetY: -8,
+        speedPx: 78,
+        rangePx: 165,
+      },
+      {
+        heroId: 'evil_abyss',
+        unitNumber: 4,
+        vehicleKind: 'helicopter',
+        vehicleName: '深淵武裝機 4號',
+        shortLabel: '4號 武裝機',
+        partSlot: 'left_arm',
+        partLabel: '左腕武裝',
+        color: 0x9b5de5,
+        accentColor: 0xff2e4c,
+        flying: true,
+        cruiseOffsetY: 54,
+        approachOffsetX: -136,
+        approachOffsetY: -14,
+        dockOffsetX: -38,
+        dockOffsetY: -8,
+        speedPx: 74,
+        rangePx: 215,
+      },
+      {
+        heroId: 'evil_frost',
+        unitNumber: 5,
+        vehicleKind: 'submarine_train',
+        vehicleName: '寒鐵潛艦 5號',
+        shortLabel: '5號 潛艦',
+        partSlot: 'left_leg_base',
+        partLabel: '左腳／基座',
+        color: 0xcbd5e1,
+        accentColor: 0x36e2f8,
+        flying: false,
+        cruiseOffsetY: 0,
+        approachOffsetX: -98,
+        approachOffsetY: 56,
+        dockOffsetX: -20,
+        dockOffsetY: 42,
+        speedPx: 54,
+        rangePx: 190,
+      },
+    ],
+    durationMs: 22000,
+    cooldownMs: 32000,
+    finisherCooldownMs: 9000,
+    hpBonusMultiplier: 1.45,
+    atkBonusMultiplier: 1.55,
+    finisherDamage: 265,
+    giantBonusMultiplier: 1.25,
+    defuseHpThresholdRatio: 0.2,
+  },
+};
+
+export function getSentaiVehicleSpec(
+  faction: FactionId,
+  heroId: string
+): SentaiVehicleSpec | undefined {
+  const vehicles = SENTAI_FUSION_CONFIG[faction].vehicles;
+  for (let i = 0; i < vehicles.length; i += 1) {
+    const v = vehicles[i]!;
+    if (v.heroId === heroId) return v;
+  }
+  return undefined;
+}
+
+/**
+ * 英雄配對組合技（依現有 R1/R2 英雄與反派 ID 配對，100% 原創）
+ */
+export type PairComboVisualStyle =
+  | 'cross_slash'
+  | 'beam_refract'
+  | 'thunder_quake'
+  | 'chaos_beam'
+  | 'cross_beam';
+
+export interface HeroPairComboDef {
+  id: string;
+  faction: FactionId;
+  name: string;
+  subtitle: string;
+  memberIds: readonly [string, string];
+  style: PairComboVisualStyle;
+  colors: readonly [number, number];
+  damage: number;
+  radiusPx: number;
+  cooldownMs: number;
+  energyCost: number;
+}
+
+export const HERO_PAIR_COMBOS: readonly HeroPairComboDef[] = [
+  {
+    id: 'pair_claw_web',
+    faction: 'justice',
+    name: '天羅鋼爪亂舞',
+    subtitle: '蛛網鎖敵 × 鋼爪高速連斬',
+    memberIds: ['hero_h01', 'hero_h03'],
+    style: 'cross_slash',
+    colors: [0xffd447, 0x36e2f8],
+    damage: 185,
+    radiusPx: 260,
+    cooldownMs: 18000,
+    energyCost: 100,
+  },
+  {
+    id: 'pair_armor_shield',
+    faction: 'justice',
+    name: '星盾折射粒子砲',
+    subtitle: '荷電粒子砲 × 星盾廣域折射',
+    memberIds: ['hero_h02', 'hero_h05'],
+    style: 'beam_refract',
+    colors: [0xff7a2f, 0x36e2f8],
+    damage: 205,
+    radiusPx: 340,
+    cooldownMs: 20000,
+    energyCost: 100,
+  },
+  {
+    id: 'pair_giant_thunder',
+    faction: 'justice',
+    name: '裂地雷霆震天擊',
+    subtitle: '大地崩擊 × 九天雷霆落雷',
+    memberIds: ['hero_h04', 'hero_h06'],
+    style: 'thunder_quake',
+    colors: [0x3ddc84, 0x62f2ff],
+    damage: 230,
+    radiusPx: 310,
+    cooldownMs: 22000,
+    energyCost: 100,
+  },
+  {
+    id: 'pair_mystic_scarlet',
+    faction: 'justice',
+    name: '星門混沌雙星爆',
+    subtitle: '秘術星門 × 緋紅混沌交錯波',
+    memberIds: ['hero_h07', 'hero_h10'],
+    style: 'chaos_beam',
+    colors: [0xffd447, 0xff3b5c],
+    damage: 215,
+    radiusPx: 320,
+    cooldownMs: 20000,
+    energyCost: 100,
+  },
+  {
+    id: 'pair_panther_star',
+    faction: 'justice',
+    name: '振金極光貫穿陣',
+    subtitle: '影爪瞬閃 × 星輝極光雙重砲',
+    memberIds: ['hero_h08', 'hero_h09'],
+    style: 'cross_beam',
+    colors: [0xa855f7, 0xffd447],
+    damage: 210,
+    radiusPx: 300,
+    cooldownMs: 19000,
+    energyCost: 100,
+  },
+  {
+    id: 'pair_evil_tyrant_magnet',
+    faction: 'evil',
+    name: '紫曜磁暴滅絕波',
+    subtitle: '紫曜重壓 × 磁力金屬風暴',
+    memberIds: ['villain_v01', 'villain_v04'],
+    style: 'chaos_beam',
+    colors: [0xa855f7, 0xff3b5c],
+    damage: 225,
+    radiusPx: 320,
+    cooldownMs: 21000,
+    energyCost: 100,
+  },
+  {
+    id: 'pair_evil_symbiote',
+    faction: 'evil',
+    name: '雙生血液狂潮斬',
+    subtitle: '黑液吞噬 × 血刃狂亂連擊',
+    memberIds: ['villain_v08', 'villain_v09'],
+    style: 'cross_slash',
+    colors: [0x7c3aed, 0xff2e4c],
+    damage: 210,
+    radiusPx: 280,
+    cooldownMs: 19000,
+    energyCost: 100,
+  },
+];
+
+/**
+ * 巨機換裝形態（3 種可即時切換裝備：近戰重裝／遠程炮擊／飛行高速）
+ */
+export type GiantMechLoadoutId = 'melee_heavy' | 'ranged_artillery' | 'flight_highspeed';
+export type GiantMechAttackMode = 'melee_cleave' | 'artillery_salvo' | 'aerial_burst';
+
+export interface GiantMechLoadoutDef {
+  id: GiantMechLoadoutId;
+  name: string;
+  shortLabel: string;
+  description: string;
+  attackMode: GiantMechAttackMode;
+  flying: boolean;
+  hpMultiplier: number;
+  atkMultiplier: number;
+  speedPx: number;
+  rangePx: number;
+  stopDistPx: number;
+  fireCooldownMs: number;
+  accentColor: number;
+  scaleMultiplier: number;
+  hoverOffsetY: number;
+}
+
+export const DEFAULT_GIANT_MECH_LOADOUT_ID: GiantMechLoadoutId = 'melee_heavy';
+
+export const GIANT_MECH_LOADOUTS: readonly GiantMechLoadoutDef[] = [
+  {
+    id: 'melee_heavy',
+    name: '近戰重裝「破甲巨刃」',
+    shortLabel: '近戰重裝',
+    description: 'HP+25% 攻+20%｜重裝推進＋廣域破甲巨刃順劈',
+    attackMode: 'melee_cleave',
+    flying: false,
+    hpMultiplier: 1.25,
+    atkMultiplier: 1.2,
+    speedPx: 34,
+    rangePx: 165,
+    stopDistPx: 108,
+    fireCooldownMs: 820,
+    accentColor: 0xffa84c,
+    scaleMultiplier: 1.05,
+    hoverOffsetY: 0,
+  },
+  {
+    id: 'ranged_artillery',
+    name: '遠程炮擊「重砲殲滅」',
+    shortLabel: '遠程炮擊',
+    description: '攻+15% 射程480｜雙肩導彈齊射＋遠距貫穿鐳射',
+    attackMode: 'artillery_salvo',
+    flying: false,
+    hpMultiplier: 1.0,
+    atkMultiplier: 1.15,
+    speedPx: 26,
+    rangePx: 480,
+    stopDistPx: 265,
+    fireCooldownMs: 1180,
+    accentColor: 0x36e2f8,
+    scaleMultiplier: 1.01,
+    hoverOffsetY: 0,
+  },
+  {
+    id: 'flight_highspeed',
+    name: '飛行高速「蒼穹疾翼」',
+    shortLabel: '飛行高速',
+    description: '移速64 浮空高速｜連射雙聯電漿光彈＋高速機動',
+    attackMode: 'aerial_burst',
+    flying: true,
+    hpMultiplier: 0.9,
+    atkMultiplier: 1.05,
+    speedPx: 64,
+    rangePx: 340,
+    stopDistPx: 195,
+    fireCooldownMs: 680,
+    accentColor: 0xb8f4ff,
+    scaleMultiplier: 0.97,
+    hoverOffsetY: 26,
+  },
+];
+
+export function isValidGiantMechLoadoutId(val: unknown): val is GiantMechLoadoutId {
+  return val === 'melee_heavy' || val === 'ranged_artillery' || val === 'flight_highspeed';
+}
+
+export function getGiantMechLoadout(id: GiantMechLoadoutId): GiantMechLoadoutDef {
+  return GIANT_MECH_LOADOUTS.find((l) => l.id === id) ?? GIANT_MECH_LOADOUTS[0]!;
+}
+
+// ============================================================================
+// 自訂英雄系統（Custom Hero）數據定義與本地持久化
+// ============================================================================
+
+export const CUSTOM_HERO_ID = 'custom_hero';
+export const CUSTOM_HERO_STORAGE_KEY = 'secret_base_custom_hero_v1';
+
+export type CustomHeroSpecialId = 'beam_aoe' | 'heal_allies' | 'shield' | 'multi_hit';
+export type CustomHeroRoleId = 'atk' | 'def' | 'spd';
+
+export interface CustomHeroColorOption {
+  id: string;
+  label: string;
+  hex: number;
+  css: string;
+}
+
+export interface CustomHeroSpecialOption {
+  id: CustomHeroSpecialId;
+  name: string;
+  shortDesc: string;
+  element: ElementType;
+}
+
+export interface CustomHeroRolePreset {
+  id: CustomHeroRoleId;
+  label: string;
+  shortDesc: string;
+  maxHp: number;
+  atk: number;
+  def: number;
+  special: number;
+  speed: SpeedTier;
+  isMelee: boolean;
+}
+
+export interface CustomHeroConfig {
+  name: string;
+  colorId: string;
+  specialId: CustomHeroSpecialId;
+  roleId: CustomHeroRoleId;
+}
+
+export const CUSTOM_HERO_COLORS: readonly CustomHeroColorOption[] = [
+  { id: 'crimson', label: '烈焰紅', hex: 0xff5252, css: '#ff5252' },
+  { id: 'cyan', label: '蒼穹藍', hex: 0x38d9ff, css: '#38d9ff' },
+  { id: 'emerald', label: '翠風綠', hex: 0x4ade80, css: '#4ade80' },
+  { id: 'gold', label: '黃金甲', hex: 0xfacc15, css: '#facc15' },
+  { id: 'purple', label: '紫冥影', hex: 0xc084fc, css: '#c084fc' },
+  { id: 'silver', label: '銀白光', hex: 0xf1f5f9, css: '#f1f5f9' },
+];
+
+export const CUSTOM_HERO_SPECIALS: readonly CustomHeroSpecialOption[] = [
+  {
+    id: 'beam_aoe',
+    name: '極光掃射',
+    shortDesc: '範圍光束砲，同時轟擊最多 3 名敵軍',
+    element: 'light',
+  },
+  {
+    id: 'heal_allies',
+    name: '聖光治癒',
+    shortDesc: '恢復全體友軍與巨大兵器 25% 耐久',
+    element: 'water',
+  },
+  {
+    id: 'shield',
+    name: '鋼鐵護盾',
+    shortDesc: '展開能量護盾吸收火力並反震敵軍',
+    element: 'earth',
+  },
+  {
+    id: 'multi_hit',
+    name: '極速連斬',
+    shortDesc: '對前排敵軍發動 3 連高速爆發斬擊',
+    element: 'fire',
+  },
+];
+
+export const CUSTOM_HERO_ROLE_PRESETS: readonly CustomHeroRolePreset[] = [
+  {
+    id: 'atk',
+    label: '攻擊型',
+    shortDesc: '高攻爆發｜HP 122 / 攻 64 / 防 24 / 速中',
+    maxHp: 122,
+    atk: 64,
+    def: 24,
+    special: 94,
+    speed: 'normal',
+    isMelee: false,
+  },
+  {
+    id: 'def',
+    label: '防禦型',
+    shortDesc: '鐵壁前衛｜HP 170 / 攻 46 / 防 42 / 速中',
+    maxHp: 170,
+    atk: 46,
+    def: 42,
+    special: 80,
+    speed: 'normal',
+    isMelee: true,
+  },
+  {
+    id: 'spd',
+    label: '速度型',
+    shortDesc: '疾風突擊｜HP 114 / 攻 54 / 防 26 / 極快',
+    maxHp: 114,
+    atk: 54,
+    def: 26,
+    special: 86,
+    speed: 'superfast',
+    isMelee: true,
+  },
+];
+
+export function getCustomHeroColor(colorId: string): CustomHeroColorOption {
+  return CUSTOM_HERO_COLORS.find((c) => c.id === colorId) ?? CUSTOM_HERO_COLORS[0]!;
+}
+
+export function getCustomHeroSpecial(specialId: CustomHeroSpecialId): CustomHeroSpecialOption {
+  return CUSTOM_HERO_SPECIALS.find((s) => s.id === specialId) ?? CUSTOM_HERO_SPECIALS[0]!;
+}
+
+export function getCustomHeroRole(roleId: CustomHeroRoleId): CustomHeroRolePreset {
+  return CUSTOM_HERO_ROLE_PRESETS.find((r) => r.id === roleId) ?? CUSTOM_HERO_ROLE_PRESETS[0]!;
+}
+
+export function sanitizeCustomHeroConfig(raw: unknown): CustomHeroConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<CustomHeroConfig>;
+  const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 12) : '';
+  if (!name) return null;
+  const colorId = CUSTOM_HERO_COLORS.some((c) => c.id === obj.colorId)
+    ? (obj.colorId as string)
+    : CUSTOM_HERO_COLORS[0]!.id;
+  const specialId = CUSTOM_HERO_SPECIALS.some((s) => s.id === obj.specialId)
+    ? (obj.specialId as CustomHeroSpecialId)
+    : 'beam_aoe';
+  const roleId = CUSTOM_HERO_ROLE_PRESETS.some((r) => r.id === obj.roleId)
+    ? (obj.roleId as CustomHeroRoleId)
+    : 'atk';
+  return { name, colorId, specialId, roleId };
+}
+
+export function buildCustomHeroUnitDef(
+  config: CustomHeroConfig,
+  faction: FactionId
+): UnitDefinition {
+  const role = getCustomHeroRole(config.roleId);
+  const spec = getCustomHeroSpecial(config.specialId);
+  return {
+    id: CUSTOM_HERO_ID,
+    name: config.name,
+    faction,
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: spec.element,
+    speed: role.speed,
+    level: 3,
+    maxHp: role.maxHp,
+    atk: role.atk,
+    def: role.def,
+    special: role.special,
+    specialName: spec.name,
+    acquireMethod: 'event',
+    unlockMission: 1,
+    hireCost: 0,
+    personality: 'best',
+  };
+}
+
+export function loadCustomHeroFromStorage(): CustomHeroConfig | null {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_HERO_STORAGE_KEY);
+    if (!raw) return null;
+    return sanitizeCustomHeroConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomHeroToStorage(config: CustomHeroConfig): boolean {
+  try {
+    window.localStorage.setItem(CUSTOM_HERO_STORAGE_KEY, JSON.stringify(config));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// 成就系統（Achievements）數據定義與本地持久化
+// ============================================================================
+
+export const ACHIEVEMENTS_STORAGE_KEY = 'secret_base_achievements_v1';
+
+export type AchievementId =
+  | 'first_dig'
+  | 'first_room'
+  | 'first_battle_win'
+  | 'defeat_boss'
+  | 'giant_deploy'
+  | 'combine_mech'
+  | 'repel_invasion'
+  | 'interrogate_prisoner'
+  | 'reach_day_5'
+  | 'accumulate_funds'
+  | 'clear_chapter'
+  | 'custom_hero_created';
+
+export interface AchievementDef {
+  id: AchievementId;
+  title: string;
+  description: string;
+  target: number;
+  unitLabel: string;
+}
+
+export interface AchievementSaveState {
+  unlocked: Partial<Record<AchievementId, string>>;
+  progress: Record<AchievementId, number>;
+}
+
+export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
+  {
+    id: 'first_dig',
+    title: '初次開挖',
+    description: '挖掘第 1 格地下空間，正式展開秘密基地工程。',
+    target: 1,
+    unitLabel: '格',
+  },
+  {
+    id: 'first_room',
+    title: '基地初成',
+    description: '興建第 1 座地下設施房間。',
+    target: 1,
+    unitLabel: '間',
+  },
+  {
+    id: 'first_battle_win',
+    title: '初戰告捷',
+    description: '贏得第 1 場地面防衛戰或總攻戰。',
+    target: 1,
+    unitLabel: '勝',
+  },
+  {
+    id: 'defeat_boss',
+    title: '強敵擊破',
+    description: '擊敗中 Boss 或巨大怪獸 Boss。',
+    target: 1,
+    unitLabel: '次',
+  },
+  {
+    id: 'giant_deploy',
+    title: '巨人出擊',
+    description: '派遣巨大機器人升空參與地面戰鬥。',
+    target: 1,
+    unitLabel: '次',
+  },
+  {
+    id: 'combine_mech',
+    title: '五機合體',
+    description: '觸發五色戰隊合體機・王合體出擊！',
+    target: 1,
+    unitLabel: '次',
+  },
+  {
+    id: 'repel_invasion',
+    title: '守住地底',
+    description: '成功擊退敵軍地下走廊入侵小隊。',
+    target: 1,
+    unitLabel: '次',
+  },
+  {
+    id: 'interrogate_prisoner',
+    title: '情報審訊',
+    description: '俘虜敵軍入侵者並送往尋問室審訊。',
+    target: 1,
+    unitLabel: '人',
+  },
+  {
+    id: 'reach_day_5',
+    title: '持久作戰',
+    description: '秘密基地持續運作達到第 5 日。',
+    target: 5,
+    unitLabel: '日',
+  },
+  {
+    id: 'accumulate_funds',
+    title: '雄厚資金',
+    description: '基地累積持有資金達 10,000 萬以上。',
+    target: 10000,
+    unitLabel: '萬',
+  },
+  {
+    id: 'clear_chapter',
+    title: '關卡制霸',
+    description: '攻陷敵方主基地並通關任一關卡。',
+    target: 1,
+    unitLabel: '關',
+  },
+  {
+    id: 'custom_hero_created',
+    title: '原創英雄',
+    description: '建立屬於自己的自訂英雄並編入戰隊。',
+    target: 1,
+    unitLabel: '名',
+  },
+];
+
+export function createDefaultAchievementState(): AchievementSaveState {
+  return {
+    unlocked: {},
+    progress: {
+      first_dig: 0,
+      first_room: 0,
+      first_battle_win: 0,
+      defeat_boss: 0,
+      giant_deploy: 0,
+      combine_mech: 0,
+      repel_invasion: 0,
+      interrogate_prisoner: 0,
+      reach_day_5: 1,
+      accumulate_funds: 0,
+      clear_chapter: 0,
+      custom_hero_created: 0,
+    },
+  };
+}
+
+export function sanitizeAchievementState(raw: unknown): AchievementSaveState {
+  const base = createDefaultAchievementState();
+  if (!raw || typeof raw !== 'object') return base;
+  const obj = raw as Partial<AchievementSaveState>;
+  if (obj.unlocked && typeof obj.unlocked === 'object') {
+    for (const def of ACHIEVEMENT_DEFS) {
+      const ts = obj.unlocked[def.id];
+      if (typeof ts === 'string' && ts.length > 0) {
+        base.unlocked[def.id] = ts;
+      }
+    }
+  }
+  if (obj.progress && typeof obj.progress === 'object') {
+    for (const def of ACHIEVEMENT_DEFS) {
+      const val = obj.progress[def.id];
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        base.progress[def.id] = val;
+      }
+    }
+  }
+  return base;
+}
+
+export function loadAchievementsFromStorage(): AchievementSaveState {
+  try {
+    const raw = window.localStorage.getItem(ACHIEVEMENTS_STORAGE_KEY);
+    if (!raw) return createDefaultAchievementState();
+    return sanitizeAchievementState(JSON.parse(raw));
+  } catch {
+    return createDefaultAchievementState();
+  }
+}
+
+export function saveAchievementsToStorage(state: AchievementSaveState): boolean {
+  try {
+    window.localStorage.setItem(ACHIEVEMENTS_STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
+}
