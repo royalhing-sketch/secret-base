@@ -2,10 +2,24 @@ import Phaser from 'phaser';
 import { PALETTE, PALETTE_HEX } from '../config';
 import type { FactionId } from '../data/goods';
 import { GIANT_WEAPONS } from '../data/giantWeapons';
-import { EVIL_UNITS, JUSTICE_UNITS, R1_HERO_UNITS, R1_VILLAIN_UNITS, SQUAD_COMBOS } from '../data/units';
 import {
+  EVIL_UNITS,
+  GIANT_HERO_UNITS,
+  GIANT_MONSTER_UNITS,
+  JUSTICE_UNITS,
+  R1_HERO_UNITS,
+  R1_VILLAIN_UNITS,
+  R2_HERO_UNITS,
+  R2_VILLAIN_UNITS,
+  SQUAD_COMBOS,
+} from '../data/units';
+import {
+  getGiantMonsterSheetFrame,
+  getGiantRobotSheetFrame,
   getR1HeroSheetFrame,
   getR1VillainSheetFrame,
+  GIANT_MONSTERS_SHEET_KEY,
+  GIANT_ROBOTS_SHEET_KEY,
   R1_HEROES_SHEET_KEY,
   R1_VILLAINS_SHEET_KEY,
 } from '../graphics/rosterSprites';
@@ -136,6 +150,8 @@ export class UIScene extends Phaser.Scene {
   private cutsceneHeaderText!: Phaser.GameObjects.Text;
   private cutsceneText!: Phaser.GameObjects.Text;
   private cutsceneBaseY = 0;
+  private cutsceneQueue: Array<{ text: string; header?: string; durationMs: number }> = [];
+  private cutsceneTimer: Phaser.Time.TimerEvent | null = null;
   private tutorialOverlay!: Phaser.GameObjects.Container;
   private codexOverlay!: Phaser.GameObjects.Container;
   private bankruptOverlay!: Phaser.GameObjects.Container;
@@ -185,8 +201,15 @@ export class UIScene extends Phaser.Scene {
     this.game.events.on('hud:update', (payload: HudStatePayload) => {
       this.renderState(payload);
     });
-    this.game.events.on('cutscene:show', (text: string) => {
-      this.showCutsceneBanner(text);
+    this.game.events.on(
+      'cutscene:show',
+      (payload: string | { lines: string[]; header?: string; durationMs?: number }) => {
+        this.enqueueCutsceneBanner(payload);
+      }
+    );
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.clearCutsceneQueue();
     });
 
     this.scale.on('resize', () => {
@@ -1495,20 +1518,90 @@ export class UIScene extends Phaser.Scene {
     ]);
   }
 
-  private showCutsceneBanner(text: string): void {
-    const isCrisis = /⚠|緊急|💥|直擊|撤退|進攻|低於\s*30%|警報/.test(text);
+  private clearCutsceneQueue(): void {
+    this.cutsceneQueue = [];
+    if (this.cutsceneTimer) {
+      this.cutsceneTimer.remove(false);
+      this.cutsceneTimer = null;
+    }
+  }
+
+  private enqueueCutsceneBanner(
+    payload: string | { lines: string[]; header?: string; durationMs?: number }
+  ): void {
+    if (typeof payload === 'string') {
+      this.clearCutsceneQueue();
+      this.showCutsceneBanner(payload);
+      return;
+    }
+    const cleanLines = payload.lines.filter((line) => line.trim().length > 0);
+    if (cleanLines.length === 0) return;
+
+    const baseDuration = payload.durationMs ?? 2600;
+    this.clearCutsceneQueue();
+    this.cutsceneQueue = cleanLines.map((text, idx) => ({
+      text,
+      header:
+        payload.header !== undefined
+          ? `${payload.header} (${idx + 1}/${cleanLines.length})`
+          : undefined,
+      durationMs: baseDuration,
+    }));
+    this.playNextCutsceneFromQueue();
+  }
+
+  private playNextCutsceneFromQueue(): void {
+    const next = this.cutsceneQueue.shift();
+    if (!next) return;
+    const hasMore = this.cutsceneQueue.length > 0;
+    this.showCutsceneBanner(next.text, next.header, next.durationMs, hasMore);
+    if (hasMore) {
+      this.cutsceneTimer = this.time.delayedCall(next.durationMs, () => {
+        this.cutsceneTimer = null;
+        if (!this.scene.isActive()) return;
+        this.playNextCutsceneFromQueue();
+      });
+    }
+  }
+
+  private showCutsceneBanner(
+    text: string,
+    customHeader?: string,
+    durationMs?: number,
+    keepOpenForNext = false
+  ): void {
+    const isCombine = /五機合體/.test(text);
+    const isCounterattackWin = /反攻成功/.test(text);
+    const isCrisis =
+      !isCombine &&
+      !isCounterattackWin &&
+      /⚠|緊急|💥|直擊|撤退|進攻|低於\s*30%|警報/.test(text);
     const opName = this.currentFaction === 'evil' ? '通訊員・黑咲' : '通訊員・小嵐';
 
     this.redrawCutsceneChrome(isCrisis);
     this.applyOperatorPortrait(this.cutscenePortrait, this.currentFaction, 64, 64);
     this.cutsceneHeaderText.setText(
-      isCrisis ? `▲ EMERGENCY COMMS // ${opName}` : `■ HQ COMMS // ${opName}`
+      customHeader
+        ? `${customHeader} // ${opName}`
+        : isCounterattackWin
+          ? `★ COUNTERATTACK VICTORY // ${opName}`
+          : isCombine
+            ? `★ SUPER COMBINE // ${opName}`
+            : isCrisis
+              ? `▲ EMERGENCY COMMS // ${opName}`
+              : `■ HQ COMMS // ${opName}`
     );
     this.cutsceneHeaderText.setColor(
-      isCrisis ? PALETTE.CRIMSON_RED : PALETTE.CYBER_CYAN
+      isCombine || isCounterattackWin
+        ? PALETTE.GOLD_BRIGHT
+        : isCrisis
+          ? PALETTE.CRIMSON_RED
+          : PALETTE.CYBER_CYAN
     );
     this.cutsceneText.setText(text);
-    this.cutsceneText.setColor(isCrisis ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE);
+    this.cutsceneText.setColor(
+      isCombine || isCounterattackWin || isCrisis ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE
+    );
 
     const targetY = this.cutsceneBaseY || this.scale.height - 96;
     this.cutsceneBanner.setVisible(true);
@@ -1521,13 +1614,15 @@ export class UIScene extends Phaser.Scene {
       duration: 180,
       ease: 'Cubic.easeOut',
     });
-    this.tweens.add({
-      targets: this.cutsceneBanner,
-      alpha: 0,
-      delay: isCrisis ? 2800 : 2000,
-      duration: 500,
-      onComplete: () => this.cutsceneBanner.setVisible(false),
-    });
+    if (!keepOpenForNext) {
+      this.tweens.add({
+        targets: this.cutsceneBanner,
+        alpha: 0,
+        delay: durationMs ?? (isCrisis ? 2800 : 2000),
+        duration: 500,
+        onComplete: () => this.cutsceneBanner.setVisible(false),
+      });
+    }
   }
 
   private createTutorialOverlay(): void {
@@ -1552,11 +1647,11 @@ export class UIScene extends Phaser.Scene {
     const body = this.add.text(
       -250,
       -106,
-      '1. 挖地尋寶：揀選 [2] 挖地，點擊軟土開空間並搵「特殊裝置」解鎖硬土。\n\n' +
-        '2. 建動力與房間：切去「建造」分頁，先起 動力室(0h)，再貼住起 研究室／保安室／格納庫（斷動力即停運！）。\n\n' +
-        '3. 管理現金流：切去「地上」建 百貨店＋放送局 賺錢、建 農田 每 5 日補糧；資金跌穿 0 會破產！\n\n' +
-        '4. 強化部隊：切去「戰略」按 [U] 觸發變身／再改造；切去「兵器」整備巨大兵器。\n\n' +
-        '5. 擊敗敵司令過關：按 [K] 迎擊中Boss，按 [L] 總攻敵方主基地即可過關並解鎖第 2–5 關！',
+      '1. 挖掘尋寶：選用 [2] 挖地工具點擊地下軟土，開闢基地空間並尋找「特殊裝置」解鎖硬土。\n\n' +
+        '2. 建造供電：開啟右上「建造」分頁，優先興建【動力室】，再相鄰建造研究室／保安室（斷動力即停運！）。\n\n' +
+        '3. 格納庫與巨大兵器：建造 2×2【格納庫】並於「兵器」分頁整備巨大機器人，開戰時自動升空出擊。\n\n' +
+        '4. 地上經營：於「地上」分頁興建百貨店＋放送局賺取資金、建農田補糧，並架設防禦砲台。\n\n' +
+        '5. 迎擊與反攻：按 [K] 迎擊來襲敵軍（擊退後有機會自動發動反攻敵方據點！），按 [L] 總攻敵司令通關！',
       {
         fontFamily: 'monospace',
         fontSize: '11px',
@@ -1595,12 +1690,67 @@ export class UIScene extends Phaser.Scene {
     const card = this.add.rectangle(0, 0, 740, 500, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setStrokeStyle(3, PALETTE_HEX.GOLD_BRIGHT, 1);
 
-    const title = this.add.text(0, -224, '📖 單位圖鑑（基礎陣容＋R1 擴充 10 名英雄／反派）', {
+    const title = this.add.text(-346, -226, '📖 單位圖鑑（基礎＋R1＋R2＋巨大機＆怪獸）', {
       fontFamily: 'monospace',
-      fontSize: '14px',
+      fontSize: '12px',
       color: PALETTE.GOLD_BRIGHT,
     });
-    title.setOrigin(0.5, 0.5);
+    title.setOrigin(0, 0.5);
+
+    const rosterPage = this.add.container(0, 0);
+    const r2Page = this.add.container(0, 0);
+    const giantPage = this.add.container(0, 0);
+    r2Page.setVisible(false);
+    giantPage.setVisible(false);
+
+    const tabRosterRect = this.add.rectangle(76, -226, 88, 24, PALETTE_HEX.GOLD_BRIGHT, 1);
+    tabRosterRect.setInteractive({ useHandCursor: true });
+    this.bindUiHover(tabRosterRect);
+    const tabRosterTxt = this.add
+      .text(76, -226, '基礎＆R1', {
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const tabR2Rect = this.add.rectangle(172, -226, 88, 24, PALETTE_HEX.SLATE_BLUE, 1);
+    tabR2Rect.setInteractive({ useHandCursor: true });
+    this.bindUiHover(tabR2Rect);
+    const tabR2Txt = this.add
+      .text(172, -226, 'R2新角', {
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const tabGiantRect = this.add.rectangle(282, -226, 116, 24, PALETTE_HEX.SLATE_BLUE, 1);
+    tabGiantRect.setInteractive({ useHandCursor: true });
+    this.bindUiHover(tabGiantRect);
+    const tabGiantTxt = this.add
+      .text(282, -226, '巨大機＆怪獸', {
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const switchCodexTab = (tab: 'r1' | 'r2' | 'giant'): void => {
+      rosterPage.setVisible(tab === 'r1');
+      r2Page.setVisible(tab === 'r2');
+      giantPage.setVisible(tab === 'giant');
+      tabRosterRect.setFillStyle(tab === 'r1' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE, 1);
+      tabRosterTxt.setColor(tab === 'r1' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+      tabR2Rect.setFillStyle(tab === 'r2' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE, 1);
+      tabR2Txt.setColor(tab === 'r2' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+      tabGiantRect.setFillStyle(tab === 'giant' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE, 1);
+      tabGiantTxt.setColor(tab === 'giant' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+      audioSystem.playSfx('click');
+    };
+    tabRosterRect.on('pointerdown', () => switchCodexTab('r1'));
+    tabR2Rect.on('pointerdown', () => switchCodexTab('r2'));
+    tabGiantRect.on('pointerdown', () => switchCodexTab('giant'));
 
     const jHeroes = JUSTICE_UNITS.filter((u) => u.category === 'hero')
       .map((u) => `${u.name}(攻${u.atk}/防${u.def})`)
@@ -1645,9 +1795,16 @@ export class UIScene extends Phaser.Scene {
     };
 
     const r1Items: Phaser.GameObjects.GameObject[] = [];
-    const renderColumn = (list: typeof R1_HERO_UNITS, startX: number): void => {
+    const r2Items: Phaser.GameObjects.GameObject[] = [];
+    const renderColumn = (
+      list: typeof R1_HERO_UNITS,
+      startX: number,
+      target: Phaser.GameObjects.GameObject[],
+      startY = -94,
+      rowStep = 56
+    ): void => {
       list.forEach((u, idx) => {
-        const y = -94 + idx * 56;
+        const y = startY + idx * rowStep;
         const rowBg = this.add.rectangle(startX + 165, y + 16, 332, 48, PALETTE_HEX.SLATE_BLUE, 0.55);
         rowBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.8);
 
@@ -1695,12 +1852,96 @@ export class UIScene extends Phaser.Scene {
             lineSpacing: 3,
           }
         );
-        r1Items.push(rowBg, portrait, animSpr, info);
+        target.push(rowBg, portrait, animSpr, info);
       });
     };
 
-    renderColumn(R1_HERO_UNITS, -346);
-    renderColumn(R1_VILLAIN_UNITS, 10);
+    renderColumn(R1_HERO_UNITS, -346, r1Items);
+    renderColumn(R1_VILLAIN_UNITS, 10, r1Items);
+    rosterPage.add([body, r1Header, ...r1Items]);
+
+    const r2Header = this.add.text(
+      -346,
+      -196,
+      '★ R2 最終擴充正派英雄（H06–H10）            ★ R2 最終擴充邪派反派（V06–V10）',
+      {
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        color: PALETTE.CYBER_CYAN,
+      }
+    );
+    renderColumn(R2_HERO_UNITS, -346, r2Items, -162, 64);
+    renderColumn(R2_VILLAIN_UNITS, 10, r2Items, -162, 64);
+    r2Page.add([r2Header, ...r2Items]);
+
+    const giantHeader = this.add.text(
+      -346,
+      -198,
+      '★ 我方巨大機器人（G01–G04）                  ★ 敵方巨大怪獸 Boss（M01–M04）',
+      {
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        color: PALETTE.CYBER_CYAN,
+      }
+    );
+    const giantItems: Phaser.GameObjects.GameObject[] = [giantHeader];
+    const renderGiantColumn = (
+      list: typeof GIANT_HERO_UNITS,
+      startX: number,
+      isMonster: boolean
+    ): void => {
+      list.forEach((u, idx) => {
+        const y = -168 + idx * 88;
+        const rowBg = this.add.rectangle(
+          startX + 165,
+          y + 32,
+          332,
+          78,
+          isMonster ? PALETTE_HEX.DEEP_NAVY : PALETTE_HEX.SLATE_BLUE,
+          0.65
+        );
+        rowBg.setStrokeStyle(
+          1,
+          isMonster ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.GOLD_BRIGHT,
+          0.85
+        );
+
+        const sheetKey = isMonster ? GIANT_MONSTERS_SHEET_KEY : GIANT_ROBOTS_SHEET_KEY;
+        const frame = isMonster
+          ? getGiantMonsterSheetFrame(u.id)
+          : getGiantRobotSheetFrame(u.id);
+        const fallbackKey = isMonster
+          ? this.textures.exists('enemy-mech-sheet')
+            ? 'enemy-mech-sheet'
+            : 'enemy-mech-0'
+          : this.textures.exists('hero-mech-sheet')
+            ? 'hero-mech-sheet'
+            : 'hero-mech-0';
+        const icon =
+          frame !== undefined && this.textures.exists(sheetKey)
+            ? this.add.image(startX + 36, y + 32, sheetKey, frame).setDisplaySize(64, 64)
+            : this.add.image(startX + 36, y + 32, fallbackKey, 0).setDisplaySize(54, 58);
+
+        const roleTag = isMonster ? '怪獸Boss' : u.id === 'giant_g03' ? '五機合體' : '巨大英雄';
+        const info = this.add.text(
+          startX + 76,
+          y + 4,
+          `${u.name} [${roleTag}]\n` +
+            `HP ${u.maxHp}  攻 ${u.atk}  防 ${u.def}  必殺 ${u.special}\n` +
+            `絕招：「${u.specialName ?? ''}」  ${u.flying ? '空戰可' : '陸戰型'}`,
+          {
+            fontFamily: 'monospace',
+            fontSize: '10px',
+            color: PALETTE.PURE_WHITE,
+            lineSpacing: 4,
+          }
+        );
+        giantItems.push(rowBg, icon, info);
+      });
+    };
+    renderGiantColumn(GIANT_HERO_UNITS, -346, false);
+    renderGiantColumn(GIANT_MONSTER_UNITS, 10, true);
+    giantPage.add(giantItems);
 
     const closeBtn = this.add.rectangle(0, 222, 140, 30, PALETTE_HEX.CYBER_CYAN, 1);
     closeBtn.setInteractive({ useHandCursor: true });
@@ -1716,7 +1957,22 @@ export class UIScene extends Phaser.Scene {
     });
     closeTxt.setOrigin(0.5, 0.5);
 
-    this.codexOverlay.add([bg, card, title, body, r1Header, ...r1Items, closeBtn, closeTxt]);
+    this.codexOverlay.add([
+      bg,
+      card,
+      title,
+      tabRosterRect,
+      tabRosterTxt,
+      tabR2Rect,
+      tabR2Txt,
+      tabGiantRect,
+      tabGiantTxt,
+      rosterPage,
+      r2Page,
+      giantPage,
+      closeBtn,
+      closeTxt,
+    ]);
   }
 
   private createBankruptOverlay(): void {

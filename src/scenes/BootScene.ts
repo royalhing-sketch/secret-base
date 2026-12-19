@@ -133,6 +133,15 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 192,
       frameHeight: 192,
     });
+    // GIANT ROBOTS + MONSTERS：4 格巨大機器人（面向右）與 4 格巨大怪獸（面向左）（1024x256, 4x 256x256）
+    this.load.spritesheet('giant-robots-sheet', './assets/sprites/giant-robots-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('giant-monsters-sheet', './assets/sprites/giant-monsters-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
   }
 
   public create(): void {
@@ -198,6 +207,8 @@ export class BootScene extends Phaser.Scene {
       'portrait-operator-evil',
       'roster-r1-heroes-sheet',
       'roster-r1-villains-sheet',
+      'giant-robots-sheet',
+      'giant-monsters-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -886,6 +897,23 @@ export class BootScene extends Phaser.Scene {
       g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.8);
       g.fillEllipse(13, 5, 16, 5);
       g.generateTexture('fx-scorch', 26, 10);
+      g.destroy();
+    }
+
+    // 5.5 地下入侵俘虜投降白旗圖示（16 色色板）
+    {
+      const g = this.add.graphics();
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(2, 1, 3, 14);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(3, 2, 1, 12);
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(4, 1, 11, 8);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(5, 2, 9, 6);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(5, 6, 9, 2);
+      g.generateTexture('fx-surrender-flag', 16, 16);
       g.destroy();
     }
 
@@ -1827,6 +1855,67 @@ export class BootScene extends Phaser.Scene {
       g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
       g.fillRect(38, 40, 4, 2);
       g.generateTexture('surf-entrance', 80, h);
+      g.destroy();
+    }
+
+    // 反攻目標：敵方地上前線據點建築（88x88，嚴格 16 色裝甲碉堡＋紅色核心＋雷達天線）
+    {
+      const g = this.add.graphics();
+      // 頂部雷達天線與警戒紅燈
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(42, 6, 4, 18);
+      g.fillRect(34, 12, 20, 3);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(41, 2, 6, 5);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(43, 3, 2, 2);
+
+      // 上層裝甲指揮塔
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(18, 22, 52, 24);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(20, 24, 48, 20);
+      g.fillStyle(PALETTE_HEX.ROCK_DARK, 1);
+      g.fillRect(20, 24, 48, 5);
+      // 觀察窗（猩紅發光）
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(25, 32, 38, 6);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(28, 34, 10, 2);
+      g.fillRect(50, 34, 10, 2);
+
+      // 主體重裝堡壘
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(6, 44, 76, 44);
+      g.fillStyle(PALETTE_HEX.ROCK_DARK, 1);
+      g.fillRect(8, 46, 72, 40);
+      g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      g.fillRect(8, 46, 72, 4);
+      // 兩側斜裝甲支柱
+      g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      g.fillRect(10, 52, 12, 34);
+      g.fillRect(66, 52, 12, 34);
+      // 黃黑警戒條
+      for (let sx = 24; sx < 64; sx += 8) {
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        g.fillRect(sx, 52, 4, 3);
+      }
+      // 中央能量爐心閘門
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(28, 58, 32, 28);
+      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      g.fillRect(30, 60, 28, 24);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(35, 64, 18, 16);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(40, 68, 8, 8);
+      // 左側防禦砲口
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(0, 56, 12, 8);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(1, 58, 10, 4);
+
+      g.generateTexture('enemy-outpost', 88, 88);
       g.destroy();
     }
   }
