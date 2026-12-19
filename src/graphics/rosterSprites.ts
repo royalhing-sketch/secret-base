@@ -24,7 +24,17 @@ interface CharacterVisualSpec {
     | 'green_goblin'
     | 'doctor_doom'
     | 'magneto'
-    | 'loki';
+    | 'loki'
+    | 'thunder_god'
+    | 'mystic_mage'
+    | 'panther_shadow'
+    | 'star_valkyrie'
+    | 'scarlet_witch'
+    | 'mech_overlord'
+    | 'red_skull'
+    | 'black_symbiote'
+    | 'crimson_symbiote'
+    | 'crime_kingpin';
 }
 
 /**
@@ -75,6 +85,70 @@ const LEGACY_R1_VILLAIN_FRAME: Readonly<Record<string, number>> = {
 
 export function getR1VillainSheetFrame(unitId: string): number | undefined {
   return R1_VILLAIN_SHEET_FRAME[unitId] ?? LEGACY_R1_VILLAIN_FRAME[unitId];
+}
+
+const R2_HERO_IDS: ReadonlySet<string> = new Set([
+  'hero_h06',
+  'hero_h07',
+  'hero_h08',
+  'hero_h09',
+  'hero_h10',
+]);
+
+const R2_VILLAIN_IDS: ReadonlySet<string> = new Set([
+  'villain_v06',
+  'villain_v07',
+  'villain_v08',
+  'villain_v09',
+  'villain_v10',
+]);
+
+export function isR2HeroId(unitId: string): boolean {
+  return R2_HERO_IDS.has(unitId);
+}
+
+export function isR2VillainId(unitId: string): boolean {
+  return R2_VILLAIN_IDS.has(unitId);
+}
+
+export function isExpandedHeroId(unitId: string): boolean {
+  return getR1HeroSheetFrame(unitId) !== undefined || isR2HeroId(unitId);
+}
+
+export function isExpandedVillainId(unitId: string): boolean {
+  return getR1VillainSheetFrame(unitId) !== undefined || isR2VillainId(unitId);
+}
+
+/**
+ * 巨大機器人精靈表鍵名與影格索引（public/assets/sprites/giant-robots-sheet.png, 1024x256, 4x 256x256 面向右）
+ */
+export const GIANT_ROBOTS_SHEET_KEY = 'giant-robots-sheet';
+
+export const GIANT_ROBOT_SHEET_FRAME: Readonly<Record<string, number>> = {
+  giant_g01: 0, // 黑鋼超級機・霸（black-red super robot）
+  giant_g02: 1, // 三體合體機・翔（red-white-yellow combining robot）
+  giant_g03: 2, // 五色戰隊合體機・王（five-color sentai combining robot）
+  giant_g04: 3, // 銀紅巨人・光（silver-red giant hero）
+};
+
+export function getGiantRobotSheetFrame(unitId: string): number | undefined {
+  return GIANT_ROBOT_SHEET_FRAME[unitId];
+}
+
+/**
+ * 巨大怪獸 Boss 精靈表鍵名與影格索引（public/assets/sprites/giant-monsters-sheet.png, 1024x256, 4x 256x256 面向左）
+ */
+export const GIANT_MONSTERS_SHEET_KEY = 'giant-monsters-sheet';
+
+export const GIANT_MONSTER_SHEET_FRAME: Readonly<Record<string, number>> = {
+  monster_m01: 0, // 鉗手星人・鉗（pincer alien）
+  monster_m02: 1, // 火山恐龍獸・熔（volcano dinosaur）
+  monster_m03: 2, // 機械怪獸・械（mechanical monster）
+  monster_m04: 3, // 深海甲殼獸・淵（deep-sea crustacean beast）
+};
+
+export function getGiantMonsterSheetFrame(unitId: string): number | undefined {
+  return GIANT_MONSTER_SHEET_FRAME[unitId];
 }
 
 /**
@@ -362,31 +436,137 @@ const R1_VISUAL_SPECS: CharacterVisualSpec[] = [
   },
 ];
 
+/**
+ * R2 最終擴充角色程式繪製 16-bit 像素精靈與頭像 fallback（hero_h06–h10、villain_v06–v10）
+ */
+const R2_VISUAL_SPECS: CharacterVisualSpec[] = [
+  {
+    id: 'hero_h06',
+    primary: PALETTE_HEX.SLATE_BLUE,
+    secondary: PALETTE_HEX.CRIMSON_RED,
+    accent: PALETTE_HEX.CYBER_CYAN,
+    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
+    weaponColor: PALETTE_HEX.CYBER_CYAN,
+    style: 'thunder_god',
+  },
+  {
+    id: 'hero_h07',
+    primary: PALETTE_HEX.DEEP_NAVY,
+    secondary: PALETTE_HEX.CRIMSON_RED,
+    accent: PALETTE_HEX.GOLD_BRIGHT,
+    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
+    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
+    style: 'mystic_mage',
+  },
+  {
+    id: 'hero_h08',
+    primary: PALETTE_HEX.DEEP_NAVY,
+    secondary: PALETTE_HEX.ROYAL_PURPLE,
+    accent: PALETTE_HEX.SILVER_MIST,
+    visorOrFace: PALETTE_HEX.PURE_WHITE,
+    weaponColor: PALETTE_HEX.ROYAL_PURPLE,
+    style: 'panther_shadow',
+  },
+  {
+    id: 'hero_h09',
+    primary: PALETTE_HEX.CRIMSON_RED,
+    secondary: PALETTE_HEX.SLATE_BLUE,
+    accent: PALETTE_HEX.GOLD_BRIGHT,
+    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
+    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
+    style: 'star_valkyrie',
+  },
+  {
+    id: 'hero_h10',
+    primary: PALETTE_HEX.CRIMSON_RED,
+    secondary: PALETTE_HEX.ROYAL_PURPLE,
+    accent: PALETTE_HEX.AMBER_ORANGE,
+    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
+    weaponColor: PALETTE_HEX.CRIMSON_RED,
+    style: 'scarlet_witch',
+  },
+  {
+    id: 'villain_v06',
+    primary: PALETTE_HEX.STEEL_GRAY,
+    secondary: PALETTE_HEX.SILVER_MIST,
+    accent: PALETTE_HEX.CRIMSON_RED,
+    visorOrFace: PALETTE_HEX.CRIMSON_RED,
+    weaponColor: PALETTE_HEX.CRIMSON_RED,
+    bulky: true,
+    style: 'mech_overlord',
+  },
+  {
+    id: 'villain_v07',
+    primary: PALETTE_HEX.DEEP_NAVY,
+    secondary: PALETTE_HEX.CRIMSON_RED,
+    accent: PALETTE_HEX.CYBER_CYAN,
+    visorOrFace: PALETTE_HEX.CRIMSON_RED,
+    weaponColor: PALETTE_HEX.CYBER_CYAN,
+    style: 'red_skull',
+  },
+  {
+    id: 'villain_v08',
+    primary: PALETTE_HEX.VOID_BLACK,
+    secondary: PALETTE_HEX.DEEP_NAVY,
+    accent: PALETTE_HEX.PURE_WHITE,
+    visorOrFace: PALETTE_HEX.PURE_WHITE,
+    weaponColor: PALETTE_HEX.SILVER_MIST,
+    bulky: true,
+    style: 'black_symbiote',
+  },
+  {
+    id: 'villain_v09',
+    primary: PALETTE_HEX.CRIMSON_RED,
+    secondary: PALETTE_HEX.VOID_BLACK,
+    accent: PALETTE_HEX.AMBER_ORANGE,
+    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
+    weaponColor: PALETTE_HEX.CRIMSON_RED,
+    style: 'crimson_symbiote',
+  },
+  {
+    id: 'villain_v10',
+    primary: PALETTE_HEX.PURE_WHITE,
+    secondary: PALETTE_HEX.ROYAL_PURPLE,
+    accent: PALETTE_HEX.GOLD_BRIGHT,
+    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
+    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
+    bulky: true,
+    style: 'crime_kingpin',
+  },
+];
+
 export function generateR1RosterSprites(scene: Phaser.Scene): void {
-  for (const spec of R1_VISUAL_SPECS) {
+  const allSpecs = [...R1_VISUAL_SPECS, ...R2_VISUAL_SPECS];
+  for (const spec of allSpecs) {
     generateWalkFrames(scene, spec);
     generateAttackFrames(scene, spec);
     generateDeathFrames(scene, spec);
     generatePortrait(scene, spec);
 
-    scene.anims.create({
-      key: `${spec.id}-walk`,
-      frames: [0, 1, 2, 3].map((f) => ({ key: `sprite-${spec.id}-walk-${f}` })),
-      frameRate: 6,
-      repeat: -1,
-    });
-    scene.anims.create({
-      key: `${spec.id}-attack`,
-      frames: [0, 1, 2, 3].map((f) => ({ key: `sprite-${spec.id}-attack-${f}` })),
-      frameRate: 8,
-      repeat: 0,
-    });
-    scene.anims.create({
-      key: `${spec.id}-death`,
-      frames: [0, 1, 2, 3].map((f) => ({ key: `sprite-${spec.id}-death-${f}` })),
-      frameRate: 6,
-      repeat: 0,
-    });
+    if (!scene.anims.exists(`${spec.id}-walk`)) {
+      scene.anims.create({
+        key: `${spec.id}-walk`,
+        frames: [0, 1, 2, 3].map((f) => ({ key: `sprite-${spec.id}-walk-${f}` })),
+        frameRate: 6,
+        repeat: -1,
+      });
+    }
+    if (!scene.anims.exists(`${spec.id}-attack`)) {
+      scene.anims.create({
+        key: `${spec.id}-attack`,
+        frames: [0, 1, 2, 3].map((f) => ({ key: `sprite-${spec.id}-attack-${f}` })),
+        frameRate: 8,
+        repeat: 0,
+      });
+    }
+    if (!scene.anims.exists(`${spec.id}-death`)) {
+      scene.anims.create({
+        key: `${spec.id}-death`,
+        frames: [0, 1, 2, 3].map((f) => ({ key: `sprite-${spec.id}-death-${f}` })),
+        frameRate: 6,
+        repeat: 0,
+      });
+    }
   }
 }
 
@@ -509,6 +689,115 @@ function drawSpriteBase(
       g.fillRect(bx + bw - 2, by - 1, 2, 3);
       g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
       g.fillRect(bx + bw, by + 4, 2, 2);
+      break;
+    case 'thunder_god':
+      // 銀翼頭盔＋紅披風＋雷霆戰鎚
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(bx - 1, by, 2, 2);
+      g.fillRect(bx + bw - 1, by, 2, 2);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx - 1, by + 5, 2, 5);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(bx + bw, by + 5, 3, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(bx + 2, by + 2, bw - 4, 1);
+      break;
+    case 'mystic_mage':
+      // 緋紅斗篷領＋金色秘術法陣
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx - 1, by + 4, 2, 6);
+      g.fillRect(bx + bw - 1, by + 4, 2, 5);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(bx + 3, by + 6, 2, 2);
+      g.fillRect(bx + bw, by + 6, 2, 2);
+      g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+      g.fillRect(bx + 1, by + 2, bw - 2, 2);
+      break;
+    case 'panther_shadow':
+      // 尖耳黑豹面罩＋紫能振金紋＋利爪
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(bx, by, 2, 2);
+      g.fillRect(bx + bw - 2, by, 2, 2);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(bx + 1, by + 2, 2, 1);
+      g.fillRect(bx + bw - 3, by + 2, 2, 1);
+      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      g.fillRect(bx + 1, by + 6, bw - 2, 1);
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(bx + bw, by + 7, 2, 1);
+      break;
+    case 'star_valkyrie':
+      // 金色頭冠＋胸口星徽＋能量光輝
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(bx + 1, by, bw - 2, 2);
+      g.fillRect(bx + 3, by + 6, 2, 2);
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(bx + 2, by + 2, 1, 1);
+      g.fillRect(bx + bw - 3, by + 2, 1, 1);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(bx + bw, by + 5, 2, 3);
+      break;
+    case 'scarlet_witch':
+      // 緋紅頭冠＋混沌能量球
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx, by, 2, 2);
+      g.fillRect(bx + bw - 2, by, 2, 2);
+      g.fillRect(bx + 2, by + 1, bw - 4, 1);
+      g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+      g.fillRect(bx + 1, by + 2, bw - 2, 2);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx + bw, by + 5, 2, 2);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(bx + bw, by + 6, 1, 1);
+      break;
+    case 'mech_overlord':
+      // 銀鋼裝甲＋紅光目鏡＋胸核
+      g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+      g.fillRect(bx, by + 1, bw, 3);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx + 1, by + 2, bw - 2, 1);
+      g.fillRect(bx + 4, by + 6, 2, 2);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 1);
+      g.fillRect(bx + bw, by + 6, 2, 2);
+      break;
+    case 'red_skull':
+      // 赤紅骷髏頭＋深藍軍裝＋青光魔方
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx + 1, by + 1, bw - 2, 4);
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(bx + 2, by + 2, 1, 1);
+      g.fillRect(bx + bw - 3, by + 2, 1, 1);
+      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+      g.fillRect(bx + bw, by + 6, 2, 2);
+      break;
+    case 'black_symbiote':
+      // 壯碩黑液軀體＋銳利白眼＋白色胸紋
+      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+      g.fillRect(bx + 1, by + 2, 3, 2);
+      g.fillRect(bx + bw - 4, by + 2, 3, 2);
+      g.fillRect(bx + 3, by + 6, bw - 6, 2);
+      g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+      g.fillRect(bx - 1, by + 5, 1, 4);
+      break;
+    case 'crimson_symbiote':
+      // 血紅黑紋共生體＋金眼＋紅刃觸手
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+      g.fillRect(bx + 1, by + 5, 2, 4);
+      g.fillRect(bx + bw - 3, by + 6, 2, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(bx + 1, by + 2, 2, 1);
+      g.fillRect(bx + bw - 3, by + 2, 2, 1);
+      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      g.fillRect(bx + bw, by + 5, 3, 2);
+      break;
+    case 'crime_kingpin':
+      // 壯碩白西裝＋紫領巾＋金杖
+      g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+      g.fillRect(bx + 1, by + 1, bw - 2, 4);
+      g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      g.fillRect(bx + 4, by + 5, 2, 3);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      g.fillRect(bx + bw, by + 5, 2, 5);
       break;
   }
 
@@ -703,6 +992,100 @@ function generatePortrait(scene: Phaser.Scene, spec: CharacterVisualSpec): void 
     g.fillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
     g.fillRect(12, 13, 2, 2);
     g.fillRect(18, 13, 2, 2);
+  } else if (spec.style === 'thunder_god') {
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+    g.fillRect(6, 4, 3, 7);
+    g.fillRect(23, 4, 3, 7);
+    g.fillRect(9, 5, 14, 5);
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+    g.fillRect(10, 10, 12, 10);
+    g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+    g.fillRect(12, 13, 2, 2);
+    g.fillRect(18, 13, 2, 2);
+  } else if (spec.style === 'mystic_mage') {
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(6, 17, 4, 8);
+    g.fillRect(22, 17, 4, 8);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(9, 5, 14, 5);
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+    g.fillRect(9, 8, 2, 3);
+    g.fillRect(21, 8, 2, 3);
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+    g.fillRect(10, 10, 12, 10);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    g.fillRect(14, 24, 4, 4);
+  } else if (spec.style === 'panther_shadow') {
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(8, 3, 3, 5);
+    g.fillRect(21, 3, 3, 5);
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+    g.fillRect(11, 12, 3, 2);
+    g.fillRect(18, 12, 3, 2);
+    g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+    g.fillRect(10, 17, 12, 2);
+  } else if (spec.style === 'star_valkyrie') {
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    g.fillRect(9, 4, 14, 5);
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+    g.fillRect(10, 10, 12, 10);
+    g.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
+    g.fillRect(12, 13, 2, 2);
+    g.fillRect(18, 13, 2, 2);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    g.fillRect(14, 24, 4, 4);
+  } else if (spec.style === 'scarlet_witch') {
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(8, 3, 3, 6);
+    g.fillRect(21, 3, 3, 6);
+    g.fillRect(10, 6, 12, 3);
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+    g.fillRect(10, 10, 12, 10);
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(12, 13, 2, 2);
+    g.fillRect(18, 13, 2, 2);
+  } else if (spec.style === 'mech_overlord') {
+    g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
+    g.fillRect(9, 6, 14, 14);
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(10, 11, 12, 3);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(12, 16, 8, 3);
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(14, 25, 4, 4);
+  } else if (spec.style === 'red_skull') {
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(9, 6, 14, 15);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(11, 11, 3, 3);
+    g.fillRect(18, 11, 3, 3);
+    g.fillRect(15, 14, 2, 2);
+    g.fillRect(12, 18, 8, 2);
+  } else if (spec.style === 'black_symbiote') {
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(8, 5, 16, 17);
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+    g.fillRect(10, 10, 5, 4);
+    g.fillRect(17, 10, 5, 4);
+    g.fillRect(11, 17, 10, 2);
+  } else if (spec.style === 'crimson_symbiote') {
+    g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+    g.fillRect(8, 5, 16, 17);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(10, 7, 2, 12);
+    g.fillRect(20, 7, 2, 12);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    g.fillRect(11, 11, 4, 3);
+    g.fillRect(17, 11, 4, 3);
+  } else if (spec.style === 'crime_kingpin') {
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 1);
+    g.fillRect(9, 6, 14, 15);
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    g.fillRect(12, 12, 2, 2);
+    g.fillRect(18, 12, 2, 2);
+    g.fillRect(13, 17, 6, 2);
+    g.fillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+    g.fillRect(14, 23, 4, 6);
   }
 
   g.generateTexture(`portrait-${spec.id}`, 32, 32);

@@ -820,6 +820,236 @@ export const R1_ALL_UNITS: UnitDefinition[] = [
   ...R1_VILLAIN_UNITS,
 ];
 
+/**
+ * R2 最終角色擴充（無 R3）：正派 5 名原創英雄（hero_h06–hero_h10）＋邪派 5 名原創反派（villain_v06–villain_v10）
+ * 嚴格沿用 UnitDefinition 與 R1 平衡基準，既有基礎與 R1 數據不變。
+ */
+export const R2_HERO_UNITS: UnitDefinition[] = [
+  {
+    id: 'hero_h06',
+    name: '雷霆戰神・霆',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'wind',
+    speed: 'fast',
+    level: 3,
+    maxHp: 142,
+    atk: 56,
+    def: 34,
+    special: 90,
+    specialName: '雷霆・神鎚',
+    acquireMethod: 'event',
+    unlockMission: 2,
+    hireCost: 1900,
+    personality: 'best',
+  },
+  {
+    id: 'hero_h07',
+    name: '秘術法師・幻',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'light',
+    speed: 'normal',
+    level: 3,
+    maxHp: 112,
+    atk: 52,
+    def: 26,
+    special: 92,
+    specialName: '秘術・星門',
+    acquireMethod: 'research',
+    unlockMission: 2,
+    hireCost: 1700,
+    personality: 'excellent',
+  },
+  {
+    id: 'hero_h08',
+    name: '黑豹戰士・影',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'dark',
+    speed: 'superfast',
+    level: 3,
+    maxHp: 122,
+    atk: 54,
+    def: 32,
+    special: 82,
+    specialName: '振金・影爪',
+    acquireMethod: 'espionage',
+    unlockMission: 2,
+    hireCost: 1500,
+    personality: 'best',
+  },
+  {
+    id: 'hero_h09',
+    name: '星輝戰姬・耀',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'light',
+    speed: 'superfast',
+    level: 4,
+    maxHp: 138,
+    atk: 58,
+    def: 30,
+    special: 94,
+    specialName: '星輝・極光砲',
+    acquireMethod: 'event',
+    unlockMission: 3,
+    hireCost: 2100,
+    personality: 'excellent',
+  },
+  {
+    id: 'hero_h10',
+    name: '緋紅魔女・緋',
+    faction: 'justice',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'fire',
+    speed: 'normal',
+    level: 4,
+    maxHp: 110,
+    atk: 56,
+    def: 24,
+    special: 96,
+    specialName: '緋紅・混沌波',
+    acquireMethod: 'treasure',
+    unlockMission: 3,
+    hireCost: 2000,
+    personality: 'good',
+  },
+];
+
+export const R2_VILLAIN_UNITS: UnitDefinition[] = [
+  {
+    id: 'villain_v06',
+    name: '機械主宰・械',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: true,
+    element: 'none',
+    speed: 'fast',
+    level: 4,
+    maxHp: 144,
+    atk: 56,
+    def: 36,
+    special: 90,
+    specialName: '機械・殲滅波',
+    acquireMethod: 'research',
+    unlockMission: 3,
+    hireCost: 2000,
+    personality: 'worst',
+  },
+  {
+    id: 'villain_v07',
+    name: '赤骷統領・骷',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'fire',
+    speed: 'normal',
+    level: 3,
+    maxHp: 124,
+    atk: 50,
+    def: 30,
+    special: 84,
+    specialName: '赤骷・魔方陣',
+    acquireMethod: 'espionage',
+    unlockMission: 2,
+    hireCost: 1500,
+    personality: 'worst',
+  },
+  {
+    id: 'villain_v08',
+    name: '黑液共生體・液',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'dark',
+    speed: 'fast',
+    level: 3,
+    maxHp: 138,
+    atk: 54,
+    def: 32,
+    special: 86,
+    specialName: '黑液・吞噬爪',
+    acquireMethod: 'treasure',
+    unlockMission: 2,
+    hireCost: 1700,
+    personality: 'bad',
+  },
+  {
+    id: 'villain_v09',
+    name: '血紅共生體・屠',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'fire',
+    speed: 'superfast',
+    level: 4,
+    maxHp: 132,
+    atk: 60,
+    def: 26,
+    special: 92,
+    specialName: '血刃・狂亂殺',
+    acquireMethod: 'event',
+    unlockMission: 4,
+    hireCost: 2100,
+    personality: 'worst',
+  },
+  {
+    id: 'villain_v10',
+    name: '黑幫帝王・金',
+    faction: 'evil',
+    category: 'hero',
+    size: 'small',
+    flying: false,
+    element: 'earth',
+    speed: 'slow',
+    level: 3,
+    maxHp: 150,
+    atk: 52,
+    def: 38,
+    special: 80,
+    specialName: '帝王・重壓拳',
+    acquireMethod: 'espionage',
+    unlockMission: 2,
+    hireCost: 1600,
+    personality: 'bad',
+  },
+];
+
+export const R2_ALL_UNITS: UnitDefinition[] = [
+  ...R2_HERO_UNITS,
+  ...R2_VILLAIN_UNITS,
+];
+
+export const ALL_EXPANDED_HERO_UNITS: UnitDefinition[] = [
+  ...R1_HERO_UNITS,
+  ...R2_HERO_UNITS,
+];
+
+export const ALL_EXPANDED_VILLAIN_UNITS: UnitDefinition[] = [
+  ...R1_VILLAIN_UNITS,
+  ...R2_VILLAIN_UNITS,
+];
+
+export const ALL_EXPANDED_UNITS: UnitDefinition[] = [
+  ...R1_ALL_UNITS,
+  ...R2_ALL_UNITS,
+];
+
 const LEGACY_R1_HERO_ID_MAP: Readonly<Record<string, string>> = {
   hero_wolverine: 'hero_h01',
   hero_iron_man: 'hero_h02',
@@ -838,7 +1068,7 @@ const LEGACY_R1_VILLAIN_ID_MAP: Readonly<Record<string, string>> = {
 
 export function findExpandedUnitById(id: string): UnitDefinition | undefined {
   const resolvedId = LEGACY_R1_HERO_ID_MAP[id] ?? LEGACY_R1_VILLAIN_ID_MAP[id] ?? id;
-  return R1_ALL_UNITS.find((u) => u.id === resolvedId);
+  return ALL_EXPANDED_UNITS.find((u) => u.id === resolvedId);
 }
 
 /**
@@ -1080,3 +1310,246 @@ export function getUnitCombatTier(category: UnitCategory): StaffCombatTier {
   if (category === 'hero' || category === 'commander') return 'hero';
   return 'civilian';
 }
+
+/**
+ * 地下入侵戰鬥配置與敵方突擊小隊數值（純增量，對齊 STAFF_COMBAT_TIERS）
+ */
+export interface UndergroundInvaderSpec {
+  id: string;
+  name: string;
+  maxHp: number;
+  atk: number;
+  def: number;
+  moveSpeed: number;
+  engageRangePx: number;
+  attackCooldownMs: number;
+  roomDamage: number;
+}
+
+export const UNDERGROUND_INVASION_CONFIG = {
+  MIN_SQUAD_SIZE: 3,
+  MAX_SQUAD_SIZE: 5,
+  MAX_ACTIVE_INVADERS: 8,
+  INITIAL_BREACH_DELAY_MS: 1200,
+  REINFORCE_INTERVAL_MS: 18000,
+  STAGGER_SPAWN_MS: 520,
+  SURRENDER_CHANCE: 0.45,
+  INTERROGATION_SURRENDER_BONUS: 0.2,
+  VICTORY_REWARD_FUNDS: 600,
+  COMMAND_BREACH_FUNDS_PENALTY: 400,
+  COMMAND_BREACH_ROOM_DAMAGE: 22,
+} as const;
+
+export const UNDERGROUND_INVADER_SPECS: readonly UndergroundInvaderSpec[] = [
+  {
+    id: 'invader_trooper',
+    name: '潛入突擊兵',
+    maxHp: 74,
+    atk: 19,
+    def: 8,
+    moveSpeed: 50,
+    engageRangePx: 108,
+    attackCooldownMs: 980,
+    roomDamage: 16,
+  },
+  {
+    id: 'invader_breacher',
+    name: '破門工兵',
+    maxHp: 88,
+    atk: 21,
+    def: 11,
+    moveSpeed: 45,
+    engageRangePx: 98,
+    attackCooldownMs: 1080,
+    roomDamage: 24,
+  },
+  {
+    id: 'invader_officer',
+    name: '突襲小隊長',
+    maxHp: 98,
+    atk: 24,
+    def: 12,
+    moveSpeed: 52,
+    engageRangePx: 118,
+    attackCooldownMs: 900,
+    roomDamage: 20,
+  },
+];
+
+export function getUndergroundInvaderSpec(
+  index: number,
+  waveNumber: number
+): UndergroundInvaderSpec {
+  const base =
+    UNDERGROUND_INVADER_SPECS[index % UNDERGROUND_INVADER_SPECS.length] ??
+    UNDERGROUND_INVADER_SPECS[0]!;
+  const scale = Math.max(0, waveNumber - 1);
+  return {
+    ...base,
+    maxHp: base.maxHp + scale * 8,
+    atk: base.atk + scale * 2,
+    def: base.def + Math.floor(scale * 0.5),
+  };
+}
+
+/**
+ * 巨大機器人英雄（giant_g01–giant_g04）與巨大怪獸 Boss（monster_m01–monster_m04）
+ * 對應 public/assets/sprites/giant-robots-sheet.png 與 giant-monsters-sheet.png（4x 256x256）。
+ */
+export const GIANT_HERO_UNITS: UnitDefinition[] = [
+  {
+    id: 'giant_g01',
+    name: '黑鋼超級機・霸',
+    faction: 'justice',
+    category: 'hero',
+    size: 'giant',
+    flying: false,
+    element: 'fire',
+    speed: 'normal',
+    level: 8,
+    maxHp: 480,
+    atk: 96,
+    def: 62,
+    special: 145,
+    specialName: '火箭飛拳',
+    acquireMethod: 'research',
+    unlockMission: 1,
+    hireCost: 5000,
+    personality: 'best',
+  },
+  {
+    id: 'giant_g02',
+    name: '三體合體機・翔',
+    faction: 'justice',
+    category: 'hero',
+    size: 'giant',
+    flying: true,
+    element: 'wind',
+    speed: 'fast',
+    level: 8,
+    maxHp: 440,
+    atk: 104,
+    def: 56,
+    special: 155,
+    specialName: '合體斬',
+    acquireMethod: 'research',
+    unlockMission: 1,
+    hireCost: 5500,
+    personality: 'excellent',
+  },
+  {
+    id: 'giant_g03',
+    name: '五色戰隊合體機・王',
+    faction: 'justice',
+    category: 'hero',
+    size: 'giant',
+    flying: false,
+    element: 'light',
+    speed: 'normal',
+    level: 9,
+    maxHp: 540,
+    atk: 112,
+    def: 68,
+    special: 175,
+    specialName: '五色必殺劍',
+    acquireMethod: 'event',
+    unlockMission: 2,
+    hireCost: 6500,
+    personality: 'excellent',
+  },
+  {
+    id: 'giant_g04',
+    name: '銀紅巨人・光',
+    faction: 'justice',
+    category: 'hero',
+    size: 'giant',
+    flying: true,
+    element: 'light',
+    speed: 'fast',
+    level: 9,
+    maxHp: 510,
+    atk: 108,
+    def: 60,
+    special: 180,
+    specialName: '光線必殺',
+    acquireMethod: 'event',
+    unlockMission: 2,
+    hireCost: 6000,
+    personality: 'best',
+  },
+];
+
+export const GIANT_MONSTER_UNITS: UnitDefinition[] = [
+  {
+    id: 'monster_m01',
+    name: '鉗手星人・鉗',
+    faction: 'enemy',
+    category: 'enemy_giant',
+    size: 'giant',
+    flying: false,
+    element: 'dark',
+    speed: 'normal',
+    level: 8,
+    maxHp: 520,
+    atk: 78,
+    def: 42,
+    special: 120,
+    specialName: '雙鉗粉碎斬',
+    hireCost: 0,
+    personality: 'worst',
+  },
+  {
+    id: 'monster_m02',
+    name: '火山恐龍獸・熔',
+    faction: 'enemy',
+    category: 'enemy_giant',
+    size: 'giant',
+    flying: false,
+    element: 'fire',
+    speed: 'slow',
+    level: 9,
+    maxHp: 620,
+    atk: 86,
+    def: 50,
+    special: 135,
+    specialName: '熔岩吐息',
+    hireCost: 0,
+    personality: 'worst',
+  },
+  {
+    id: 'monster_m03',
+    name: '機械怪獸・械',
+    faction: 'enemy',
+    category: 'enemy_giant',
+    size: 'giant',
+    flying: false,
+    element: 'earth',
+    speed: 'slow',
+    level: 9,
+    maxHp: 580,
+    atk: 84,
+    def: 58,
+    special: 130,
+    specialName: '重裝毀滅砲',
+    hireCost: 0,
+    personality: 'worst',
+  },
+  {
+    id: 'monster_m04',
+    name: '深海甲殼獸・淵',
+    faction: 'enemy',
+    category: 'enemy_giant',
+    size: 'giant',
+    flying: false,
+    element: 'water',
+    speed: 'normal',
+    level: 10,
+    maxHp: 640,
+    atk: 90,
+    def: 54,
+    special: 140,
+    specialName: '深淵高壓水砲',
+    hireCost: 0,
+    personality: 'worst',
+  },
+];
