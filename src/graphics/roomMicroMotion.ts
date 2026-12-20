@@ -29,6 +29,9 @@ export class RoomMicroMotionRenderer {
   private readonly graphics: Phaser.GameObjects.Graphics;
   private readonly nodes: RoomMotionNode[] = [];
   private rngState = 0x243f6a88;
+  private enabled = true;
+  private updateIntervalMs = 0;
+  private accumMs = 0;
 
   constructor(scene: Phaser.Scene, depth = 4110) {
     this.graphics = scene.add.graphics().setDepth(depth);
@@ -94,6 +97,15 @@ export class RoomMicroMotionRenderer {
     }
   }
 
+  public setQuality(enabled: boolean, updateIntervalMs = 0): void {
+    this.enabled = enabled;
+    this.updateIntervalMs = Math.max(0, updateIntervalMs);
+    this.accumMs = 0;
+    if (!this.enabled) {
+      this.graphics.clear();
+    }
+  }
+
   public clear(): void {
     this.nodes.length = 0;
     this.graphics.clear();
@@ -111,8 +123,17 @@ export class RoomMicroMotionRenderer {
     roomParticlePool: PixelParticlePool,
     underAlert: boolean
   ): void {
+    if (!this.enabled) return;
     const count = this.nodes.length;
     if (count === 0) return;
+
+    let stepDelta = deltaMs;
+    if (this.updateIntervalMs > 0) {
+      this.accumMs += deltaMs;
+      if (this.accumMs < this.updateIntervalMs) return;
+      stepDelta = Math.min(this.accumMs, 250);
+      this.accumMs = 0;
+    }
 
     const g = this.graphics;
     g.clear();
@@ -196,7 +217,7 @@ export class RoomMicroMotionRenderer {
           const tankTop = n.y + n.h * 0.22;
           const tankH = n.h * 0.5;
           this.drawCultureTankGlow(g, tankX, tankTop, 16, tankH, nowMs, n.phase, PALETTE_HEX.EMERALD_GREEN);
-          n.bubbleTimerMs -= deltaMs;
+          n.bubbleTimerMs -= stepDelta;
           if (n.bubbleTimerMs <= 0) {
             n.bubbleTimerMs = 420 + this.nextRand() * 340;
             roomParticlePool.spawnCultureBubble(
@@ -213,7 +234,7 @@ export class RoomMicroMotionRenderer {
           const tankTop = n.y + n.h * 0.22;
           const tankH = n.h * 0.52;
           this.drawCultureTankGlow(g, tankX, tankTop, 16, tankH, nowMs, n.phase, PALETTE_HEX.CYBER_CYAN);
-          n.bubbleTimerMs -= deltaMs;
+          n.bubbleTimerMs -= stepDelta;
           if (n.bubbleTimerMs <= 0) {
             n.bubbleTimerMs = 380 + this.nextRand() * 320;
             roomParticlePool.spawnCultureBubble(
@@ -248,14 +269,14 @@ export class RoomMicroMotionRenderer {
           g.fillStyle(PALETTE_HEX.AMBER_ORANGE, furnacePulse);
           g.fillCircle(n.x + n.w * 0.28, n.y + n.h * 0.62, 9);
 
-          n.sparkTimerMs -= deltaMs;
+          n.sparkTimerMs -= stepDelta;
           if (n.sparkTimerMs <= 0) {
             n.sparkTimerMs = 1500 + this.nextRand() * 1900;
             n.arcFlashMs = 115;
             roomParticlePool.spawnFactorySparks(sparkX, sparkY, 4);
           }
           if (n.arcFlashMs > 0) {
-            n.arcFlashMs = Math.max(0, n.arcFlashMs - deltaMs);
+            n.arcFlashMs = Math.max(0, n.arcFlashMs - stepDelta);
             const ratio = n.arcFlashMs / 115;
             g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.45 * ratio);
             g.fillCircle(sparkX, sparkY, 6 * ratio + 2);

@@ -1,6 +1,21 @@
 import Phaser from 'phaser';
-import { GAME_CONSTANTS, PALETTE_HEX } from '../config';
+import { GAME_CONSTANTS, PALETTE, PALETTE_HEX } from '../config';
 import { generateR1RosterSprites } from '../graphics/rosterSprites';
+import { qualitySystem } from '../systems/qualitySystem';
+
+const BOOT_UI_FONT =
+  '"Noto Sans TC", "PingFang TC", "PingFang HK", "Microsoft JhengHei", "Heiti TC", sans-serif';
+
+const LOADING_TIPS_ZH_HK: readonly string[] = [
+  '提示：先用 [2] 挖地開拓地下空間，再建造【動力室】為各房間供電。',
+  '提示：【研究室】需要通電先會產出研究點，建造【輔助動力室】可加快研發進度。',
+  '提示：地上偽裝設施（百貨、溫泉、農田等）每日都會為秘密基地帶嚟穩定收益。',
+  '提示：敵軍來襲時，地上防禦砲台會自動開火掩護英雄小隊作戰！',
+  '提示：喺【格納庫】整備巨大兵器，戰中按 [N] 即可即時切換三種作戰形態。',
+  '提示：五名戰隊英雄同時在場時，按 [C] 即可觸發「五機載具合體」！',
+  '提示：留意人員士氣同糧食存量，士氣過低會導致員工怠工甚至辭職。',
+  '提示：隨時可以按頂部「設定」調整音量同特效畫質，所有設定會自動儲存。',
+];
 
 /**
  * BootScene（剖面圖 P1 美術版）：
@@ -9,11 +24,22 @@ import { generateR1RosterSprites } from '../graphics/rosterSprites';
  * 4 格像素動畫測試單位、32x32 正邪角色立繪與粒子特效材質。
  */
 export class BootScene extends Phaser.Scene {
+  private loadContainer: Phaser.GameObjects.Container | null = null;
+  private loadBarFill: Phaser.GameObjects.Graphics | null = null;
+  private loadPercentText: Phaser.GameObjects.Text | null = null;
+  private loadStatusText: Phaser.GameObjects.Text | null = null;
+  private loadTipText: Phaser.GameObjects.Text | null = null;
+  private loadTipTimer: Phaser.Time.TimerEvent | null = null;
+  private loadTipIndex = 0;
+  private loadProgressValue = 0;
+
   constructor() {
     super({ key: 'BootScene' });
   }
 
   public preload(): void {
+    this.buildLoadingScreen();
+
     // 路線 A 統一工業像素畫風房間切開圖（全部 12/12 間房統一）
     this.load.image('room-art-command', './assets/rooms/room-command.png');
     this.load.image('room-art-power', './assets/rooms/room-power.png');
@@ -468,8 +494,312 @@ export class BootScene extends Phaser.Scene {
       this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
     }
 
-    this.scene.start('BaseScene');
-    this.scene.launch('UIScene');
+    // 啟動時偵測低階裝置與軟體渲染器，自動決定初始畫質層級
+    qualitySystem.detectDevice(this.game);
+
+    this.updateLoadingProgress(1, '系統初始化完成 — 進入秘密基地…');
+    if (this.loadTipTimer) {
+      this.loadTipTimer.remove(false);
+      this.loadTipTimer = null;
+    }
+
+    const launchGame = (): void => {
+      if (!this.scene.isActive()) return;
+      this.scene.start('BaseScene');
+      this.scene.launch('UIScene');
+    };
+
+    if (this.loadContainer) {
+      this.tweens.add({
+        targets: this.loadContainer,
+        alpha: 0,
+        duration: 240,
+        delay: 160,
+        ease: 'Cubic.easeIn',
+        onComplete: launchGame,
+      });
+    } else {
+      launchGame();
+    }
+  }
+
+  private buildLoadingScreen(): void {
+    this.cameras.main.setBackgroundColor(PALETTE.VOID_BLACK);
+    this.cameras.main.setRoundPixels(false);
+
+    const w = this.scale.width;
+    const h = this.scale.height;
+
+    const bgGrid = this.add.graphics();
+    bgGrid.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
+    bgGrid.fillRect(0, 0, Math.max(2400, w), Math.max(1600, h));
+    bgGrid.lineStyle(1, PALETTE_HEX.DEEP_NAVY, 0.55);
+    for (let gx = 0; gx < Math.max(2400, w); gx += 32) {
+      bgGrid.lineBetween(gx, 0, gx, Math.max(1600, h));
+    }
+    for (let gy = 0; gy < Math.max(1600, h); gy += 32) {
+      bgGrid.lineBetween(0, gy, Math.max(2400, w), gy);
+    }
+
+    const panelW = 560;
+    const panelH = 264;
+    const x = -panelW / 2;
+    const y = -panelH / 2;
+
+    const container = this.add.container(w / 2, h / 2);
+    this.loadContainer = container;
+
+    const chrome = this.add.graphics();
+    // 工業金屬主外殼（雙層亮暗斜面＋頂底警示條＋四角鉚釘）
+    chrome.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.97);
+    chrome.fillRect(x, y, panelW, panelH);
+    chrome.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.16);
+    chrome.fillRect(x + 2, y + 2, panelW - 4, Math.floor(panelH * 0.34));
+    chrome.fillStyle(PALETTE_HEX.SILVER_MIST, 0.85);
+    chrome.fillRect(x + 1, y + 1, panelW - 2, 1);
+    chrome.fillRect(x + 1, y + 1, 1, panelH - 2);
+    chrome.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.92);
+    chrome.fillRect(x + 2, y + panelH - 3, panelW - 4, 1);
+    chrome.fillRect(x + panelW - 3, y + 2, 1, panelH - 4);
+    chrome.lineStyle(1, PALETTE_HEX.VOID_BLACK, 1);
+    chrome.strokeRect(x + 0.5, y + 0.5, panelW - 1, panelH - 1);
+    chrome.lineStyle(1, PALETTE_HEX.CYBER_CYAN, 0.8);
+    chrome.strokeRect(x + 2.5, y + 2.5, panelW - 5, panelH - 5);
+
+    // 頂部與底部工業警示條
+    const drawHazard = (hx: number, hy: number, hw: number, hh: number, col: number): void => {
+      chrome.fillStyle(PALETTE_HEX.VOID_BLACK, 0.95);
+      chrome.fillRect(hx, hy, hw, hh);
+      chrome.fillStyle(col, 0.92);
+      for (let sx = 0; sx < hw; sx += 14) {
+        chrome.fillRect(hx + sx, hy, Math.min(7, hw - sx), hh);
+      }
+    };
+    drawHazard(x + 4, y + 4, panelW - 8, 5, PALETTE_HEX.GOLD_BRIGHT);
+    drawHazard(x + 4, y + panelH - 9, panelW - 8, 4, PALETTE_HEX.STEEL_GRAY);
+
+    // 四角金屬鉚釘
+    for (const [rx, ry] of [
+      [x + 10, y + 15],
+      [x + panelW - 11, y + 15],
+      [x + 10, y + panelH - 16],
+      [x + panelW - 11, y + panelH - 16],
+    ] as const) {
+      chrome.fillStyle(PALETTE_HEX.VOID_BLACK, 0.95);
+      chrome.fillRect(rx - 1, ry - 1, 4, 4);
+      chrome.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+      chrome.fillRect(rx - 1, ry - 1, 3, 3);
+      chrome.fillStyle(PALETTE_HEX.SILVER_MIST, 0.95);
+      chrome.fillRect(rx - 1, ry - 1, 1, 1);
+    }
+
+    // 狀態指示燈（綠／青／黃）
+    const ledColors = [PALETTE_HEX.EMERALD_GREEN, PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.GOLD_BRIGHT];
+    ledColors.forEach((col, idx) => {
+      const lx = x + panelW - 56 + idx * 14;
+      const ly = y + 28;
+      chrome.fillStyle(PALETTE_HEX.VOID_BLACK, 0.95);
+      chrome.fillCircle(lx, ly, 4);
+      chrome.fillStyle(col, 1);
+      chrome.fillCircle(lx, ly, 2.5);
+    });
+
+    // 內凹進度條槽
+    const barX = x + 28;
+    const barY = y + 102;
+    const barW = panelW - 56;
+    const barH = 26;
+    chrome.fillStyle(PALETTE_HEX.VOID_BLACK, 0.98);
+    chrome.fillRect(barX, barY, barW, barH);
+    chrome.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.85);
+    chrome.fillRect(barX + 1, barY + barH - 1, barW - 1, 1);
+    chrome.fillRect(barX + barW - 1, barY + 1, 1, barH - 1);
+
+    // 內凹小貼士 LCD 槽
+    const tipWellY = y + 162;
+    const tipWellH = 74;
+    chrome.fillStyle(PALETTE_HEX.VOID_BLACK, 0.96);
+    chrome.fillRect(barX, tipWellY, barW, tipWellH);
+    chrome.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.2);
+    for (let sy = tipWellY + 4; sy < tipWellY + tipWellH - 3; sy += 4) {
+      chrome.fillRect(barX + 2, sy, barW - 4, 1);
+    }
+    chrome.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.8);
+    chrome.fillRect(barX + 1, tipWellY + tipWellH - 1, barW - 1, 1);
+    chrome.fillRect(barX + barW - 1, tipWellY + 1, 1, tipWellH - 1);
+
+    const titleText = this.add
+      .text(0, y + 36, '《秘密基地》', {
+        fontFamily: BOOT_UI_FONT,
+        fontStyle: '700',
+        fontSize: '26px',
+        color: PALETTE.GOLD_BRIGHT,
+        letterSpacing: 2,
+      })
+      .setOrigin(0.5, 0.5);
+    titleText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+    const subtitleText = this.add
+      .text(0, y + 66, 'SECRET BASE COMMAND // 地下要塞系統啟動中', {
+        fontFamily: BOOT_UI_FONT,
+        fontStyle: '700',
+        fontSize: '12px',
+        color: PALETTE.CYBER_CYAN,
+        letterSpacing: 1,
+      })
+      .setOrigin(0.5, 0.5);
+    subtitleText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+    this.loadBarFill = this.add.graphics();
+
+    this.loadPercentText = this.add
+      .text(barX + barW - 6, barY - 12, '0%', {
+        fontFamily: BOOT_UI_FONT,
+        fontStyle: '700',
+        fontSize: '14px',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+      .setOrigin(1, 0.5);
+    this.loadPercentText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+    this.loadStatusText = this.add
+      .text(barX + 4, barY - 12, '正在讀取基地建築與精靈素材…', {
+        fontFamily: BOOT_UI_FONT,
+        fontStyle: '700',
+        fontSize: '12px',
+        color: PALETTE.SILVER_MIST,
+      })
+      .setOrigin(0, 0.5);
+    this.loadStatusText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+    const tipHeader = this.add
+      .text(barX + 12, tipWellY + 14, '■ 司令部作戰小貼士', {
+        fontFamily: BOOT_UI_FONT,
+        fontStyle: '700',
+        fontSize: '11px',
+        color: PALETTE.CYBER_CYAN,
+      })
+      .setOrigin(0, 0.5);
+    tipHeader.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+    this.loadTipIndex = Math.floor(Math.random() * LOADING_TIPS_ZH_HK.length);
+    this.loadTipText = this.add
+      .text(barX + 12, tipWellY + 45, LOADING_TIPS_ZH_HK[this.loadTipIndex] ?? '', {
+        fontFamily: BOOT_UI_FONT,
+        fontStyle: '700',
+        fontSize: '13px',
+        color: PALETTE.PURE_WHITE,
+        wordWrap: { width: barW - 24 },
+        lineSpacing: 5,
+      })
+      .setOrigin(0, 0.5);
+    this.loadTipText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+    container.add([
+      chrome,
+      this.loadBarFill,
+      titleText,
+      subtitleText,
+      this.loadStatusText,
+      this.loadPercentText,
+      tipHeader,
+      this.loadTipText,
+    ]);
+
+    const fitScale = (): void => {
+      if (!this.loadContainer) return;
+      const cw = this.scale.width;
+      const ch = this.scale.height;
+      const s = Math.min(1, (cw - 24) / panelW, (ch - 24) / panelH);
+      this.loadContainer.setScale(s, s).setPosition(cw / 2, ch / 2);
+    };
+    fitScale();
+    this.scale.on('resize', fitScale);
+
+    this.loadTipTimer = this.time.addEvent({
+      delay: 2200,
+      loop: true,
+      callback: () => {
+        if (!this.loadTipText) return;
+        this.loadTipIndex = (this.loadTipIndex + 1) % LOADING_TIPS_ZH_HK.length;
+        this.loadTipText.setText(LOADING_TIPS_ZH_HK[this.loadTipIndex] ?? '');
+        this.loadTipText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+      },
+    });
+
+    const onProgress = (value: number): void => {
+      // 資源載入佔 0%–88%，其餘 12% 留作程式貼圖與動畫初始化
+      const mapped = Math.min(0.88, Math.max(0, value) * 0.88);
+      this.updateLoadingProgress(mapped);
+    };
+    const onFileProgress = (file: Phaser.Loader.File): void => {
+      if (this.loadStatusText && file && file.key) {
+        this.loadStatusText.setText(`讀取素材：${file.key}`);
+        this.loadStatusText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+      }
+    };
+    const onComplete = (): void => {
+      this.updateLoadingProgress(0.92, '正在組裝秘密基地結構與特效…');
+    };
+
+    this.load.on('progress', onProgress);
+    this.load.on('fileprogress', onFileProgress);
+    this.load.on('complete', onComplete);
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scale.off('resize', fitScale);
+      this.load.off('progress', onProgress);
+      this.load.off('fileprogress', onFileProgress);
+      this.load.off('complete', onComplete);
+      if (this.loadTipTimer) {
+        this.loadTipTimer.remove(false);
+        this.loadTipTimer = null;
+      }
+    });
+
+    this.updateLoadingProgress(0.02);
+  }
+
+  private updateLoadingProgress(value: number, statusOverride?: string): void {
+    const clamped = Math.max(this.loadProgressValue, Math.min(1, value));
+    this.loadProgressValue = clamped;
+    const pct = Math.round(clamped * 100);
+
+    if (this.loadPercentText) {
+      this.loadPercentText.setText(`${pct}%`);
+      this.loadPercentText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    }
+    if (statusOverride && this.loadStatusText) {
+      this.loadStatusText.setText(statusOverride);
+      this.loadStatusText.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    }
+    if (this.loadBarFill) {
+      const g = this.loadBarFill;
+      g.clear();
+      const panelW = 560;
+      const panelH = 264;
+      const barX = -panelW / 2 + 31;
+      const barY = -panelH / 2 + 105;
+      const maxFillW = panelW - 62;
+      const fillW = Math.round(maxFillW * clamped);
+      const barH = 20;
+      if (fillW > 0) {
+        const mainColor = pct >= 100 ? PALETTE_HEX.EMERALD_GREEN : PALETTE_HEX.CYBER_CYAN;
+        g.fillStyle(mainColor, 0.92);
+        g.fillRect(barX, barY, fillW, barH);
+        // 頂部金屬亮帶
+        g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.25);
+        g.fillRect(barX, barY, fillW, 5);
+        // 分段刻度線（工業儀表感）
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.55);
+        for (let sx = 16; sx < fillW; sx += 16) {
+          g.fillRect(barX + sx, barY, 2, barH);
+        }
+        // 前端高光指示條
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        g.fillRect(barX + Math.max(0, fillW - 3), barY, 3, barH);
+      }
+    }
   }
 
   /**

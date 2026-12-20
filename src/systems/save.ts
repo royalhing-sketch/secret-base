@@ -1,3 +1,4 @@
+import type { SecurityPatrolRoute } from '../data/defense';
 import type { FactionId } from '../data/goods';
 import { getMissionById } from '../data/missions';
 import type { EconomyState } from './economy';
@@ -8,6 +9,7 @@ import type { MapTile } from './mapSystem';
 import type { PersonnelInstance } from './personnelSystem';
 import type { ProductionTask } from './production';
 import type { ResearchTask } from './research';
+import type { ReplaySaveState } from './replayMode';
 import type { RoomInstance, TrapInstance } from './roomSystem';
 
 /**
@@ -42,6 +44,7 @@ export interface SaveDataV1 {
   };
   rooms: RoomInstance[];
   traps?: TrapInstance[];
+  patrolRoutes?: SecurityPatrolRoute[];
   surface?: SurfaceFacilityInstance[];
   turrets?: TurretInstance[];
   giantWeapons?: GiantWeaponInstance[];
@@ -50,6 +53,7 @@ export interface SaveDataV1 {
   enemyAI?: EnemyAIState;
   economy: EconomyState;
   personnel: PersonnelInstance[];
+  replay?: ReplaySaveState;
 }
 
 export interface SaveSlotMeta {

@@ -74,6 +74,7 @@ const ORIGINAL_GIANT_REWARDS = [
 ];
 
 export class MapSystem {
+  public readonly seed: number;
   public readonly width: number;
   public readonly height: number;
   public readonly tiles: MapTile[][];
@@ -85,10 +86,11 @@ export class MapSystem {
   private nextElevatorGroupId = 1;
 
   constructor(seed: number, width = GAME_CONSTANTS.MAP_WIDTH, height = GAME_CONSTANTS.MAP_HEIGHT) {
+    this.seed = seed >>> 0;
     this.width = width;
     this.height = height;
     this.tiles = [];
-    this.generateMission1Map(seed);
+    this.generateMission1Map(this.seed);
   }
 
   public getTile(tx: number, ty: number): MapTile | null {
@@ -278,8 +280,8 @@ export class MapSystem {
   }
 
   private generateMission1Map(seed: number): void {
-    // 每次開新局都混入隨機偏移，令每次地底土層與岩石分佈都唔同
-    const runSeed = (seed ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    // 嚴格採用確定性 Seeded RNG，相同地圖種子必重現完全相同嘅地層、岩脈與地下寶箱分佈
+    const runSeed = (seed >>> 0) || 0x9e3779b9;
     const rng = createSeededRng(runSeed);
     const phaseA = rng() * Math.PI * 2;
     const phaseB = rng() * Math.PI * 2;

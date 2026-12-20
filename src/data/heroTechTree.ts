@@ -1421,44 +1421,53 @@ export function computeAggregatedTechStats(
     stats.ammoSaveChance += e.ammoSaveChance ?? 0;
   }
 
-  // 安全上限避免數值溢位或破格
-  stats.damageReductionPct = Math.min(0.6, stats.damageReductionPct);
-  stats.critChance = Math.min(0.85, stats.critChance);
-  stats.lifestealPct = Math.min(0.5, stats.lifestealPct);
-  stats.shieldPct = Math.min(1.5, stats.shieldPct);
-  stats.slowChance = Math.min(0.85, stats.slowChance);
-  stats.slowPct = Math.min(0.6, stats.slowPct);
-  stats.chainChance = Math.min(0.85, stats.chainChance);
-  stats.chainTargets = Math.min(5, stats.chainTargets);
-  stats.chainDmgPct = Math.min(1.0, stats.chainDmgPct);
-  stats.burnChance = Math.min(0.9, stats.burnChance);
-  stats.freezeChance = Math.min(0.55, stats.freezeChance);
-  stats.moveSpeedPct = Math.min(1.0, stats.moveSpeedPct);
-  stats.attackSpeedPct = Math.min(1.3, stats.attackSpeedPct);
-  stats.regenPctPerSec = Math.min(0.14, stats.regenPctPerSec);
+  // 安全上限避免數值溢位或破格（平衡審核收緊：防全系統乘算膨脹）
+  stats.atkPct = Math.min(1.0, stats.atkPct);
+  stats.atkFlat = Math.min(30, stats.atkFlat);
+  stats.maxHpPct = Math.min(1.0, stats.maxHpPct);
+  stats.defFlat = Math.min(35, stats.defFlat);
+  stats.damageReductionPct = Math.min(0.45, stats.damageReductionPct);
+  stats.critChance = Math.min(0.65, stats.critChance);
+  stats.critMult = Math.min(2.5, stats.critMult);
+  stats.lifestealPct = Math.min(0.3, stats.lifestealPct);
+  stats.shieldPct = Math.min(0.6, stats.shieldPct);
+  stats.slowChance = Math.min(0.75, stats.slowChance);
+  stats.slowPct = Math.min(0.5, stats.slowPct);
+  stats.chainChance = Math.min(0.7, stats.chainChance);
+  stats.chainTargets = Math.min(4, stats.chainTargets);
+  stats.chainDmgPct = Math.min(0.75, stats.chainDmgPct);
+  stats.burnChance = Math.min(0.8, stats.burnChance);
+  stats.burnDps = Math.min(24, stats.burnDps);
+  stats.burnDurationMs = Math.min(4500, stats.burnDurationMs);
+  stats.freezeChance = Math.min(0.35, stats.freezeChance);
+  stats.freezeDurationMs = Math.min(1800, stats.freezeDurationMs);
+  stats.moveSpeedPct = Math.min(0.65, stats.moveSpeedPct);
+  stats.attackSpeedPct = Math.min(0.8, stats.attackSpeedPct);
+  stats.regenPctPerSec = Math.min(0.06, stats.regenPctPerSec);
 
-  stats.surfaceIncomePct = Math.min(1.2, stats.surfaceIncomePct);
-  stats.costReductionPct = Math.min(0.45, stats.costReductionPct);
-  stats.upkeepReductionPct = Math.min(0.5, stats.upkeepReductionPct);
-  stats.battleBountyPct = Math.min(1.3, stats.battleBountyPct);
+  stats.surfaceIncomePct = Math.min(0.75, stats.surfaceIncomePct);
+  stats.costReductionPct = Math.min(0.35, stats.costReductionPct);
+  stats.upkeepReductionPct = Math.min(0.4, stats.upkeepReductionPct);
+  stats.battleBountyPct = Math.min(0.8, stats.battleBountyPct);
+  stats.dailyBonusFunds = Math.min(2000, stats.dailyBonusFunds);
 
-  stats.researchSpeedPct = Math.min(1.2, stats.researchSpeedPct);
-  stats.productionSpeedPct = Math.min(1.2, stats.productionSpeedPct);
-  stats.buildSpeedPct = Math.min(1.0, stats.buildSpeedPct);
-  stats.moraleDailyBonus = Math.min(30, stats.moraleDailyBonus);
-  stats.staffCapBonus = Math.min(40, stats.staffCapBonus);
-  stats.doctorCapBonus = Math.min(8, stats.doctorCapBonus);
+  stats.researchSpeedPct = Math.min(0.8, stats.researchSpeedPct);
+  stats.productionSpeedPct = Math.min(0.8, stats.productionSpeedPct);
+  stats.buildSpeedPct = Math.min(0.75, stats.buildSpeedPct);
+  stats.moraleDailyBonus = Math.min(20, stats.moraleDailyBonus);
+  stats.staffCapBonus = Math.min(36, stats.staffCapBonus);
+  stats.doctorCapBonus = Math.min(6, stats.doctorCapBonus);
 
-  stats.shieldRegenPctPerSec = Math.min(0.08, stats.shieldRegenPctPerSec);
-  stats.thornsPct = Math.min(0.45, stats.thornsPct);
+  stats.shieldRegenPctPerSec = Math.min(0.04, stats.shieldRegenPctPerSec);
+  stats.thornsPct = Math.min(0.35, stats.thornsPct);
 
-  stats.gunAtkPct = Math.min(1.2, stats.gunAtkPct);
-  stats.armorPenPct = Math.min(0.6, stats.armorPenPct);
+  stats.gunAtkPct = Math.min(0.6, stats.gunAtkPct);
+  stats.armorPenPct = Math.min(0.5, stats.armorPenPct);
 
-  stats.turretDamagePct = Math.min(1.5, stats.turretDamagePct);
-  stats.turretRangePct = Math.min(0.8, stats.turretRangePct);
-  stats.turretFireRatePct = Math.min(1.0, stats.turretFireRatePct);
-  stats.ammoSaveChance = Math.min(0.75, stats.ammoSaveChance);
+  stats.turretDamagePct = Math.min(0.9, stats.turretDamagePct);
+  stats.turretRangePct = Math.min(0.6, stats.turretRangePct);
+  stats.turretFireRatePct = Math.min(0.65, stats.turretFireRatePct);
+  stats.ammoSaveChance = Math.min(0.65, stats.ammoSaveChance);
 
   return stats;
 }
@@ -1522,7 +1531,8 @@ export function allocatePlayerTechNode(
   if (allocatedSet.has(nodeId)) {
     return { ok: false, message: `【${node.name}】已經啟用。` };
   }
-  if (state.playerPoints <= 0) {
+  if (!Number.isFinite(state.playerPoints) || state.playerPoints <= 0) {
+    state.playerPoints = 0;
     return { ok: false, message: '剩餘科技點數不足！（可透過勝戰、完成研究、尋獲寶箱或經過天數獲得）' };
   }
   if (getTechNodeState(nodeId, allocatedSet) !== 'available') {
@@ -1532,7 +1542,7 @@ export function allocatePlayerTechNode(
     return { ok: false, message: `需先啟用前置節點：${reqNames}。` };
   }
   state.playerAllocated.push(nodeId);
-  state.playerPoints -= 1;
+  state.playerPoints = Math.max(0, state.playerPoints - 1);
   return {
     ok: true,
     node,
@@ -1564,8 +1574,11 @@ export function advanceEnemyTechTreeAI(
   state: HeroTechTreeSaveState,
   grantPoints: number
 ): { unlocked: TechNodeDef[]; majorUnlocked: TechNodeDef[] } {
-  if (grantPoints > 0) {
-    state.enemyPoints += grantPoints;
+  if (!Number.isFinite(state.enemyPoints) || state.enemyPoints < 0) {
+    state.enemyPoints = 0;
+  }
+  if (Number.isFinite(grantPoints) && grantPoints > 0) {
+    state.enemyPoints += Math.floor(grantPoints);
   }
   const unlocked: TechNodeDef[] = [];
   const majorUnlocked: TechNodeDef[] = [];

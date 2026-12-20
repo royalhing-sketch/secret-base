@@ -228,8 +228,14 @@ export class BattleScene extends Phaser.Scene {
       this.returnBtnText,
     ]);
 
-    this.scale.on('resize', () => {
-      this.rootContainer.setPosition(this.scale.width / 2, this.scale.height / 2);
+    const onResize = (): void => {
+      if (this.rootContainer && this.rootContainer.scene) {
+        this.rootContainer.setPosition(this.scale.width / 2, this.scale.height / 2);
+      }
+    };
+    this.scale.on('resize', onResize);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scale.off('resize', onResize);
     });
 
     this.renderSnapshot();

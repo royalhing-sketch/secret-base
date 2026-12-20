@@ -83,17 +83,20 @@ export class EconomySystem {
   }
 
   public addFunds(delta: number): void {
+    if (!Number.isFinite(delta)) return;
+    const base = Number.isFinite(this.state.funds) ? this.state.funds : 0;
     this.state.funds = Math.min(
       ECONOMY_LIMITS.MAX_FUNDS,
-      this.state.funds + delta
+      Math.round(base + delta)
     );
   }
 
   public spendFunds(cost: number): boolean {
+    if (!Number.isFinite(cost) || cost < 0) return false;
     if (this.state.bankrupt || this.state.funds < cost) {
       return false;
     }
-    this.state.funds -= cost;
+    this.state.funds = Math.max(0, Math.round(this.state.funds - cost));
     return true;
   }
 
