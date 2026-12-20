@@ -1,4 +1,17 @@
-import { ALL_ROOMS, RoomDefinition, RoomId, TRAP_DEFS, TrapId } from '../data/rooms';
+import {
+  ALL_ROOMS,
+  clampTrapLevel,
+  getTrapDamage,
+  getTrapMaxCharges,
+  getTrapRearmCost,
+  getTrapTriggerChance,
+  getTrapUpgradeCost,
+  MAX_TRAP_LEVEL,
+  RoomDefinition,
+  RoomId,
+  TRAP_DEFS,
+  TrapId,
+} from '../data/rooms';
 import { MapSystem } from './mapSystem';
 
 export const MAX_UNDERGROUND_ROOMS = 60; // 設計文件 §5.2
@@ -27,6 +40,24 @@ export interface TrapInstance {
   type: TrapId;
   tx: number;
   ty: number;
+  /** 陷阱等級（1–3，舊存檔預設 1） */
+  level?: number;
+  /** 剩餘可用次數（0 代表已耗盡／受損待補裝） */
+  charges?: number;
+  /** 最大可用次數 */
+  maxCharges?: number;
+  /** 執行期冷卻（毫秒，不需存檔） */
+  cooldownMs?: number;
+}
+
+export interface TrapTriggerResult {
+  triggered: boolean;
+  kind: 'damage' | 'capture' | 'instakill' | 'miss';
+  damage: number;
+  depleted: boolean;
+  remainingCharges: number;
+  maxCharges: number;
+  level: number;
 }
 
 export interface RoomActionResult {
@@ -34,6 +65,7 @@ export interface RoomActionResult {
   message: string;
   fundsDelta?: number;
   affectedRoom?: RoomInstance;
+  affectedTrap?: TrapInstance;
 }
 
 export interface PowerNetworkSummary {
@@ -65,7 +97,54 @@ export class RoomSystem {
   }
 
   public getTrapAt(tx: number, ty: number): TrapInstance | null {
-    return this.traps.find((t) => t.tx === tx && t.ty === ty) ?? null;
+    for (let i = 0; i < this.traps.length; i += 1) {
+      const t = this.traps[i]!;
+      if (t.tx === tx && t.ty === ty) return t;
+    }
+    return null;
+  }
+
+  public getTrapById(trapId: number): TrapInstance | null {
+    for (let i = 0; i < this.traps.length; i += 1) {
+      const t = this.traps[i]!;
+      if (t.id === trapId) return t;
+    }
+    return null;
+  }
+
+  public normalizeTrap(trap: TrapInstance): TrapInstance {
+    const level = clampTrapLevel(trap.level);
+    const maxCharges = getTrapMaxCharges(trap.type, level);
+    const rawCharges =
+      typeof trap.charges === 'number' && !Number.isNaN(trap.charges)
+        ? Math.floor(trap.charges)
+        : maxCharges;
+    trap.level = level;
+    trap.maxCharges = maxCharges;
+    trap.charges = Math.max(0, Math.min(maxCharges, rawCharges));
+    trap.cooldownMs =
+      typeof trap.cooldownMs === 'number' && !Number.isNaN(trap.cooldownMs)
+        ? Math.max(0, trap.cooldownMs)
+        : 0;
+    return trap;
+  }
+
+  public hydrateFromSave(rooms: RoomInstance[], traps: TrapInstance[]): void {
+    this.rooms.splice(0, this.rooms.length, ...rooms);
+    this.traps.splice(0, this.traps.length, ...traps);
+    let maxRoomId = 0;
+    for (let i = 0; i < this.rooms.length; i += 1) {
+      if (this.rooms[i]!.id > maxRoomId) maxRoomId = this.rooms[i]!.id;
+    }
+    this.nextRoomId = maxRoomId + 1;
+
+    let maxTrapId = 0;
+    for (let i = 0; i < this.traps.length; i += 1) {
+      const t = this.normalizeTrap(this.traps[i]!);
+      t.cooldownMs = 0;
+      if (t.id > maxTrapId) maxTrapId = t.id;
+    }
+    this.nextTrapId = maxTrapId + 1;
   }
 
   public getRepairCost(type: RoomId): number {
@@ -191,14 +270,223 @@ export class RoomSystem {
       return { ok: false, message: '該格已有房間或陷阱。' };
     }
 
-    this.traps.push({ id: this.nextTrapId, type, tx, ty });
+    const maxCharges = getTrapMaxCharges(type, 1);
+    const trap: TrapInstance = {
+      id: this.nextTrapId,
+      type,
+      tx,
+      ty,
+      level: 1,
+      charges: maxCharges,
+      maxCharges,
+      cooldownMs: 0,
+    };
+    this.traps.push(trap);
     this.nextTrapId += 1;
 
     return {
       ok: true,
-      message: `已於 (${tx}, ${ty}) 放置【${def.name}】（-${def.cost.toLocaleString()} 萬，${this.traps.length}/${MAX_TRAPS}）。`,
+      message: `已於 (${tx}, ${ty}) 放置【${def.name} Lv.1】（次數 ${maxCharges}/${maxCharges}，-${def.cost.toLocaleString()} 萬，${this.traps.length}/${MAX_TRAPS}）。`,
       fundsDelta: -def.cost,
+      affectedTrap: trap,
     };
+  }
+
+  /**
+   * 入侵者踩中陷阱：消耗 1 次次數、進入冷卻並回傳傷害／捕獲／即死結果
+   */
+  public triggerTrap(trap: TrapInstance, rng: () => number): TrapTriggerResult {
+    this.normalizeTrap(trap);
+    const level = trap.level ?? 1;
+    const maxCharges = trap.maxCharges ?? getTrapMaxCharges(trap.type, level);
+    const charges = trap.charges ?? 0;
+
+    if (charges <= 0 || (trap.cooldownMs ?? 0) > 0) {
+      return {
+        triggered: false,
+        kind: 'miss',
+        damage: 0,
+        depleted: charges <= 0,
+        remainingCharges: charges,
+        maxCharges,
+        level,
+      };
+    }
+
+    const def = TRAP_DEFS[trap.type];
+    const remaining = Math.max(0, charges - 1);
+    trap.charges = remaining;
+    trap.cooldownMs = def.cooldownMs;
+
+    const dmg = getTrapDamage(trap.type, level);
+    const chance = getTrapTriggerChance(trap.type, level);
+
+    if (trap.type === 'damage_trap') {
+      return {
+        triggered: true,
+        kind: 'damage',
+        damage: dmg,
+        depleted: remaining === 0,
+        remainingCharges: remaining,
+        maxCharges,
+        level,
+      };
+    }
+
+    if (trap.type === 'capture_trap') {
+      const captured = rng() < chance;
+      return {
+        triggered: true,
+        kind: captured ? 'capture' : 'miss',
+        damage: captured ? 0 : dmg,
+        depleted: remaining === 0,
+        remainingCharges: remaining,
+        maxCharges,
+        level,
+      };
+    }
+
+    const killed = rng() < chance;
+    return {
+      triggered: true,
+      kind: killed ? 'instakill' : 'damage',
+      damage: dmg,
+      depleted: remaining === 0,
+      remainingCharges: remaining,
+      maxCharges,
+      level,
+    };
+  }
+
+  public rearmTrap(trap: TrapInstance, currentFunds: number): RoomActionResult {
+    this.normalizeTrap(trap);
+    const def = TRAP_DEFS[trap.type];
+    const level = trap.level ?? 1;
+    const maxCharges = trap.maxCharges ?? getTrapMaxCharges(trap.type, level);
+    const charges = trap.charges ?? maxCharges;
+    if (charges >= maxCharges) {
+      return {
+        ok: false,
+        message: `【${def.name} Lv.${level}】目前次數已滿（${charges}/${maxCharges}），無需補裝。`,
+      };
+    }
+
+    const cost = getTrapRearmCost(trap.type, level);
+    if (currentFunds < cost) {
+      return {
+        ok: false,
+        message: `資金不足：補裝【${def.name} Lv.${level}】需要 ${cost.toLocaleString()} 萬元。`,
+      };
+    }
+
+    trap.charges = maxCharges;
+    trap.cooldownMs = 0;
+    return {
+      ok: true,
+      message: `已修復補裝【${def.name} Lv.${level}】(${trap.tx}, ${trap.ty}) 至 ${maxCharges}/${maxCharges} 次（-${cost.toLocaleString()} 萬）。`,
+      fundsDelta: -cost,
+      affectedTrap: trap,
+    };
+  }
+
+  public rearmTrapAt(tx: number, ty: number, currentFunds: number): RoomActionResult {
+    const trap = this.getTrapAt(tx, ty);
+    if (!trap) {
+      return { ok: false, message: '該格沒有陷阱。' };
+    }
+    return this.rearmTrap(trap, currentFunds);
+  }
+
+  public rearmTrapById(trapId: number, currentFunds: number): RoomActionResult {
+    const trap = this.getTrapById(trapId);
+    if (!trap) {
+      return { ok: false, message: '找不到指定陷阱。' };
+    }
+    return this.rearmTrap(trap, currentFunds);
+  }
+
+  public rearmAllTraps(currentFunds: number): RoomActionResult {
+    let totalCost = 0;
+    let count = 0;
+    for (let i = 0; i < this.traps.length; i += 1) {
+      const t = this.normalizeTrap(this.traps[i]!);
+      if ((t.charges ?? 0) < (t.maxCharges ?? 1)) {
+        totalCost += getTrapRearmCost(t.type, t.level ?? 1);
+        count += 1;
+      }
+    }
+    if (count === 0) {
+      return { ok: false, message: '所有陷阱均已滿裝填，無需補裝。' };
+    }
+    if (currentFunds < totalCost) {
+      return {
+        ok: false,
+        message: `資金不足：一鍵補裝 ${count} 座陷阱需要 ${totalCost.toLocaleString()} 萬元。`,
+      };
+    }
+
+    for (let i = 0; i < this.traps.length; i += 1) {
+      const t = this.traps[i]!;
+      if ((t.charges ?? 0) < (t.maxCharges ?? 1)) {
+        t.charges = t.maxCharges ?? getTrapMaxCharges(t.type, t.level ?? 1);
+        t.cooldownMs = 0;
+      }
+    }
+
+    return {
+      ok: true,
+      message: `已一鍵修復並補裝全部 ${count} 座陷阱（-${totalCost.toLocaleString()} 萬元）！`,
+      fundsDelta: -totalCost,
+    };
+  }
+
+  public upgradeTrap(trap: TrapInstance, currentFunds: number): RoomActionResult {
+    this.normalizeTrap(trap);
+    const def = TRAP_DEFS[trap.type];
+    const level = trap.level ?? 1;
+    const cost = getTrapUpgradeCost(trap.type, level);
+    if (cost === null || level >= MAX_TRAP_LEVEL) {
+      return {
+        ok: false,
+        message: `【${def.name}】已達最高等級 Lv.${MAX_TRAP_LEVEL}！`,
+      };
+    }
+    if (currentFunds < cost) {
+      return {
+        ok: false,
+        message: `資金不足：升級【${def.name}】至 Lv.${level + 1} 需要 ${cost.toLocaleString()} 萬元。`,
+      };
+    }
+
+    const nextLevel = level + 1;
+    const nextMaxCharges = getTrapMaxCharges(trap.type, nextLevel);
+    trap.level = nextLevel;
+    trap.maxCharges = nextMaxCharges;
+    trap.charges = nextMaxCharges;
+    trap.cooldownMs = 0;
+
+    return {
+      ok: true,
+      message: `【${def.name}】升級至 Lv.${nextLevel}！威力提升且次數擴充至 ${nextMaxCharges}/${nextMaxCharges}（-${cost.toLocaleString()} 萬）。`,
+      fundsDelta: -cost,
+      affectedTrap: trap,
+    };
+  }
+
+  public upgradeTrapAt(tx: number, ty: number, currentFunds: number): RoomActionResult {
+    const trap = this.getTrapAt(tx, ty);
+    if (!trap) {
+      return { ok: false, message: '該格沒有可升級的陷阱。' };
+    }
+    return this.upgradeTrap(trap, currentFunds);
+  }
+
+  public upgradeTrapById(trapId: number, currentFunds: number): RoomActionResult {
+    const trap = this.getTrapById(trapId);
+    if (!trap) {
+      return { ok: false, message: '找不到指定陷阱。' };
+    }
+    return this.upgradeTrap(trap, currentFunds);
   }
 
   public advanceBuildQueue(deltaGameHours: number, map: MapSystem): RoomInstance[] {

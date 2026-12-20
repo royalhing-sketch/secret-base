@@ -176,8 +176,10 @@ export const PHASE1_ROOMS: Record<Phase1RoomId, RoomDefinition> = {
   security: ALL_ROOMS.security,
 };
 
-// §5.4 陷阱（上限合計 20）
+// §5.4 陷阱（上限合計 20；支援消耗次數、補裝／修復與 3 階升級）
 export type TrapId = 'damage_trap' | 'capture_trap' | 'instakill_trap';
+
+export const MAX_TRAP_LEVEL = 3;
 
 export interface TrapDefinition {
   id: TrapId;
@@ -186,6 +188,15 @@ export interface TrapDefinition {
   width: number;
   affectsMidBoss: boolean;
   description: string;
+  baseCharges: number;
+  chargesPerLevel: number;
+  rearmCostBase: number;
+  upgradeCosts: readonly [number, number];
+  baseDamage: number;
+  damagePerLevel: number;
+  baseTriggerChance: number;
+  triggerChancePerLevel: number;
+  cooldownMs: number;
 }
 
 export const TRAP_DEFS: Record<TrapId, TrapDefinition> = {
@@ -195,7 +206,16 @@ export const TRAP_DEFS: Record<TrapId, TrapDefinition> = {
     cost: 3000,
     width: 1,
     affectsMidBoss: true,
-    description: '經過嘅敵人扣血；一班人經過只扣最先嗰個。',
+    description: '經過的敵人扣血；觸發消耗次數，可補裝與升級強化威力。',
+    baseCharges: 3,
+    chargesPerLevel: 1,
+    rearmCostBase: 600,
+    upgradeCosts: [1500, 3000],
+    baseDamage: 48,
+    damagePerLevel: 26,
+    baseTriggerChance: 1.0,
+    triggerChancePerLevel: 0,
+    cooldownMs: 1350,
   },
   capture_trap: {
     id: 'capture_trap',
@@ -203,7 +223,16 @@ export const TRAP_DEFS: Record<TrapId, TrapDefinition> = {
     cost: 1500,
     width: 1,
     affectsMidBoss: false,
-    description: '捉到敵人送去尋問室；對中Boss 無效。',
+    description: '高機率生擒入侵者送往尋問室；升級提升捕獲率與次數。',
+    baseCharges: 2,
+    chargesPerLevel: 1,
+    rearmCostBase: 400,
+    upgradeCosts: [900, 1800],
+    baseDamage: 18,
+    damagePerLevel: 8,
+    baseTriggerChance: 0.65,
+    triggerChancePerLevel: 0.12,
+    cooldownMs: 1500,
   },
   instakill_trap: {
     id: 'instakill_trap',
@@ -211,9 +240,53 @@ export const TRAP_DEFS: Record<TrapId, TrapDefinition> = {
     cost: 1000,
     width: 2,
     affectsMidBoss: false,
-    description: '即死（發動率低）；對中Boss 無效。',
+    description: '機率瞬間殲滅入侵者（未觸發亦造成傷害）；升級提升發動率。',
+    baseCharges: 2,
+    chargesPerLevel: 1,
+    rearmCostBase: 300,
+    upgradeCosts: [800, 1600],
+    baseDamage: 32,
+    damagePerLevel: 16,
+    baseTriggerChance: 0.35,
+    triggerChancePerLevel: 0.15,
+    cooldownMs: 1500,
   },
 };
+
+export function clampTrapLevel(level: number | undefined): number {
+  if (typeof level !== 'number' || Number.isNaN(level)) return 1;
+  return Math.max(1, Math.min(MAX_TRAP_LEVEL, Math.floor(level)));
+}
+
+export function getTrapMaxCharges(type: TrapId, level = 1): number {
+  const def = TRAP_DEFS[type];
+  const lv = clampTrapLevel(level);
+  return def.baseCharges + (lv - 1) * def.chargesPerLevel;
+}
+
+export function getTrapDamage(type: TrapId, level = 1): number {
+  const def = TRAP_DEFS[type];
+  const lv = clampTrapLevel(level);
+  return def.baseDamage + (lv - 1) * def.damagePerLevel;
+}
+
+export function getTrapTriggerChance(type: TrapId, level = 1): number {
+  const def = TRAP_DEFS[type];
+  const lv = clampTrapLevel(level);
+  return Math.min(0.95, def.baseTriggerChance + (lv - 1) * def.triggerChancePerLevel);
+}
+
+export function getTrapRearmCost(type: TrapId, level = 1): number {
+  const def = TRAP_DEFS[type];
+  const lv = clampTrapLevel(level);
+  return Math.round(def.rearmCostBase * (1 + (lv - 1) * 0.25));
+}
+
+export function getTrapUpgradeCost(type: TrapId, level = 1): number | null {
+  const lv = clampTrapLevel(level);
+  if (lv >= MAX_TRAP_LEVEL) return null;
+  return TRAP_DEFS[type].upgradeCosts[lv - 1] ?? null;
+}
 
 // §6.1 地上偽裝設施（上限 10）
 export type SurfaceFacilityId =

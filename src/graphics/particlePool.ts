@@ -34,6 +34,7 @@ export class PixelParticlePool {
   private readonly graphics: Phaser.GameObjects.Graphics;
   private readonly slots: ParticleSlot[];
   private readonly capacity: number;
+  private particleScale = 1;
   private activeCount = 0;
   private cursor = 0;
   private rngState = 0x517cc1b7;
@@ -77,9 +78,24 @@ export class PixelParticlePool {
     return ((x >>> 0) % 10000) * 0.0001;
   }
 
+  public setParticleScale(scale: number): void {
+    this.particleScale = Math.max(0, Math.min(1, scale));
+  }
+
+  private getEffectiveCapacity(): number {
+    if (this.particleScale <= 0) return 0;
+    return Math.max(4, Math.round(this.capacity * this.particleScale));
+  }
+
+  private scaleCount(baseCount: number): number {
+    if (this.particleScale <= 0 || baseCount <= 0) return 0;
+    if (this.particleScale >= 0.99) return baseCount;
+    return Math.max(1, Math.round(baseCount * this.particleScale));
+  }
+
   private acquireSlot(): ParticleSlot | null {
-    // 優先搵空槽；若已滿則直接拒收（嚴格控管上限）
-    if (this.activeCount >= this.capacity) return null;
+    // 優先搵空槽；若已滿則直接拒收（嚴格控管上限並套用畫質倍率）
+    if (this.activeCount >= this.getEffectiveCapacity()) return null;
     for (let i = 0; i < this.capacity; i += 1) {
       const idx = (this.cursor + i) % this.capacity;
       const slot = this.slots[idx];
@@ -139,7 +155,7 @@ export class PixelParticlePool {
       core.pullStrength = 0;
     }
 
-    const sparkCount = heavy ? 7 : 4;
+    const sparkCount = this.scaleCount(heavy ? 7 : 4);
     for (let i = 0; i < sparkCount; i += 1) {
       const s = this.acquireSlot();
       if (!s) break;
@@ -172,7 +188,7 @@ export class PixelParticlePool {
     knockbackDir: number,
     heavy = false
   ): void {
-    const count = heavy ? 9 : 5;
+    const count = this.scaleCount(heavy ? 9 : 5);
     const baseDir = knockbackDir === 0 ? 1 : knockbackDir;
     for (let i = 0; i < count; i += 1) {
       const s = this.acquireSlot();
@@ -212,7 +228,8 @@ export class PixelParticlePool {
     radius: number,
     count = 3
   ): void {
-    for (let i = 0; i < count; i += 1) {
+    const scaledCount = this.scaleCount(count);
+    for (let i = 0; i < scaledCount; i += 1) {
       const s = this.acquireSlot();
       if (!s) break;
       const angle = this.nextRand() * Math.PI * 2;
@@ -269,7 +286,7 @@ export class PixelParticlePool {
       ring.pullStrength = 0;
     }
 
-    const burstCount = isGiant ? 16 : 10;
+    const burstCount = this.scaleCount(isGiant ? 16 : 10);
     for (let i = 0; i < burstCount; i += 1) {
       const s = this.acquireSlot();
       if (!s) break;
@@ -302,7 +319,8 @@ export class PixelParticlePool {
 
   /** 工場偶發焊接火花（帶重力與暖橘亮色） */
   public spawnFactorySparks(x: number, y: number, count = 4): void {
-    for (let i = 0; i < count; i += 1) {
+    const scaledCount = this.scaleCount(count);
+    for (let i = 0; i < scaledCount; i += 1) {
       const s = this.acquireSlot();
       if (!s) break;
       const angle = -Math.PI * 0.85 + this.nextRand() * Math.PI * 0.7;
