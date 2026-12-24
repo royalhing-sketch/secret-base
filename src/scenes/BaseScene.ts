@@ -62,9 +62,21 @@ import {
   EARLY_ONBOARDING_MONSTER,
   getMissionById,
   getOnboardingStepSpec,
+  MISSIONS,
   ONBOARDING_STEP_ORDER,
   OnboardingStepId,
 } from '../data/missions';
+import {
+  BOSS_WEAKNESS_BONUS_MULT,
+  BossAIProfile,
+  BossPhaseBannerPayload,
+  BossSkillPattern,
+  BossTelegraphPayload,
+  BossWeaknessType,
+  formatBossWeaknesses,
+  mapElementToWeakness,
+  resolveBossProfileByNameOrId,
+} from '../data/bossAI';
 import {
   ALL_ROOMS,
   getTrapMaxCharges,
@@ -126,31 +138,56 @@ import {
 } from '../data/units';
 import {
   AmbientStaffRole,
+  ensureCleanRosterSheets,
   getGiantMonsterSheetFrame,
   getGiantRobotSheetFrame,
   getR1HeroSheetFrame,
   getR1VillainSheetFrame,
-  GIANT_MONSTERS_SHEET_KEY,
+  getR2HeroSheetFrame,
+  getR2VillainSheetFrame,
   GIANT_ROBOTS_SHEET_KEY,
   isExpandedHeroId,
   isR2HeroId,
+  isR2VillainId,
   LegacyStaffRoleKey,
-  R1_HEROES_SHEET_KEY,
-  R1_VILLAINS_SHEET_KEY,
+  R2_HEROES_SHEET_KEY,
+  R2_VILLAINS_SHEET_KEY,
+  resolveGiantMonstersSheetKey,
+  resolveR1HeroesSheetKey,
+  resolveR1VillainsSheetKey,
   resolveStaffSpriteVisual,
   STAFF_VARIETY_SHEET_KEY,
 } from '../graphics/rosterSprites';
 import { PixelParticlePool } from '../graphics/particlePool';
 import {
   createProceduralMotionState,
+  isProceduralAttackLocked,
+  isProceduralDeathDone,
   ProceduralMotionState,
   startProceduralSpecialCharge,
   stepProceduralMotion,
+  triggerProceduralAttack,
+  triggerProceduralBlock,
+  triggerProceduralDeath,
   triggerProceduralHit,
   triggerProceduralRecoil,
   triggerProceduralSpecialBurst,
 } from '../graphics/proceduralAnim';
 import { RoomMicroMotionRenderer } from '../graphics/roomMicroMotion';
+import {
+  ensurePainterlyRoomTextures,
+  getPainterlyRoomTextureKey,
+} from '../graphics/painterlyRooms';
+import {
+  createStaffAnimState,
+  isSoldierStaffRole,
+  resolveStaffWorkStyle,
+  StaffAnimState,
+  StaffMotionMode,
+  StaffWorkPostStyle,
+  stepStaffProceduralAnim,
+  triggerStaffAttackRecoil,
+} from '../graphics/staffProceduralAnim';
 import { audioSystem, type AmbientState } from '../systems/audioSystem';
 import {
   qualitySystem,
@@ -212,7 +249,22 @@ import {
   SaveDataV1,
   saveToLocalStorage,
 } from '../systems/save';
-import type { BattleFinishedPayload, BattleLaunchData } from './BattleScene';
+import {
+  calculateFacilityEfficiencies,
+  FacilityEfficiencySummary,
+  HIRING_ROLE_DEFS,
+  HIRING_ROLE_ORDER,
+  HiringRoleId,
+  ROOM_STAFF_REQUIREMENTS,
+  StaffHiringHudSnapshot,
+  StaffHiringSystem,
+} from '../systems/staffHiring';
+import type { BattleFinishedPayload } from './BattleScene';
+import type {
+  EnemyBaseAssaultMode,
+  EnemyBaseFinishedPayload,
+  EnemyBaseLaunchData,
+} from './EnemyBaseScene';
 
 export type BaseToolMode =
   | 'move'
@@ -410,6 +462,7 @@ export interface HudStatePayload {
   morale: MoraleSnapshot;
   techTree: ManageTechTreeSnapshot;
   goodsEconomy: GoodsEconomySnapshot;
+  staffHiring: StaffHiringHudSnapshot;
   comboHud?: {
     inLiveBattle: boolean;
     sentai: {
@@ -523,41 +576,13 @@ const AI_ART_ROOMS: ReadonlySet<RoomId> = new Set<RoomId>([
   'aux_power',
 ]);
 
-/** LIVELY BASE：地下動態人員效能上限與各房型專屬人員配置（STAFF SCALE-UP：上限 72，每房 4–8 人） */
+/** LIVELY BASE：地下動態人員效能上限（依聘用人數生成，封頂 72） */
 const MAX_AMBIENT_STAFF = 72;
 const MAX_CONCURRENT_STAFF_EMOTES = 6;
+const MAX_OFFSCREEN_STAFF_UPDATES_HIGH = 14;
+const MAX_OFFSCREEN_STAFF_UPDATES_LOW = 6;
 const PATROL_FORMATION_SPACING_PX = 20;
 const STAFF_VARIETY_CLEAN_SHEET_KEY = 'staff-variety-clean-sheet';
-
-const ROOM_STAFF_ROLES: Readonly<Record<RoomId, readonly AmbientStaffRole[]>> = {
-  command: ['clerk_woman', 'clerk_man'],
-  power: ['engineer', 'staff-worker'],
-  research: ['staff-scientist', 'clerk_woman', 'clerk_man'],
-  factory: ['engineer', 'staff-worker'],
-  warehouse: ['staff-worker', 'janitor'],
-  security: ['soldier_man', 'soldier_woman', 'staff-guard'],
-  rest: ['cook', 'clerk_woman', 'clerk_man'],
-  medical: ['medic'],
-  granary: ['cook', 'clerk_man', 'clerk_woman'],
-  interrogation: ['soldier_woman', 'soldier_man', 'staff-guard'],
-  aux_power: ['engineer', 'staff-worker'],
-  hangar: ['engineer'],
-};
-
-const ROOM_STAFF_TARGET: Readonly<Record<RoomId, number>> = {
-  command: 5,
-  power: 4,
-  research: 6,
-  factory: 7,
-  warehouse: 5,
-  security: 7,
-  rest: 4,
-  medical: 4,
-  granary: 5,
-  interrogation: 4,
-  aux_power: 4,
-  hangar: 6,
-};
 
 function ambientRoleToStaffRoleId(role: AmbientStaffRole): StaffRoleId {
   switch (role) {
@@ -628,10 +653,17 @@ interface AmbientStaffAgent {
   speed: number;
   pauseMs: number;
   emoteCooldownMs: number;
-  bobPhase: number;
   baseScaleX: number;
   baseScaleY: number;
+  baseShadowScale: number;
+  isSoldier: boolean;
+  workStyle: StaffWorkPostStyle;
+  lastRoomCheckTx: number;
+  lastRoomCheckTy: number;
+  offscreenAccumMs: number;
+  animState: StaffAnimState;
   reaction: 'ambient' | 'flee' | 'engage';
+  hiringRole?: HiringRoleId;
   isTemporaryHero?: boolean;
 }
 
@@ -741,6 +773,7 @@ export class BaseScene extends Phaser.Scene {
   private giantWeaponSystem!: GiantWeaponSystem;
   private economySystem!: EconomySystem;
   private personnelSystem!: PersonnelSystem;
+  private staffHiringSystem!: StaffHiringSystem;
   private researchSystem!: ResearchSystem;
   private productionSystem!: ProductionSystem;
   private enemyAISystem!: EnemyAISystem;
@@ -762,6 +795,8 @@ export class BaseScene extends Phaser.Scene {
   private battleAuraGraphics!: Phaser.GameObjects.Graphics;
   private battleParticlePool!: PixelParticlePool;
   private battleHpGraphics!: Phaser.GameObjects.Graphics;
+  private bossTelegraphGraphics!: Phaser.GameObjects.Graphics;
+  private bossTelegraphText!: Phaser.GameObjects.Text;
   private liveBattleActive = false;
   private liveWaveIsMidBoss = false;
   private liveWaveIsCounterattack = false;
@@ -784,6 +819,23 @@ export class BaseScene extends Phaser.Scene {
   private turretFireCooldowns: number[] = [];
   private turretSprites: Array<{ img: Phaser.GameObjects.Image; baseX: number } | null> = [];
   private lastShakeAtMs = 0;
+  private lastFootstepShakeAtMs = 0;
+  private readonly onHeavyFootstepThud = (): void => {
+    if (!this.visualEffectsEnabled || this.qualityProfile.tier === 'low') return;
+    const now = this.time.now;
+    if (now - this.lastFootstepShakeAtMs < 360) return;
+    this.lastFootstepShakeAtMs = now;
+    this.cameras.main.shake(60, 0.0011);
+  };
+  private dyingUnits: Array<{
+    active: boolean;
+    sprite: Phaser.GameObjects.Sprite | null;
+    shadow: Phaser.GameObjects.Image | null;
+    label: Phaser.GameObjects.Text | null;
+    motion: ProceduralMotionState | null;
+    baseY: number;
+    facingDir: 1 | -1;
+  }> = [];
   private liveEnemies: Array<{
     sprite: Phaser.GameObjects.Sprite;
     shadow: Phaser.GameObjects.Image;
@@ -811,6 +863,22 @@ export class BaseScene extends Phaser.Scene {
     slowMs: number;
     slowPct: number;
     freezeMs: number;
+    bossProfile?: BossAIProfile;
+    bossPhase?: 1 | 2 | 3;
+    bossMaxPhases?: 2 | 3;
+    bossBaseAtk?: number;
+    bossBaseSpeed?: number;
+    bossBaseFireCooldownMs?: number;
+    weaknessExposedShown?: boolean;
+    telegraphState?: 'idle' | 'charging';
+    telegraphCooldownMs?: number;
+    telegraphRemainingMs?: number;
+    telegraphDurationMs?: number;
+    telegraphSkillName?: string;
+    telegraphPattern?: BossSkillPattern;
+    telegraphWarningText?: string;
+    telegraphCounterHits?: number;
+    telegraphTargetX?: number;
   }> = [];
   private liveDefenders: Array<{
     sprite: Phaser.GameObjects.Sprite;
@@ -844,6 +912,7 @@ export class BaseScene extends Phaser.Scene {
     slowMs: number;
     slowPct: number;
     freezeMs: number;
+    weaknessTypes?: readonly BossWeaknessType[];
   }> = [];
   private liveProjectiles: Array<{
     sprite: Phaser.GameObjects.Image;
@@ -856,6 +925,7 @@ export class BaseScene extends Phaser.Scene {
     kind?: 'missile' | 'orb' | 'tracer';
     smokeAccumMs?: number;
     applyHeroTechEffects?: boolean;
+    attackWeaknessTypes?: readonly BossWeaknessType[];
   }> = [];
   private liveJet: {
     sprite: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
@@ -960,6 +1030,7 @@ export class BaseScene extends Phaser.Scene {
   private qualityProfile: QualityProfile = qualitySystem.getProfile();
   private qualityUnsubscribe: (() => void) | null = null;
   private ambientStaffUpdateAccumMs = 0;
+  private offscreenStaffCursor = 0;
   private particleDensityScale = 1;
   private visualEffectsEnabled = true;
   private lastAmbientState: AmbientState = 'underground';
@@ -1019,6 +1090,8 @@ export class BaseScene extends Phaser.Scene {
 
   private currentTool: BaseToolMode = 'dig';
   private speedMode: GameSpeedMode = 'NORMAL';
+  private simTimeMs = 0;
+  private simulationPaused = false;
   private gameHours = 0;
   private wavesCleared = 0;
   private inBattle = false;
@@ -1207,6 +1280,9 @@ export class BaseScene extends Phaser.Scene {
     this.surfaceFacilityLevels = createDefaultFacilityLevels();
     this.dailyLedger = [];
     this.speedMode = 'NORMAL';
+    this.simTimeMs = 0;
+    this.simulationPaused = false;
+    this.time.paused = false;
     this.currentTool = 'dig';
     this.unitTile = { tx: Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2) - 1, ty: 1 };
     this.moveTween = null;
@@ -1306,6 +1382,7 @@ export class BaseScene extends Phaser.Scene {
     this.personnelSyncAccumMs = 0;
     this.lastHoverEmitAtMs = 0;
     this.ambientStaffUpdateAccumMs = 0;
+    this.offscreenStaffCursor = 0;
 
     const opName = this.faction === 'evil' ? '通訊員・黑咲' : '通訊員・小嵐';
     if (this.gameMode === 'daily') {
@@ -1334,6 +1411,7 @@ export class BaseScene extends Phaser.Scene {
         : mission.startingFood;
     this.economySystem = new EconomySystem(initialFunds, initialFood);
     this.personnelSystem = new PersonnelSystem(this.faction);
+    this.staffHiringSystem = new StaffHiringSystem();
     this.customHero = loadCustomHeroFromStorage();
     this.achievementState = loadAchievementsFromStorage();
     this.photoModeActive = false;
@@ -1365,6 +1443,7 @@ export class BaseScene extends Phaser.Scene {
     this.surfaceObjectLayer.setDepth(3500);
     this.rebuildSurfaceVisuals();
 
+    ensurePainterlyRoomTextures(this);
     this.roomVisualLayer = this.add.container(0, 0);
     this.roomVisualLayer.setDepth(4000);
     this.roomMicroMotion = new RoomMicroMotionRenderer(this, 4110);
@@ -1374,6 +1453,7 @@ export class BaseScene extends Phaser.Scene {
 
     this.staffLayer = this.add.container(0, 0);
     this.staffLayer.setDepth(4600);
+    ensureCleanRosterSheets(this.textures);
     this.spawnAmbientStaff();
 
     this.undergroundInvaderLayer = this.add.container(0, 0);
@@ -1384,7 +1464,22 @@ export class BaseScene extends Phaser.Scene {
     this.battleAuraGraphics = this.add.graphics().setDepth(9528);
     this.battleParticlePool = new PixelParticlePool(this, 120, 9540);
     this.battleHpGraphics = this.add.graphics().setDepth(9530);
+    this.bossTelegraphGraphics = this.add.graphics().setDepth(9526);
+    this.bossTelegraphText = this.add
+      .text(0, 0, '', {
+        fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+        backgroundColor: 'rgba(60, 8, 18, 0.92)',
+        padding: { x: 6, y: 3 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(9610)
+      .setResolution(2)
+      .setVisible(false);
     this.initDamageNumberPool();
+    this.initDyingUnitPool();
 
     this.createEnemyOppressionOverlay();
     this.scale.on('resize', this.onViewportResize);
@@ -1442,10 +1537,13 @@ export class BaseScene extends Phaser.Scene {
       }
       this.scale.off('resize', this.onViewportResize);
       this.cleanupUndergroundInvasion();
+      this.clearDyingUnits();
       this.roomMicroMotion?.destroy();
       this.roomParticlePool?.destroy();
       this.battleParticlePool?.destroy();
       this.battleAuraGraphics?.destroy();
+      this.bossTelegraphGraphics?.destroy();
+      this.bossTelegraphText?.destroy();
       this.teardownUiBridge();
     });
 
@@ -1516,12 +1614,59 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private setBaseSpritesAnimPaused(paused: boolean): void {
+    const syncOne = (spr: Phaser.GameObjects.Sprite | null | undefined): void => {
+      if (!spr || !spr.active || !spr.anims) return;
+      if (paused) {
+        if (spr.anims.isPlaying) spr.anims.pause();
+      } else if (spr.anims.isPaused) {
+        spr.anims.resume();
+      }
+    };
+
+    syncOne(this.testUnit);
+    for (let i = 0; i < this.ambientStaff.length; i += 1) {
+      syncOne(this.ambientStaff[i]?.sprite);
+    }
+    for (let i = 0; i < this.undergroundInvaderUnits.length; i += 1) {
+      syncOne(this.undergroundInvaderUnits[i]?.sprite);
+    }
+    for (let i = 0; i < this.liveEnemies.length; i += 1) {
+      syncOne(this.liveEnemies[i]?.sprite);
+    }
+    for (let i = 0; i < this.liveDefenders.length; i += 1) {
+      syncOne(this.liveDefenders[i]?.sprite);
+    }
+    syncOne(this.liveHeroMech?.sprite);
+    if (this.liveJet && this.liveJet.sprite instanceof Phaser.GameObjects.Sprite) {
+      syncOne(this.liveJet.sprite);
+    }
+  }
+
+  private applyPauseState(paused: boolean): void {
+    if (this.simulationPaused === paused) return;
+    this.simulationPaused = paused;
+    if (this.time) {
+      this.time.paused = paused;
+    }
+    if (this.tweens) {
+      if (paused) {
+        this.tweens.pauseAll();
+      } else {
+        this.tweens.resumeAll();
+      }
+    }
+    this.setBaseSpritesAnimPaused(paused);
+  }
+
   public update(_time: number, rawDelta: number): void {
     qualitySystem.recordFrame(rawDelta);
     const delta = rawDelta > 50 ? 50 : rawDelta;
     const cam = this.cameras.main;
     this.updateSmoothCamera(delta);
-    this.updateDamageNumbers(delta);
+
+    const isPaused = this.speedMode === 'PAUSED';
+    this.applyPauseState(isPaused);
 
     if (this.surfaceSkyTile) {
       const worldCenterX =
@@ -1530,17 +1675,23 @@ export class BaseScene extends Phaser.Scene {
       this.surfaceSkyTile.tilePositionX = -(camCenterX - worldCenterX) * 0.12;
     }
 
+    if (!isPaused) {
+      this.updateDamageNumbers(delta);
+    }
+
     if (
       !this.inBattle &&
       !this.pendingDynamicEvent &&
       !this.economySystem.state.bankrupt &&
       !this.enemyAISystem.state.missionCleared &&
-      this.speedMode !== 'PAUSED'
+      !isPaused
     ) {
       const speedMult =
         this.speedMode === 'FAST'
           ? 4
-          : GAME_CONSTANTS.SPEED_MULTIPLIERS[this.speedMode];
+          : this.speedMode === 'PAUSED'
+            ? 0
+            : GAME_CONSTANTS.SPEED_MULTIPLIERS[this.speedMode];
       const deltaGameHours =
         (delta / 1000 / GAME_CONSTANTS.GAME_HOUR_SECONDS) * speedMult;
       this.personnelSyncAccumMs += delta;
@@ -1550,14 +1701,15 @@ export class BaseScene extends Phaser.Scene {
     this.hudSyncAccumMs += delta;
     if (this.hudSyncAccumMs >= HUD_SYNC_INTERVAL_MS) {
       this.hudSyncAccumMs = 0;
-      if (this.roomSystem.getBuildQueue().length > 0) {
+      if (!isPaused && this.roomSystem.getBuildQueue().length > 0) {
         this.rebuildRoomVisuals();
       }
       this.emitHudState();
     }
 
-    if (!this.inBattle) {
-      this.updateOnboardingWorldHighlight(_time);
+    if (!this.inBattle && !isPaused) {
+      this.simTimeMs += delta;
+      this.updateOnboardingWorldHighlight(this.simTimeMs);
       this.battleAuraGraphics.clear();
       this.updateActiveLaserBeams(delta);
       const underAlert =
@@ -1565,7 +1717,7 @@ export class BaseScene extends Phaser.Scene {
         this.undergroundInvasionActive ||
         this.undergroundInvaderUnits.length > 0;
       if (this.visualEffectsEnabled) {
-        this.roomMicroMotion.update(delta, this.time.now, this.roomParticlePool, underAlert);
+        this.roomMicroMotion.update(delta, this.simTimeMs, this.roomParticlePool, underAlert);
       }
       this.roomParticlePool.update(delta);
 
@@ -1598,6 +1750,7 @@ export class BaseScene extends Phaser.Scene {
           this.renderLiveBattleHpBars();
         }
       }
+      this.updateDyingUnits(delta);
       this.battleParticlePool.update(delta);
     }
 
@@ -1652,20 +1805,28 @@ export class BaseScene extends Phaser.Scene {
 
   private syncPersonnelToEconomy(): void {
     const active = this.personnelSystem.getActiveRoster();
-    this.economySystem.state.staffCount = active.length;
-    this.economySystem.state.dailySalary = this.personnelSystem.getDailyPayroll();
+    const hiredCount = this.staffHiringSystem.getTotalHired();
+    this.economySystem.state.staffCount = active.length + hiredCount;
+    this.economySystem.state.dailySalary =
+      this.personnelSystem.getDailyPayroll() + this.staffHiringSystem.getDailySalary();
   }
 
   private getManageTechBonuses(): AggregatedManageTechBonuses {
     return aggregateManageTechBonuses(this.unlockedManageTechIds);
   }
 
+  private getFacilityEfficiencies(): FacilityEfficiencySummary {
+    return calculateFacilityEfficiencies(
+      this.staffHiringSystem.counts,
+      this.roomSystem.rooms
+    ).efficiency;
+  }
+
   private getStaffCap(): number {
-    // 管理科技樹（12 項）與英雄天賦星盤（100 節點）編制加成疊加，嚴格封頂 72 人編制上限
-    return Math.min(
-      MAX_AMBIENT_STAFF,
-      16 + this.getManageTechBonuses().staffCapBonus + this.playerHeroTechStats.staffCapBonus
-    );
+    // 基礎 8 + 已完工地下設施數 × 4 + 管理科技樹與英雄天賦星盤編制加成，嚴格封頂 72
+    const techBonus =
+      this.getManageTechBonuses().staffCapBonus + this.playerHeroTechStats.staffCapBonus;
+    return this.staffHiringSystem.getStaffCap(this.roomSystem.rooms, techBonus);
   }
 
   private getAmbientStaffCap(): number {
@@ -1678,12 +1839,19 @@ export class BaseScene extends Phaser.Scene {
 
   private getCurrentMoraleBreakdown(): MoraleBreakdown {
     const econ = this.economySystem.state;
-    const operationalRestRooms = this.roomSystem.rooms.filter(
-      (r) => r.type === 'rest' && r.status === 'operational'
-    ).length;
-    const operationalMedicalRooms = this.roomSystem.rooms.filter(
-      (r) => r.type === 'medical' && r.status === 'operational'
-    ).length;
+    const eff = this.getFacilityEfficiencies();
+    const operationalRestRooms =
+      this.roomSystem.rooms.filter(
+        (r) => r.type === 'rest' && r.status === 'operational'
+      ).length *
+      eff.rest *
+      eff.powerGridFactor;
+    const operationalMedicalRooms =
+      this.roomSystem.rooms.filter(
+        (r) => r.type === 'medical' && r.status === 'operational'
+      ).length *
+      eff.medical *
+      eff.powerGridFactor;
     const injuredHeroes = this.personnelSystem
       .getActiveRoster()
       .filter((u) => u.category === 'hero' && u.hp < u.maxHp).length;
@@ -1721,8 +1889,18 @@ export class BaseScene extends Phaser.Scene {
     if (!hasResearchRoom) return 0;
     const docCap = this.personnelSystem.getDoctorCapacity() + this.playerHeroTechStats.doctorCapBonus;
     const auxCount = this.roomSystem.getAuxPowerCount();
-    const eff = this.getMoraleEffect().efficiencyMult;
-    return Math.round((2 + docCap * 1.5) * eff * (1 + auxCount * 0.2) * 10) / 10;
+    const moraleEff = this.getMoraleEffect().efficiencyMult;
+    const facEff = this.getFacilityEfficiencies();
+    return (
+      Math.round(
+        (2 + docCap * 1.5) *
+          moraleEff *
+          facEff.research *
+          facEff.powerGridFactor *
+          (1 + auxCount * 0.2 * facEff.auxPower) *
+          10
+      ) / 10
+    );
   }
 
   private getGoodsCapacity(): number {
@@ -1740,8 +1918,12 @@ export class BaseScene extends Phaser.Scene {
       (r) => r.type === 'warehouse' && r.status === 'operational'
     ).length;
     if (activeFactories === 0 && activeWarehouses === 0) return 0;
-    const eff = this.getMoraleEffect().efficiencyMult;
-    return Math.max(1, Math.round((activeFactories * 4 + activeWarehouses * 2) * eff));
+    const moraleEff = this.getMoraleEffect().efficiencyMult;
+    const facEff = this.getFacilityEfficiencies();
+    const raw =
+      activeFactories * 4 * facEff.factory * facEff.powerGridFactor +
+      activeWarehouses * 2 * facEff.warehouse;
+    return Math.max(1, Math.round(raw * moraleEff));
   }
 
   private calculateGoodsEconomyDailyProjection(): {
@@ -1790,7 +1972,11 @@ export class BaseScene extends Phaser.Scene {
 
     const stockFactor = retailDemandUnits > 0 && stock <= 0 ? 0.65 : 1.0;
     const demandPriceFactor = (0.85 + this.demandIndex * 0.15) * (0.8 + policy.priceMult * 0.2);
-    const surfaceBase = Math.round(rawBase * stockFactor * demandPriceFactor * bonuses.incomeMult);
+    const commandEff = this.getFacilityEfficiencies().command;
+    const commandFactor = 0.8 + 0.2 * commandEff;
+    const surfaceBase = Math.round(
+      rawBase * stockFactor * demandPriceFactor * bonuses.incomeMult * commandFactor
+    );
     const totalIncome = surfaceBase + goodsSales;
     const expense =
       this.economySystem.state.dailySalary + this.economySystem.state.dailyMaintenance;
@@ -1918,13 +2104,18 @@ export class BaseScene extends Phaser.Scene {
 
     const moraleFx = this.getMoraleEffect();
     const manageTechBonuses = this.getManageTechBonuses();
+    const facEff = this.getFacilityEfficiencies();
     const researchSpeedMult = Math.min(
       MAX_TOTAL_WORK_SPEED_MULT,
-      moraleFx.efficiencyMult + pHeroTechSim.researchSpeedPct
+      (moraleFx.efficiencyMult + pHeroTechSim.researchSpeedPct) *
+        facEff.research *
+        facEff.powerGridFactor
     );
     const prodSpeedMult = Math.min(
       MAX_TOTAL_WORK_SPEED_MULT,
-      moraleFx.efficiencyMult + pHeroTechSim.productionSpeedPct
+      (moraleFx.efficiencyMult + pHeroTechSim.productionSpeedPct) *
+        facEff.factory *
+        facEff.powerGridFactor
     );
 
     const rpRate = this.getResearchPointsPerHour();
@@ -1977,10 +2168,18 @@ export class BaseScene extends Phaser.Scene {
       this.lastMessage = `🏭 生產完成：【${prod.name}】+${prod.batchOutput}！`;
     }
 
+    const hasGranary = this.roomSystem.rooms.some(
+      (r) => r.type === 'granary' && r.status === 'operational'
+    );
     const econResult = this.economySystem.advance(
       deltaGameHours,
       this.gameHours,
-      this.roomSystem.rooms
+      this.roomSystem.rooms,
+      {
+        factoryEff: facEff.factory * facEff.powerGridFactor,
+        granaryEff: facEff.granary,
+        hasGranary,
+      }
     );
 
     const enemyTick = this.enemyAISystem.advanceDevelopment(deltaGameHours);
@@ -2128,16 +2327,42 @@ export class BaseScene extends Phaser.Scene {
         }
       }
 
+      this.staffHiringSystem.unpaidSalaryDays = this.economySystem.state.unpaidSalaryDays ?? 0;
+      if (econResult.salaryArrears && !this.economySystem.state.bankrupt) {
+        const arrearsDays = this.staffHiringSystem.unpaidSalaryDays;
+        const moraleDrop = 12 + Math.min(8, Math.max(0, arrearsDays - 1) * 4);
+        this.adjustMorale(-moraleDrop);
+        this.personnelSystem.adjustAllRebellion(8);
+        const quitRole = this.staffHiringSystem.resignOneDueToArrears(this.rng);
+        if (quitRole) {
+          const quitName = HIRING_ROLE_DEFS[quitRole].name;
+          audioSystem.playSfx('alert');
+          const arrearMsg = `🚨 欠薪離職：資金不足拖欠薪金（第 ${arrearsDays} 日），1 名【${quitName}】離職，士氣 -${moraleDrop}！`;
+          econResult.events.push(arrearMsg);
+          this.game.events.emit('cutscene:show', arrearMsg);
+          this.syncAmbientStaffPopulation();
+          this.syncPersonnelToEconomy();
+        }
+      }
+
       const staffLogs = this.personnelSystem.onNewDay(
         this.economySystem.state.foodShortage,
-        this.roomSystem.rooms
+        this.roomSystem.rooms,
+        {
+          medicalEff: facEff.medical * facEff.powerGridFactor,
+          securityEff: facEff.security * facEff.powerGridFactor,
+          restEff: facEff.rest * facEff.powerGridFactor,
+        }
       );
       if (pHeroTechDay.moraleDailyBonus > 0) {
         this.personnelSystem.adjustAllRebellion(-pHeroTechDay.moraleDailyBonus);
       }
       econResult.events.push(...staffLogs);
 
-      const giantHeal = this.giantWeaponSystem.onNewDay(this.roomSystem.rooms);
+      const giantHeal = this.giantWeaponSystem.onNewDay(
+        this.roomSystem.rooms,
+        facEff.hangar * facEff.powerGridFactor
+      );
       if (giantHeal) econResult.events.push(giantHeal);
 
       const evtMsg = this.tryTriggerDailyEvent(currentDay);
@@ -2599,6 +2824,7 @@ export class BaseScene extends Phaser.Scene {
       enemyAI: JSON.parse(JSON.stringify(this.enemyAISystem.state)),
       economy: JSON.parse(JSON.stringify(this.economySystem.state)),
       personnel: JSON.parse(JSON.stringify(this.personnelSystem.roster)),
+      staffHiring: this.staffHiringSystem.toSaveState(),
       morale: {
         value: this.moraleValue,
         battleModifier: this.moraleBattleMod,
@@ -2707,7 +2933,6 @@ export class BaseScene extends Phaser.Scene {
     }
     this.roomSystem.recomputePower(this.mapSystem);
     this.rebuildRoomVisuals();
-    this.syncAmbientStaffPopulation();
 
     this.facilitySystem.surface = data.surface ? [...data.surface] : [];
     this.facilitySystem.turrets = data.turrets ? [...data.turrets] : [];
@@ -2724,6 +2949,8 @@ export class BaseScene extends Phaser.Scene {
       this.enemyAISystem.state = this.enemyAISystem.createInitialState(this.missionId);
     }
     this.lastEnemyMirrorSig = '';
+    // 敵方基地改由獨立場景呈現；我方基地主畫面不再疊加敵基即時建設進度條（保留里程碑警告通訊）
+    this.enemyMirrorHud.setVisible(false);
     this.updateEnemyMirrorHud();
 
     this.economySystem.state = {
@@ -2855,7 +3082,16 @@ export class BaseScene extends Phaser.Scene {
     this.dailyRecords = loadDailyRecords();
     this.endlessLeaderboard = loadEndlessLeaderboard();
     this.refreshHeroTechStats();
+    const loadedTechCapBonus =
+      this.getManageTechBonuses().staffCapBonus + this.playerHeroTechStats.staffCapBonus;
+    this.staffHiringSystem.hydrateFromSave(
+      data.staffHiring,
+      this.roomSystem.rooms,
+      loadedTechCapBonus
+    );
+    this.economySystem.state.unpaidSalaryDays = this.staffHiringSystem.unpaidSalaryDays;
     this.syncPersonnelToEconomy();
+    this.spawnAmbientStaff();
     this.rebuildSurfaceVisuals();
 
     this.lastMessage = `已成功讀取存檔（第 ${this.missionId} 關 Day ${Math.floor(this.gameHours / 24) + 1}，資金 ${this.economySystem.state.funds.toLocaleString()} 萬）。`;
@@ -2871,6 +3107,7 @@ export class BaseScene extends Phaser.Scene {
   };
   private readonly onSpeedSelect = (speed: GameSpeedMode): void => {
     this.speedMode = speed;
+    this.applyPauseState(speed === 'PAUSED');
     audioSystem.playSfx('click');
     this.emitHudState();
   };
@@ -3038,6 +3275,29 @@ export class BaseScene extends Phaser.Scene {
     this.adjustMorale(8);
     audioSystem.playSfx('click');
     this.lastMessage = `${res.message}（人員士氣 +8，現為 ${this.moraleValue}）`;
+    this.emitHudState();
+  };
+  private readonly onHireStaff = (role: HiringRoleId): void => {
+    if (!(role in HIRING_ROLE_DEFS)) return;
+    const techCapBonus =
+      this.getManageTechBonuses().staffCapBonus + this.playerHeroTechStats.staffCapBonus;
+    const res = this.staffHiringSystem.hire(
+      role,
+      this.roomSystem.rooms,
+      this.economySystem.state.funds,
+      this.economySystem.state.bankrupt,
+      techCapBonus
+    );
+    if (res.ok) {
+      this.economySystem.spendFunds(res.cost);
+      this.applyHeroTechCostRebate(-res.cost);
+      this.syncPersonnelToEconomy();
+      this.syncAmbientStaffPopulation();
+      audioSystem.playSfx('build');
+    } else {
+      audioSystem.playSfx('alert');
+    }
+    this.lastMessage = res.message;
     this.emitHudState();
   };
   private readonly onMoraleBonus = (): void => {
@@ -3253,9 +3513,15 @@ export class BaseScene extends Phaser.Scene {
     const wave = this.enemyAISystem.buildNextIncomingWave(turretPower);
     this.startLiveSurfaceWave(wave, squad);
   };
+  private readonly onRaidEnemyBase = (): void => {
+    this.launchEnemyBaseAssault('counterattack');
+  };
   private readonly onAssaultEnemyBase = (): void => {
-    if (this.inBattle || this.economySystem.state.bankrupt) return;
-    if (this.gameMode === 'endless') {
+    this.launchEnemyBaseAssault('commander_assault');
+  };
+  private launchEnemyBaseAssault(mode: EnemyBaseAssaultMode): void {
+    if (this.inBattle || this.liveBattleActive || this.economySystem.state.bankrupt) return;
+    if (mode === 'commander_assault' && this.gameMode === 'endless') {
       audioSystem.playSfx('alert');
       this.lastMessage = '♾ 無盡模式沒有終點司令——請按 [K] 持續迎擊無限強化波次刷新排行榜！';
       this.emitHudState();
@@ -3275,23 +3541,9 @@ export class BaseScene extends Phaser.Scene {
     const diff = getDifficultyConfig(this.difficulty);
     const dailyHpMult = this.gameMode === 'daily' ? this.dailyChallenge.enemyHpMult : 1;
     const dailyAtkMult = this.gameMode === 'daily' ? this.dailyChallenge.enemyAtkMult : 1;
-    const scaledAssaultEnemies =
-      this.difficulty === 'normal' && this.gameMode !== 'daily'
-        ? assault.enemies
-        : assault.enemies.map((e) => ({
-            ...e,
-            hp: Math.max(30, Math.round(e.hp * diff.enemyHpMult * dailyHpMult)),
-            maxHp: Math.max(30, Math.round(e.maxHp * diff.enemyHpMult * dailyHpMult)),
-            atk: Math.max(10, Math.round(e.atk * diff.enemyAtkMult * dailyAtkMult)),
-            special: Math.max(15, Math.round(e.special * diff.enemyAtkMult * dailyAtkMult)),
-          }));
-    this.inBattle = true;
-    this.lastMessage = assault.announcement;
-    this.emitHudState();
 
     const pHeroTech = this.playerHeroTechStats;
     const eHeroTech = this.enemyHeroTechStats;
-    // 改為加算＋上限夾緊（防三層乘算 13.9x 破格秒殺）
     const pAtkScale = Math.min(
       MAX_ASSAULT_ATK_MULT,
       1 +
@@ -3307,14 +3559,18 @@ export class BaseScene extends Phaser.Scene {
 
     const eAtkScale = Math.min(
       MAX_ASSAULT_ATK_MULT,
-      1 +
+      (1 +
         eHeroTech.atkPct +
         eHeroTech.critChance * (eHeroTech.critMult - 1) * 0.45 +
-        eHeroTech.attackSpeedPct * 0.3
+        eHeroTech.attackSpeedPct * 0.3) *
+        diff.enemyAtkMult *
+        dailyAtkMult
     );
     const eHpScale = Math.min(
       MAX_ASSAULT_HP_MULT,
-      1 + eHeroTech.maxHpPct + eHeroTech.shieldPct * 0.45
+      (1 + eHeroTech.maxHpPct + eHeroTech.shieldPct * 0.45) *
+        diff.enemyHpMult *
+        dailyHpMult
     );
     const eDefBonus = eHeroTech.defFlat + Math.round(eHeroTech.damageReductionPct * 28);
 
@@ -3332,25 +3588,134 @@ export class BaseScene extends Phaser.Scene {
       atk: Math.round(g.atk * pAtkScale) + pHeroTech.atkFlat,
       def: g.def + pDefBonus,
     }));
-    const boostedEnemies = scaledAssaultEnemies.map((e) => ({
-      ...e,
-      maxHp: Math.round(e.maxHp * eHpScale),
-      hp: Math.round(e.hp * eHpScale),
-      atk: Math.round(e.atk * eAtkScale) + eHeroTech.atkFlat,
-      def: e.def + eDefBonus,
-    }));
 
-    const launchData: BattleLaunchData = {
+    const cmdBase = assault.enemies[0];
+    const commanderData =
+      mode === 'commander_assault' && cmdBase
+        ? {
+            id: cmdBase.id,
+            name: cmdBase.name,
+            hp: Math.max(50, Math.round(cmdBase.hp * eHpScale)),
+            maxHp: Math.max(50, Math.round(cmdBase.maxHp * eHpScale)),
+            atk: Math.max(12, Math.round(cmdBase.atk * eAtkScale)) + eHeroTech.atkFlat,
+            def: cmdBase.def + eDefBonus,
+          }
+        : undefined;
+
+    this.inBattle = true;
+    const mirrorSummary = this.enemyAISystem.getMirrorSummary();
+    this.lastMessage =
+      mode === 'commander_assault'
+        ? assault.announcement
+        : `⚔ 突襲部隊出擊！切換前往敵方獨立基地【${mirrorSummary.codename}】！`;
+    this.emitHudState();
+
+    const launchData: EnemyBaseLaunchData = {
+      mode,
+      faction: this.faction,
+      missionId: this.missionId,
+      seed: 20261299 + this.missionId * 53 + this.wavesCleared * 17,
+      mirrorSummary,
+      facilities: this.enemyAISystem.getAllCrossSectionFacilities().map((f) => ({ ...f })),
+      commander: commanderData,
       squad: boostedSquad,
       giantCombatants: boostedGiants,
-      enemies: boostedEnemies,
-      battleTitle: assault.label,
-      isBaseAssault: true,
-      isMidBossDirect: false,
-      activeCombo: this.personnelSystem.getActiveCombo(),
-      seed: 20261299 + this.missionId * 53,
+      enemyHpMult: eHpScale,
+      enemyAtkMult: eAtkScale,
     };
-    this.scene.launch('BattleScene', launchData);
+    this.scene.launch('EnemyBaseScene', launchData);
+  }
+  private readonly onEnemyBaseFinished = (payload: EnemyBaseFinishedPayload): void => {
+    this.inBattle = false;
+    const casualties = payload.survivors.filter((s) => !s.survived).length;
+    this.personnelSystem.applyBattleResults(payload.survivors, payload.victory);
+    this.giantWeaponSystem.applyBattleResults(payload.survivors);
+
+    // 同步摧毀敵方基地設施，永久削弱敵方發展度
+    let destroyedCount = 0;
+    let totalDevReduced = 0;
+    for (let i = 0; i < payload.destroyedFacilityIds.length; i += 1) {
+      const fid = payload.destroyedFacilityIds[i]!;
+      const res = this.enemyAISystem.destroyFacility(fid);
+      if (res.destroyed) {
+        destroyedCount += 1;
+        totalDevReduced += res.devReduced;
+      }
+    }
+    const facTag =
+      destroyedCount > 0
+        ? `｜摧毀 ${destroyedCount} 座敵設施（敵勢 -${totalDevReduced}%）`
+        : '';
+
+    const diff = getDifficultyConfig(this.difficulty);
+    if (payload.victory && payload.mode === 'commander_assault' && payload.commanderDefeated) {
+      this.grantPlayerHeroTechPoints(3);
+      const daysTaken = Math.floor(this.gameHours / 24) + 1;
+      const score = this.enemyAISystem.recordEnemyCommanderDefeated(
+        daysTaken,
+        this.economySystem.state.funds,
+        casualties
+      );
+      this.recordAchievementProgress('first_battle_win', 1, 'add');
+      this.recordAchievementProgress('defeat_boss', 1, 'add');
+      this.recordAchievementProgress('clear_chapter', 1, 'add');
+      audioSystem.playSfx('victory');
+      this.lastMessage = `🏆 過關成功！【${score.missionTitle}】評級 ${score.grade}（用時 ${score.daysTaken} 日${facTag}，+3 科技點）！`;
+      if (this.gameMode === 'daily') {
+        this.completeDailyChallengeIfNeeded('斬首敵方司令');
+      }
+    } else if (payload.victory) {
+      const counterFunds = Math.round(
+        (2500 + destroyedCount * 600) *
+          diff.rewardMult *
+          (1 + this.playerHeroTechStats.battleBountyPct)
+      );
+      const counterFood = Math.round(80 * diff.rewardMult);
+      this.grantPlayerHeroTechPoints(2);
+      this.economySystem.addFunds(counterFunds);
+      this.economySystem.state.food = Math.min(
+        ECONOMY_LIMITS.MAX_FOOD,
+        this.economySystem.state.food + counterFood
+      );
+      this.enemyAISystem.state.enemyBaseHp = Math.max(
+        15,
+        this.enemyAISystem.state.enemyBaseHp - 15
+      );
+      this.moraleBattleMod = Math.min(20, this.moraleBattleMod + 10);
+      this.adjustMorale(8);
+      this.recordAchievementProgress('first_battle_win', 1, 'add');
+      audioSystem.playSfx('victory');
+      this.lastMessage = `🏆 敵基突襲大捷！戰利品 +${counterFunds.toLocaleString()} 萬、糧食 +${counterFood}t、+2 天賦點${facTag}！`;
+      this.game.events.emit('transition:stinger', {
+        kind: 'victory',
+        title: '★ RAID VICTORY // 敵基突襲大捷 ★',
+        subtitle: `獲得 +${counterFunds.toLocaleString()} 萬${facTag}`,
+      });
+      this.advanceEnemyHeroTechAI(1, '反攻警戒');
+    } else if (payload.retreated) {
+      const partialReward = destroyedCount * 500;
+      if (partialReward > 0) {
+        this.economySystem.addFunds(partialReward);
+      }
+      this.lastMessage =
+        destroyedCount > 0
+          ? `↩ 突襲部隊撤返基地（已摧毀 ${destroyedCount} 座敵設施，敵勢 -${totalDevReduced}%，戰利品 +${partialReward} 萬）！`
+          : '↩ 突襲部隊已安全撤返秘密基地，整備後可隨時再戰。';
+    } else {
+      this.moraleBattleMod = Math.max(-20, this.moraleBattleMod - 8);
+      this.adjustMorale(-6);
+      audioSystem.playSfx('alert');
+      this.game.events.emit('transition:stinger', {
+        kind: 'defeat',
+        title: '✖ RAID RETREAT // 突襲受挫 ✖',
+        subtitle: destroyedCount > 0 ? `仍成功摧毀 ${destroyedCount} 座敵設施` : '請派駐保安室回血後再戰',
+      });
+      this.lastMessage =
+        destroyedCount > 0
+          ? `⚠ 突襲受挫撤回，但已摧毀 ${destroyedCount} 座敵設施（敵勢 -${totalDevReduced}%）！`
+          : '⚠ 突襲小隊撤退返基地（士氣 -6），請派駐保安室回血或強化後再戰！';
+    }
+    this.emitHudState();
   };
   private readonly onBattleFinished = (payload: BattleFinishedPayload): void => {
     this.inBattle = false;
@@ -3635,7 +4000,7 @@ export class BaseScene extends Phaser.Scene {
     });
   };
   private readonly onNextMission = (): void => {
-    const nextId = Math.min(5, this.missionId + 1);
+    const nextId = Math.min(MISSIONS.length, this.missionId + 1);
     this.scene.restart({ faction: this.faction, missionId: nextId, difficulty: this.difficulty });
   };
   private readonly onToggleSurfaceCamera = (): void => {
@@ -4006,13 +4371,16 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('production:enqueue', this.onEnqueueProduction);
     this.game.events.on('personnel:assignSecurity', this.onAssignSecurity);
     this.game.events.on('personnel:rest', this.onRestStaff);
+    this.game.events.on('staff:hire', this.onHireStaff);
     this.game.events.on('personnel:transform', this.onTransformUnits);
     this.game.events.on('evil:operation', this.onEvilOperation);
     this.game.events.on('faction:switch', this.onSwitchFaction);
     this.game.events.on('mission:select', this.onSelectMission);
     this.game.events.on('battle:startWave', this.onStartWaveBattle);
+    this.game.events.on('battle:raidEnemyBase', this.onRaidEnemyBase);
     this.game.events.on('battle:assaultBase', this.onAssaultEnemyBase);
     this.game.events.on('battle:finished', this.onBattleFinished);
+    this.game.events.on('enemyBase:finished', this.onEnemyBaseFinished);
     this.game.events.on('save:local', this.onSaveLocal);
     this.game.events.on('save:loadLocal', this.onLoadLocal);
     this.game.events.on('save:export', this.onExportSave);
@@ -4070,13 +4438,16 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('production:enqueue', this.onEnqueueProduction);
     this.game.events.off('personnel:assignSecurity', this.onAssignSecurity);
     this.game.events.off('personnel:rest', this.onRestStaff);
+    this.game.events.off('staff:hire', this.onHireStaff);
     this.game.events.off('personnel:transform', this.onTransformUnits);
     this.game.events.off('evil:operation', this.onEvilOperation);
     this.game.events.off('faction:switch', this.onSwitchFaction);
     this.game.events.off('mission:select', this.onSelectMission);
     this.game.events.off('battle:startWave', this.onStartWaveBattle);
+    this.game.events.off('battle:raidEnemyBase', this.onRaidEnemyBase);
     this.game.events.off('battle:assaultBase', this.onAssaultEnemyBase);
     this.game.events.off('battle:finished', this.onBattleFinished);
+    this.game.events.off('enemyBase:finished', this.onEnemyBaseFinished);
     this.game.events.off('save:local', this.onSaveLocal);
     this.game.events.off('save:loadLocal', this.onLoadLocal);
     this.game.events.off('save:export', this.onExportSave);
@@ -4874,10 +5245,13 @@ export class BaseScene extends Phaser.Scene {
     }
 
     for (const room of this.roomSystem.rooms) {
+      const painterlyKey = getPainterlyRoomTextureKey(room.type);
+      const usePainterly = this.textures.exists(painterlyKey);
       const artKey = `room-art-${room.type}`;
-      const useAiArt = AI_ART_ROOMS.has(room.type) && this.textures.exists(artKey);
+      const useAiArt = !usePainterly && AI_ART_ROOMS.has(room.type) && this.textures.exists(artKey);
+      const useFullRoomArt = usePainterly || useAiArt;
 
-      if (useAiArt) {
+      if (useFullRoomArt) {
         const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
         const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
         const boxW = room.width * tw;
@@ -4921,28 +5295,44 @@ export class BaseScene extends Phaser.Scene {
           this.roomVisualLayer.add(hatchRim);
         }
 
-        // 路線 A 統一無泥邊房間圖：3×1 司令室使用裁切影格避免橫向壓扁，其餘按房間實際長方形貼滿顯示
-        const useCommandWideFrame =
-          room.type === 'command' &&
-          room.width === 3 &&
-          room.height === 1 &&
-          this.textures.get(artKey).has('wide-3x1');
-        const img = useCommandWideFrame
-          ? this.add.image(centerX, centerY, artKey, 'wide-3x1')
-          : this.add.image(centerX, centerY, artKey);
+        // 優先採用預渲染厚塗房間紋理；若回退至舊版圖集則維持 3×1 司令室裁切影格
+        let img: Phaser.GameObjects.Image;
+        if (usePainterly) {
+          img = this.add.image(centerX, centerY, painterlyKey);
+        } else {
+          const useCommandWideFrame =
+            room.type === 'command' &&
+            room.width === 3 &&
+            room.height === 1 &&
+            this.textures.get(artKey).has('wide-3x1');
+          img = useCommandWideFrame
+            ? this.add.image(centerX, centerY, artKey, 'wide-3x1')
+            : this.add.image(centerX, centerY, artKey);
+        }
         img.setOrigin(0.5, 0.5);
         img.setDisplaySize(boxW, boxH);
+
+        // 停電／建造中／受損視覺狀態回饋（不破壞原有覆蓋層）
+        if (room.status === 'constructing') {
+          img.setAlpha(0.58);
+          img.setTint(0xd6bfa2);
+        } else if (room.status === 'unpowered') {
+          img.setAlpha(0.86);
+          img.setTint(0x5a667c);
+        } else if (room.hp < room.maxHp) {
+          img.setTint(0xd4b2b2);
+        }
         this.roomVisualLayer.add(img);
 
         // 深暗外框陰影＋細鋼構邊線，令房間由深沉泥層中清晰跳出並與相鄰走廊銜接
         const shadowFrame = this.add.rectangle(centerX, centerY, boxW + 2, boxH + 2);
         shadowFrame.setOrigin(0.5, 0.5);
-        shadowFrame.setStrokeStyle(2, PALETTE_HEX.VOID_BLACK, 0.72);
+        shadowFrame.setStrokeStyle(2, PALETTE_HEX.VOID_BLACK, 0.78);
         this.roomVisualLayer.add(shadowFrame);
 
         const frame = this.add.rectangle(centerX, centerY, boxW - 1, boxH - 1);
         frame.setOrigin(0.5, 0.5);
-        frame.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
+        frame.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.78);
         this.roomVisualLayer.add(frame);
       }
 
@@ -4955,7 +5345,7 @@ export class BaseScene extends Phaser.Scene {
             this.mapOriginX,
             this.mapOriginY
           );
-          if (!useAiArt) {
+          if (!useFullRoomArt) {
             const tileImg = this.add.image(pos.x, pos.y, roomTex);
             tileImg.setOrigin(0.5, 0.5);
             this.roomVisualLayer.add(tileImg);
@@ -5001,22 +5391,22 @@ export class BaseScene extends Phaser.Scene {
         isAlertState = true;
       }
 
-      // AI 圖像房間改用低調左上微徽章，不壓蓋畫面主體；異常狀態才提高對比
+      // 厚塗／全圖房間改用低調左上微徽章，不壓蓋畫面主體；異常狀態才提高對比
       const roomTopY =
         this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * GAME_CONSTANTS.CROSS_TILE_HEIGHT;
       const roomLeftX = this.mapOriginX + room.tx * GAME_CONSTANTS.CROSS_TILE_WIDTH;
-      const labelX = useAiArt && !isAlertState ? roomLeftX + 4 : midPos.x;
-      const labelY = useAiArt ? roomTopY + (isAlertState ? 6 : 3) : midPos.y;
+      const labelX = useFullRoomArt && !isAlertState ? roomLeftX + 4 : midPos.x;
+      const labelY = useFullRoomArt ? roomTopY + (isAlertState ? 6 : 3) : midPos.y;
       const label = this.add
         .text(labelX, labelY, badge, {
           fontFamily: 'monospace',
-          fontSize: useAiArt ? '8px' : '9px',
+          fontSize: useFullRoomArt ? '8px' : '9px',
           color,
           backgroundColor: isAlertState ? 'rgba(11, 16, 32, 0.78)' : 'rgba(11, 16, 32, 0.45)',
           padding: { x: 2, y: 0 },
         })
-        .setOrigin(useAiArt && !isAlertState ? 0 : 0.5, useAiArt && !isAlertState ? 0 : 0.5)
-        .setAlpha(isAlertState ? 0.92 : useAiArt ? 0.62 : 0.85)
+        .setOrigin(useFullRoomArt && !isAlertState ? 0 : 0.5, useFullRoomArt && !isAlertState ? 0 : 0.5)
+        .setAlpha(isAlertState ? 0.92 : useFullRoomArt ? 0.62 : 0.85)
         .setResolution(2);
       this.roomVisualLayer.add(label);
     }
@@ -5244,37 +5634,7 @@ export class BaseScene extends Phaser.Scene {
     this.ambientStaff = [];
     this.activeStaffEmotes = 0;
     this.nextPatrolSquadId = 1;
-
-    const starterCivilians: readonly AmbientStaffRole[] = [
-      'clerk_woman',
-      'staff-scientist',
-      'engineer',
-      'cook',
-      'janitor',
-      'clerk_man',
-    ];
-    const floors = [1, 1, 2, 1, 2, 2];
-    const centerTx = Math.floor(this.mapSystem.width / 2);
-    const cols = [
-      centerTx - 2,
-      centerTx + 1,
-      centerTx - 2,
-      centerTx - 1,
-      centerTx,
-      centerTx + 1,
-    ];
-    for (let i = 0; i < floors.length; i += 1) {
-      const ty = floors[i]!;
-      const desiredTx = cols[i]!;
-      const tx = this.mapSystem.canWalkOn(desiredTx, ty) ? desiredTx : centerTx;
-      const role = starterCivilians[i % starterCivilians.length]!;
-      this.addAmbientStaffMember(tx, ty, role, i, null);
-    }
-
-    // 初始 2 人保安巡邏對沿 B1 走廊巡行
-    const patrolTx = this.mapSystem.canWalkOn(centerTx + 1, 1) ? centerTx + 1 : centerTx;
-    this.spawnPatrolSquad(patrolTx, 1, 2, null, ROOM_STAFF_ROLES.security, floors.length);
-
+    this.offscreenStaffCursor = 0;
     this.syncAmbientStaffPopulation();
   }
 
@@ -5286,7 +5646,8 @@ export class BaseScene extends Phaser.Scene {
     homeRoomId: number | null = null,
     patrolSquadId = -1,
     patrolSlot = 0,
-    patrolLeader: AmbientStaffAgent | null = null
+    patrolLeader: AmbientStaffAgent | null = null,
+    hiringRole?: HiringRoleId
   ): AmbientStaffAgent | null {
     if (this.ambientStaff.length >= this.getAmbientStaffCap()) return null;
 
@@ -5333,6 +5694,9 @@ export class BaseScene extends Phaser.Scene {
 
     if (!visual.isVarietySheet && this.anims.exists(walkAnimKey)) {
       spr.play(walkAnimKey);
+      if (this.simulationPaused) {
+        spr.anims.pause();
+      }
     }
     this.staffLayer.add([shadow, spr]);
 
@@ -5349,6 +5713,12 @@ export class BaseScene extends Phaser.Scene {
           ? (seedIdx % 2) * 200
           : (seedIdx % 4) * 400;
     spr.setFlipX(dir < 0);
+
+    const initialRoom = this.roomSystem.getRoomAt(tx, ty);
+    const initialWorkStyle = resolveStaffWorkStyle(
+      initialRoom && initialRoom.status !== 'constructing' ? initialRoom.type : null,
+      roleKey
+    );
 
     const agent: AmbientStaffAgent = {
       sprite: spr,
@@ -5383,69 +5753,78 @@ export class BaseScene extends Phaser.Scene {
       speed,
       pauseMs,
       emoteCooldownMs: 5200 + (seedIdx % 6) * 1400,
-      bobPhase: seedIdx * 1.37,
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
+      baseShadowScale: shadow.scaleX,
+      isSoldier: isSoldierStaffRole(roleKey, combatSpec.tier),
+      workStyle: initialWorkStyle,
+      lastRoomCheckTx: tx,
+      lastRoomCheckTy: ty,
+      offscreenAccumMs: 0,
+      animState: createStaffAnimState(seedIdx),
       reaction: 'ambient',
+      hiringRole,
     };
     this.ambientStaff.push(agent);
     return agent;
   }
 
-  private spawnPatrolSquad(
-    tx: number,
-    ty: number,
-    squadSize: number,
-    homeRoomId: number | null,
-    roles: readonly AmbientStaffRole[],
-    seedBase: number
-  ): number {
-    if (squadSize <= 0 || this.ambientStaff.length >= this.getAmbientStaffCap()) return 0;
-    const squadId = this.nextPatrolSquadId;
-    this.nextPatrolSquadId += 1;
+  private pickSpawnSpotForRole(
+    role: HiringRoleId,
+    slotIdx: number
+  ): { tx: number; ty: number; homeRoomId: number | null } {
+    const def = HIRING_ROLE_DEFS[role];
+    let bestRoom: RoomInstance | null = null;
+    let bestAssigned = Infinity;
 
-    const leaderRole = roles[seedBase % roles.length]!;
-    const leader = this.addAmbientStaffMember(
-      tx,
-      ty,
-      leaderRole,
-      seedBase,
-      homeRoomId,
-      squadId,
-      0,
-      null
-    );
-    if (!leader) return 0;
-
-    let spawned = 1;
-    for (let slot = 1; slot < squadSize; slot += 1) {
-      if (this.ambientStaff.length >= this.getAmbientStaffCap()) break;
-      const role = roles[(seedBase + slot) % roles.length]!;
-      const member = this.addAmbientStaffMember(
-        tx,
-        ty,
-        role,
-        seedBase + slot,
-        homeRoomId,
-        squadId,
-        slot,
-        leader
-      );
-      if (member) spawned += 1;
+    for (const prefType of def.preferredRooms) {
+      for (let r = 0; r < this.roomSystem.rooms.length; r += 1) {
+        const room = this.roomSystem.rooms[r]!;
+        if (room.type !== prefType || room.status === 'constructing') continue;
+        const reqNeed = ROOM_STAFF_REQUIREMENTS[room.type][role] ?? 1;
+        let assigned = 0;
+        for (let i = 0; i < this.ambientStaff.length; i += 1) {
+          const ag = this.ambientStaff[i]!;
+          if (ag.homeRoomId === room.id && ag.hiringRole === role) assigned += 1;
+        }
+        if (assigned < reqNeed && assigned < bestAssigned) {
+          bestAssigned = assigned;
+          bestRoom = room;
+        }
+      }
+      if (bestRoom) break;
     }
-    return spawned;
+
+    if (bestRoom) {
+      const bottomTy = bestRoom.ty + bestRoom.height - 1;
+      const spawnTy = this.mapSystem.canWalkOn(bestRoom.tx, bottomTy) ? bottomTy : bestRoom.ty;
+      const candidateTx = bestRoom.tx + (slotIdx % Math.max(1, bestRoom.width));
+      const spawnTx = this.mapSystem.canWalkOn(candidateTx, spawnTy) ? candidateTx : bestRoom.tx;
+      if (this.mapSystem.canWalkOn(spawnTx, spawnTy)) {
+        return { tx: spawnTx, ty: spawnTy, homeRoomId: bestRoom.id };
+      }
+    }
+
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const floors = [1, 2, 1, 2];
+    const cols = [centerTx - 2, centerTx + 1, centerTx - 1, centerTx];
+    const ty = floors[slotIdx % floors.length] ?? 1;
+    const desiredTx = cols[slotIdx % cols.length] ?? centerTx;
+    const tx = this.mapSystem.canWalkOn(desiredTx, ty) ? desiredTx : centerTx;
+    return { tx, ty, homeRoomId: null };
   }
 
   /**
-   * 隨基地擴建動態配置各房型專屬人手（上限 MAX_AMBIENT_STAFF = 72，每房 4–8 人）：
-   * 司令=事務員、研究=研究員+事務員、工場=技師+作業員、保健=醫護、糧庫/保養=廚師+事務員、
-   * 倉庫=作業員+清潔員、格納庫=技師、保安=2/3 人士兵巡邏編隊沿走廊巡行。
+   * 視覺人員數量嚴格跟隨實際聘用人數（取消免費自動補滿）：
+   * - 按六種職種生成對應人數並分派至匹配設施（無匹配設施時於 B1/B2 走廊待命）
+   * - 士兵自動組成 2–3 人巡邏編隊沿走廊巡邏與跨層迎擊
+   * - 拆除設施唔會銷毀已聘人員，僅釋放房間歸屬並重配
    */
   private syncAmbientStaffPopulation(): void {
-    // 清理已拆除房間對應人員，釋放人員上限
-    for (let i = this.ambientStaff.length - 1; i >= 0; i -= 1) {
+    // 1. 若某房間已拆除，清除其歸屬（保留已聘人員）
+    for (let i = 0; i < this.ambientStaff.length; i += 1) {
       const agent = this.ambientStaff[i]!;
-      if (agent.homeRoomId === null) continue;
+      if (agent.isTemporaryHero || agent.homeRoomId === null) continue;
       let exists = false;
       for (let r = 0; r < this.roomSystem.rooms.length; r += 1) {
         if (this.roomSystem.rooms[r]!.id === agent.homeRoomId) {
@@ -5454,71 +5833,124 @@ export class BaseScene extends Phaser.Scene {
         }
       }
       if (!exists) {
-        agent.sprite.destroy();
-        agent.shadow.destroy();
-        this.ambientStaff.splice(i, 1);
+        agent.homeRoomId = null;
       }
     }
 
     const effectiveMaxStaff = this.getAmbientStaffCap();
-    const roomStaffBonus = Math.floor(this.playerHeroTechStats.staffCapBonus / 6);
-    if (this.ambientStaff.length >= effectiveMaxStaff) return;
 
-    for (let r = 0; r < this.roomSystem.rooms.length; r += 1) {
-      if (this.ambientStaff.length >= effectiveMaxStaff) break;
-      const room = this.roomSystem.rooms[r]!;
-      if (room.status === 'constructing') continue;
-
-      let existingCount = 0;
+    // 2. 逐一同步六種職種視覺人員數量
+    for (const role of HIRING_ROLE_ORDER) {
+      const targetCount = Math.max(0, this.staffHiringSystem.counts[role] ?? 0);
+      const currentIndices: number[] = [];
       for (let i = 0; i < this.ambientStaff.length; i += 1) {
-        if (this.ambientStaff[i]!.homeRoomId === room.id) existingCount += 1;
+        const ag = this.ambientStaff[i]!;
+        if (!ag.isTemporaryHero && ag.hiringRole === role) {
+          currentIndices.push(i);
+        }
       }
 
-      const targetForRoom = ROOM_STAFF_TARGET[room.type] + roomStaffBonus;
-      if (existingCount >= targetForRoom) continue;
-
-      const bottomTy = room.ty + room.height - 1;
-      const spawnTy = this.mapSystem.canWalkOn(room.tx, bottomTy) ? bottomTy : room.ty;
-      if (!this.mapSystem.canWalkOn(room.tx, spawnTy)) continue;
-
-      const pool = ROOM_STAFF_ROLES[room.type];
-      let needed = Math.min(targetForRoom - existingCount, effectiveMaxStaff - this.ambientStaff.length);
-
-      if (room.type === 'security') {
-        // 保安室派出 3 人／2 人士兵編隊巡邏走廊（預設 7 人 = 3 + 2 + 2）
-        let squadIdx = 0;
-        while (needed > 0 && this.ambientStaff.length < effectiveMaxStaff) {
-          const squadSize = needed >= 3 && squadIdx === 0 ? 3 : needed >= 2 ? 2 : 1;
-          const candidateTx = room.tx + ((room.id + squadIdx) % room.width);
-          const spawnTx = this.mapSystem.canWalkOn(candidateTx, spawnTy) ? candidateTx : room.tx;
-          const added = this.spawnPatrolSquad(
-            spawnTx,
-            spawnTy,
-            squadSize,
-            room.id,
-            pool,
-            room.id * 7 + existingCount + squadIdx * 3
-          );
-          if (added <= 0) break;
-          existingCount += added;
-          needed -= added;
-          squadIdx += 1;
+      // 2a. 若視覺人數多於實際聘用數（例如欠薪離職），由尾端移除多餘人員
+      while (currentIndices.length > targetCount) {
+        const removeIdx = currentIndices.pop()!;
+        const removed = this.ambientStaff[removeIdx]!;
+        for (let k = 0; k < this.ambientStaff.length; k += 1) {
+          const other = this.ambientStaff[k]!;
+          if (other.patrolLeader === removed) {
+            other.patrolLeader = null;
+            other.patrolSlot = 0;
+          }
         }
-      } else {
-        for (let k = 0; k < needed; k += 1) {
-          if (this.ambientStaff.length >= effectiveMaxStaff) break;
-          const slotIdx = existingCount + k;
-          const role = pool[(room.id + slotIdx) % pool.length]!;
-          const candidateTx = room.tx + (slotIdx % room.width);
-          const spawnTx = this.mapSystem.canWalkOn(candidateTx, spawnTy) ? candidateTx : room.tx;
+        removed.sprite.destroy();
+        removed.shadow.destroy();
+        this.ambientStaff.splice(removeIdx, 1);
+      }
+
+      // 2b. 若有空閒走廊人員而新設施正需要此職種，將其指派至新設施
+      for (let i = 0; i < this.ambientStaff.length; i += 1) {
+        const ag = this.ambientStaff[i]!;
+        if (ag.isTemporaryHero || ag.hiringRole !== role || ag.homeRoomId !== null) continue;
+        const spot = this.pickSpawnSpotForRole(role, i);
+        if (spot.homeRoomId !== null) {
+          ag.homeRoomId = spot.homeRoomId;
+        }
+      }
+
+      // 2c. 補足尚欠嘅已聘視覺人員
+      let existingCount = currentIndices.length;
+      const roleDef = HIRING_ROLE_DEFS[role];
+      while (existingCount < targetCount && this.ambientStaff.length < effectiveMaxStaff) {
+        const spot = this.pickSpawnSpotForRole(role, existingCount);
+        const visualRole = roleDef.visualRoles[existingCount % roleDef.visualRoles.length]!;
+        const seedIdx = existingCount * 7 + HIRING_ROLE_ORDER.indexOf(role) * 13;
+
+        if (role === 'soldier') {
+          // 優先併入同歸屬且少於 3 人嘅現有士兵巡邏編隊，否則新建巡邏隊長
+          let joinLeader: AmbientStaffAgent | null = null;
+          let joinSlot = 0;
+          for (let i = 0; i < this.ambientStaff.length; i += 1) {
+            const cand = this.ambientStaff[i]!;
+            if (
+              cand.isTemporaryHero ||
+              cand.hiringRole !== 'soldier' ||
+              cand.patrolSquadId < 0 ||
+              cand.patrolSlot !== 0
+            ) {
+              continue;
+            }
+            if ((cand.homeRoomId ?? 0) !== (spot.homeRoomId ?? 0)) continue;
+            let squadMembers = 1;
+            for (let j = 0; j < this.ambientStaff.length; j += 1) {
+              if (this.ambientStaff[j]!.patrolLeader === cand) squadMembers += 1;
+            }
+            if (squadMembers < 3) {
+              joinLeader = cand;
+              joinSlot = squadMembers;
+              break;
+            }
+          }
+
+          if (joinLeader) {
+            this.addAmbientStaffMember(
+              spot.tx,
+              joinLeader.ty,
+              visualRole,
+              seedIdx,
+              joinLeader.homeRoomId,
+              joinLeader.patrolSquadId,
+              joinSlot,
+              joinLeader,
+              'soldier'
+            );
+          } else {
+            const squadId = this.nextPatrolSquadId;
+            this.nextPatrolSquadId += 1;
+            this.addAmbientStaffMember(
+              spot.tx,
+              spot.ty,
+              visualRole,
+              seedIdx,
+              spot.homeRoomId,
+              squadId,
+              0,
+              null,
+              'soldier'
+            );
+          }
+        } else {
           this.addAmbientStaffMember(
-            spawnTx,
-            spawnTy,
-            role,
-            room.id * 11 + slotIdx,
-            room.id
+            spot.tx,
+            spot.ty,
+            visualRole,
+            seedIdx,
+            spot.homeRoomId,
+            -1,
+            0,
+            null,
+            role
           );
         }
+        existingCount += 1;
       }
     }
   }
@@ -5534,6 +5966,8 @@ export class BaseScene extends Phaser.Scene {
     this.undergroundInvaders = [];
     for (const agent of this.ambientStaff) {
       agent.reaction = 'ambient';
+      agent.animState.recoilPulse = 0;
+      agent.animState.smoothAngle = 0;
       agent.sprite.setAngle(0);
     }
   }
@@ -5636,10 +6070,17 @@ export class BaseScene extends Phaser.Scene {
     const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
     const heroTier = STAFF_COMBAT_TIERS.hero;
     const r1Frame = getR1HeroSheetFrame(reserveHero.id);
-    const hasR1Sheet = r1Frame !== undefined && this.textures.exists(R1_HEROES_SHEET_KEY);
+    const r1HeroTexKey = resolveR1HeroesSheetKey(this.textures);
+    const hasR1Sheet = r1Frame !== undefined && this.textures.exists(r1HeroTexKey);
     const r1VFrame = getR1VillainSheetFrame(reserveHero.id);
+    const r1VillainTexKey = resolveR1VillainsSheetKey(this.textures);
     const hasR1VillainSheet =
-      r1VFrame !== undefined && this.textures.exists(R1_VILLAINS_SHEET_KEY);
+      r1VFrame !== undefined && this.textures.exists(r1VillainTexKey);
+    const r2Frame = getR2HeroSheetFrame(reserveHero.id);
+    const hasR2Sheet = r2Frame !== undefined && this.textures.exists(R2_HEROES_SHEET_KEY);
+    const r2VFrame = getR2VillainSheetFrame(reserveHero.id);
+    const hasR2VillainSheet =
+      r2VFrame !== undefined && this.textures.exists(R2_VILLAINS_SHEET_KEY);
     const hasWolvSheet = this.textures.exists('wolverine-sheet');
     const hasGuardSheet = this.textures.exists('staff-guard-sheet');
 
@@ -5657,18 +6098,30 @@ export class BaseScene extends Phaser.Scene {
 
     if (hasR1Sheet && r1Frame !== undefined) {
       spr = this.add
-        .sprite(pos.x, floorY, R1_HEROES_SHEET_KEY, r1Frame)
+        .sprite(pos.x, floorY, r1HeroTexKey, r1Frame)
         .setOrigin(0.5, 1)
         .setDisplaySize(52, 52);
       isVarietySheet = true;
     } else if (hasR1VillainSheet && r1VFrame !== undefined) {
       spr = this.add
-        .sprite(pos.x, floorY, R1_VILLAINS_SHEET_KEY, r1VFrame)
+        .sprite(pos.x, floorY, r1VillainTexKey, r1VFrame)
+        .setOrigin(0.5, 1)
+        .setDisplaySize(52, 52);
+      isVarietySheet = true;
+    } else if (hasR2Sheet && r2Frame !== undefined) {
+      spr = this.add
+        .sprite(pos.x, floorY, R2_HEROES_SHEET_KEY, r2Frame)
+        .setOrigin(0.5, 1)
+        .setDisplaySize(52, 52);
+      isVarietySheet = true;
+    } else if (hasR2VillainSheet && r2VFrame !== undefined) {
+      spr = this.add
+        .sprite(pos.x, floorY, R2_VILLAINS_SHEET_KEY, r2VFrame)
         .setOrigin(0.5, 1)
         .setDisplaySize(52, 52);
       isVarietySheet = true;
     } else if (
-      isR2HeroId(reserveHero.id) &&
+      (isR2HeroId(reserveHero.id) || isR2VillainId(reserveHero.id)) &&
       this.textures.exists(`sprite-${reserveHero.id}-walk-0`)
     ) {
       spr = this.add
@@ -5740,9 +6193,15 @@ export class BaseScene extends Phaser.Scene {
       speed: heroTier.moveSpeed,
       pauseMs: 0,
       emoteCooldownMs: 3000,
-      bobPhase: 0.5,
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
+      baseShadowScale: shadow.scaleX,
+      isSoldier: true,
+      workStyle: 'idle',
+      lastRoomCheckTx: spawnTx,
+      lastRoomCheckTy: spawnTy,
+      offscreenAccumMs: 0,
+      animState: createStaffAnimState(7),
       reaction: 'engage',
       isTemporaryHero: true,
     };
@@ -5971,8 +6430,10 @@ export class BaseScene extends Phaser.Scene {
       surrendered: false,
       motion: createProceduralMotionState(spr, shadow, {
         isGiant: false,
+        weightClass: 'light',
         phaseOffset: slotIdx * 1.13,
         heightOffsetY: 22,
+        defaultFacesLeft: true,
       }),
     };
 
@@ -6204,7 +6665,10 @@ export class BaseScene extends Phaser.Scene {
       if (isLastInvader && !inv.surrendered && inv.hp <= inv.maxHp * 0.28) {
         const surrenderChance =
           UNDERGROUND_INVASION_CONFIG.SURRENDER_CHANCE +
-          (hasInterrogation ? UNDERGROUND_INVASION_CONFIG.INTERROGATION_SURRENDER_BONUS : 0);
+          (hasInterrogation
+            ? UNDERGROUND_INVASION_CONFIG.INTERROGATION_SURRENDER_BONUS *
+              this.getFacilityEfficiencies().interrogation
+            : 0);
         if (this.rng() < surrenderChance) {
           inv.surrendered = true;
           this.undergroundInvasionCaptured += 1;
@@ -6225,8 +6689,7 @@ export class BaseScene extends Phaser.Scene {
       if (inv.hp <= 0) {
         this.spawnUndergroundDeathFx(inv.x, inv.y);
         audioSystem.playSfx('explosion');
-        inv.sprite.destroy();
-        inv.shadow.destroy();
+        this.enqueueDyingUnit(inv.sprite, inv.shadow, inv.motion, inv.y, inv.dir, -inv.dir);
         this.undergroundInvaderUnits.splice(i, 1);
         continue;
       }
@@ -6254,7 +6717,6 @@ export class BaseScene extends Phaser.Scene {
       if (staffTarget) {
         const faceDir: 1 | -1 = staffTarget.sprite.x >= inv.x ? 1 : -1;
         inv.dir = faceDir;
-        inv.sprite.setFlipX(faceDir > 0);
         if (inv.attackTimerMs <= 0) {
           inv.attackTimerMs = inv.attackCooldownMs;
           if (inv.usesAiSheet) {
@@ -6285,6 +6747,12 @@ export class BaseScene extends Phaser.Scene {
             }
           }
         }
+        const ugView = this.cameras.main.worldView;
+        const invOffscreen =
+          inv.x < ugView.x - 100 ||
+          inv.x > ugView.x + ugView.width + 100 ||
+          inv.y < ugView.y - 100 ||
+          inv.y > ugView.y + ugView.height + 100;
         inv.motion.lastAppliedOffsetX = 0;
         inv.sprite.setPosition(inv.x, inv.y);
         stepProceduralMotion(
@@ -6296,7 +6764,9 @@ export class BaseScene extends Phaser.Scene {
           false,
           inv.dir,
           this.battleAuraGraphics,
-          this.battleParticlePool
+          this.battleParticlePool,
+          this.qualityProfile.tier,
+          invOffscreen
         );
         inv.targetRef.x = inv.x;
         inv.targetRef.ty = inv.ty;
@@ -6339,6 +6809,12 @@ export class BaseScene extends Phaser.Scene {
           this.spawnPixelBurst(inv.tx, inv.ty, 'fx-boom', 4);
           this.rebuildRoomVisuals();
         }
+        const ugView = this.cameras.main.worldView;
+        const invOffscreen =
+          inv.x < ugView.x - 100 ||
+          inv.x > ugView.x + ugView.width + 100 ||
+          inv.y < ugView.y - 100 ||
+          inv.y > ugView.y + ugView.height + 100;
         inv.motion.lastAppliedOffsetX = 0;
         inv.sprite.setPosition(inv.x, inv.y);
         stepProceduralMotion(
@@ -6350,7 +6826,9 @@ export class BaseScene extends Phaser.Scene {
           false,
           inv.dir,
           this.battleAuraGraphics,
-          this.battleParticlePool
+          this.battleParticlePool,
+          this.qualityProfile.tier,
+          invOffscreen
         );
         inv.targetRef.x = inv.x;
         inv.targetRef.ty = inv.ty;
@@ -6372,7 +6850,6 @@ export class BaseScene extends Phaser.Scene {
         invMoving = dist > 1;
         if (Math.abs(dx) > 2) {
           inv.dir = dx >= 0 ? 1 : -1;
-          inv.sprite.setFlipX(inv.dir > 0);
         }
         if (dist <= step + 2) {
           inv.x = wpX;
@@ -6418,6 +6895,12 @@ export class BaseScene extends Phaser.Scene {
         }
       }
 
+      const ugMoveView = this.cameras.main.worldView;
+      const invMoveOffscreen =
+        inv.x < ugMoveView.x - 100 ||
+        inv.x > ugMoveView.x + ugMoveView.width + 100 ||
+        inv.y < ugMoveView.y - 100 ||
+        inv.y > ugMoveView.y + ugMoveView.height + 100;
       inv.motion.lastAppliedOffsetX = 0;
       inv.sprite.setPosition(inv.x, inv.y);
       stepProceduralMotion(
@@ -6429,7 +6912,9 @@ export class BaseScene extends Phaser.Scene {
         invMoving,
         inv.dir,
         this.battleAuraGraphics,
-        this.battleParticlePool
+        this.battleParticlePool,
+        this.qualityProfile.tier,
+        invMoveOffscreen
       );
       inv.targetRef.x = inv.x;
       inv.targetRef.ty = inv.ty;
@@ -6591,76 +7076,74 @@ export class BaseScene extends Phaser.Scene {
     });
   }
 
-  private applyStaffWalkVisual(
-    agent: AmbientStaffAgent,
-    floorY: number,
-    speedScale: number,
-    now: number
-  ): void {
-    agent.sprite.setFlipX(agent.dir < 0);
-    if (agent.isVarietySheet) {
-      if (this.qualityProfile.ambientStaffFullVisuals) {
-        const stridePhase = now * 0.008 * speedScale + agent.bobPhase;
-        const stepBob = (0.5 - 0.5 * Math.cos(stridePhase * 2)) * 0.7;
-        const strideFlex = Math.cos(stridePhase * 2) * 0.012;
-        agent.sprite.y = floorY - stepBob;
-        agent.sprite.setScale(
-          agent.baseScaleX * (1 - strideFlex * 0.5),
-          agent.baseScaleY * (1 + strideFlex)
-        );
-        agent.sprite.setAngle(Math.sin(stridePhase) * 0.8);
-      } else {
-        agent.sprite.y = floorY;
-        agent.sprite.setScale(agent.baseScaleX, agent.baseScaleY);
-        agent.sprite.setAngle(0);
-      }
-    } else {
-      if (
-        agent.sprite.anims.currentAnim?.key !== agent.walkAnimKey &&
-        this.anims.exists(agent.walkAnimKey)
-      ) {
-        agent.sprite.play(agent.walkAnimKey);
-      }
-      agent.sprite.y = floorY;
-      agent.sprite.setAngle(0);
-    }
-    agent.shadow.setPosition(agent.sprite.x, floorY + 1);
+  /** 跨格時更新人員所處房型之崗位動作風格（零配置，僅於換格時查詢房間） */
+  private refreshAgentWorkStyle(agent: AmbientStaffAgent, tx: number, ty: number): void {
+    if (agent.lastRoomCheckTx === tx && agent.lastRoomCheckTy === ty) return;
+    agent.lastRoomCheckTx = tx;
+    agent.lastRoomCheckTy = ty;
+    const room = this.roomSystem.getRoomAt(tx, ty);
+    agent.workStyle = resolveStaffWorkStyle(
+      room && room.status !== 'constructing' ? room.type : null,
+      agent.roleKey
+    );
   }
 
-  private applyStaffIdleVisual(
+  /**
+   * 統一套用人員程式化動畫（支援 72 人上限、腳底貼地、自動畫質降級與離屏略過細部微動態）：
+   * - staff-variety-clean-sheet 單幀角色完全由程式化姿態驅動；
+   * - 傳統多幀角色保留既有影格播放並疊加細微傾斜／呼吸／後座力表現。
+   */
+  private applyStaffProceduralVisual(
     agent: AmbientStaffAgent,
+    delta: number,
     floorY: number,
-    now: number
+    mode: StaffMotionMode,
+    effectiveSpeed: number,
+    inView: boolean
   ): void {
-    agent.sprite.setAngle(0);
-    if (agent.isVarietySheet) {
-      if (this.qualityProfile.ambientStaffFullVisuals) {
-        const breathe = Math.sin(now * 0.0032 + agent.bobPhase) * 0.012;
-        agent.sprite.y = floorY;
-        agent.sprite.setScale(
-          agent.baseScaleX * (1 - breathe * 0.5),
-          agent.baseScaleY * (1 + breathe)
-        );
-      } else {
-        agent.sprite.y = floorY;
-        agent.sprite.setScale(agent.baseScaleX, agent.baseScaleY);
-      }
-    } else if (agent.useLegacyAiSheet) {
-      if (
-        agent.sprite.anims.currentAnim?.key !== agent.workAnimKey &&
-        this.anims.exists(agent.workAnimKey)
-      ) {
-        agent.sprite.play(agent.workAnimKey);
-      }
+    if (!inView) {
       agent.sprite.y = floorY;
-    } else {
-      if (agent.sprite.anims.isPlaying) {
+      agent.shadow.setPosition(agent.sprite.x, floorY + 1);
+      return;
+    }
+
+    if (!agent.isVarietySheet) {
+      if (mode === 'walk' || mode === 'flee' || mode === 'intercept') {
+        if (
+          agent.sprite.anims.currentAnim?.key !== agent.walkAnimKey &&
+          this.anims.exists(agent.walkAnimKey)
+        ) {
+          agent.sprite.play(agent.walkAnimKey);
+        }
+      } else if (agent.useLegacyAiSheet) {
+        if (
+          agent.sprite.anims.currentAnim?.key !== agent.workAnimKey &&
+          this.anims.exists(agent.workAnimKey)
+        ) {
+          agent.sprite.play(agent.workAnimKey);
+        }
+      } else if (agent.sprite.anims.isPlaying) {
         agent.sprite.stop();
         agent.sprite.setTexture(agent.idleTexKey);
       }
-      agent.sprite.y = floorY;
     }
-    agent.shadow.setPosition(agent.sprite.x, floorY + 1);
+
+    stepStaffProceduralAnim(
+      agent.sprite,
+      agent.shadow,
+      agent.animState,
+      delta,
+      floorY,
+      agent.baseScaleX,
+      agent.baseScaleY,
+      agent.baseShadowScale,
+      agent.dir,
+      mode,
+      agent.workStyle,
+      effectiveSpeed,
+      agent.isSoldier,
+      this.qualityProfile.ambientStaffFullVisuals
+    );
   }
 
   private getExcavatedFloors(): number[] {
@@ -6777,7 +7260,7 @@ export class BaseScene extends Phaser.Scene {
     dt: number,
     floorY: number,
     tw: number,
-    now: number
+    inView: boolean
   ): boolean {
     if (agent.attackTimerMs > 0) {
       agent.attackTimerMs = agent.attackTimerMs > delta ? agent.attackTimerMs - delta : 0;
@@ -6810,12 +7293,16 @@ export class BaseScene extends Phaser.Scene {
           const nextTx = Math.floor((nextX + awayDir * 14 - this.mapOriginX) / tw);
           if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
             agent.sprite.x = nextX;
-            agent.sprite.setFlipX(awayDir < 0);
-            this.applyStaffWalkVisual(agent, floorY, 1.45, now);
+            this.applyStaffProceduralVisual(agent, delta, floorY, 'flee', fleeSpeed, inView);
           } else {
-            this.applyStaffIdleVisual(agent, floorY, now);
+            // 受困於死路：進入蹲伏發抖驚恐姿態
+            this.applyStaffProceduralVisual(agent, delta, floorY, 'flee', 0, inView);
           }
-          if (agent.emoteCooldownMs <= 0 && this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES) {
+          if (
+            inView &&
+            agent.emoteCooldownMs <= 0 &&
+            this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES
+          ) {
             this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'flee');
             agent.emoteCooldownMs = 4500 + this.rng() * 2500;
           }
@@ -6826,21 +7313,28 @@ export class BaseScene extends Phaser.Scene {
         agent.reaction = 'engage';
         const faceDir: 1 | -1 = nearest.x >= agent.sprite.x ? 1 : -1;
         agent.dir = faceDir;
-        agent.sprite.setFlipX(faceDir < 0);
         if (nearestDist > agent.engageRangePx) {
-          const nextX = agent.sprite.x + faceDir * agent.speed * 1.3 * dt;
+          const interceptSpeed = agent.speed * 1.3;
+          const nextX = agent.sprite.x + faceDir * interceptSpeed * dt;
           const nextTx = Math.floor((nextX + faceDir * 14 - this.mapOriginX) / tw);
           if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
             agent.sprite.x = nextX;
-            this.applyStaffWalkVisual(agent, floorY, 1.3, now);
+            this.applyStaffProceduralVisual(
+              agent,
+              delta,
+              floorY,
+              'intercept',
+              interceptSpeed,
+              inView
+            );
           } else {
-            this.applyStaffIdleVisual(agent, floorY, now);
+            this.applyStaffProceduralVisual(agent, delta, floorY, 'engage_fire', 0, inView);
           }
         } else {
-          this.applyStaffIdleVisual(agent, floorY, now);
           if (agent.attackTimerMs <= 0) {
             agent.attackTimerMs = agent.attackCooldownMs;
             nearest.hp = Math.max(0, nearest.hp - agent.atk);
+            triggerStaffAttackRecoil(agent.animState);
             this.spawnDamageNumber(
               nearest.x,
               floorY - 36,
@@ -6855,11 +7349,16 @@ export class BaseScene extends Phaser.Scene {
               targetId: nearest.id,
               damage: agent.atk,
             });
-            if (agent.emoteCooldownMs <= 0 && this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES) {
+            if (
+              inView &&
+              agent.emoteCooldownMs <= 0 &&
+              this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES
+            ) {
               this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'engage');
               agent.emoteCooldownMs = 5000 + this.rng() * 2500;
             }
           }
+          this.applyStaffProceduralVisual(agent, delta, floorY, 'engage_fire', 0, inView);
         }
         return true;
       }
@@ -6890,6 +7389,7 @@ export class BaseScene extends Phaser.Scene {
           if (linkTx >= 0) {
             const linkX = this.mapOriginX + linkTx * tw + tw * 0.5;
             const dx = linkX - agent.sprite.x;
+            const interceptSpeed = agent.speed * 1.35;
             if (Math.abs(dx) <= 10) {
               const nextTy = agent.ty + stepDir;
               if (this.mapSystem.canWalkOn(linkTx, nextTy)) {
@@ -6899,18 +7399,31 @@ export class BaseScene extends Phaser.Scene {
                   this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + (nextTy + 1) * th - 5;
                 agent.sprite.setPosition(linkX, newFloorY);
                 agent.shadow.setPosition(linkX, newFloorY + 1);
-                this.applyStaffWalkVisual(agent, newFloorY, 1.35, now);
+                this.applyStaffProceduralVisual(
+                  agent,
+                  delta,
+                  newFloorY,
+                  'intercept',
+                  interceptSpeed,
+                  inView
+                );
                 return true;
               }
             } else {
               const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
               agent.dir = moveDir;
-              const nextX = agent.sprite.x + moveDir * agent.speed * 1.35 * dt;
+              const nextX = agent.sprite.x + moveDir * interceptSpeed * dt;
               const nextTx = Math.floor((nextX + moveDir * 12 - this.mapOriginX) / tw);
               if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
                 agent.sprite.x = nextX;
-                agent.sprite.setFlipX(moveDir < 0);
-                this.applyStaffWalkVisual(agent, floorY, 1.35, now);
+                this.applyStaffProceduralVisual(
+                  agent,
+                  delta,
+                  floorY,
+                  'intercept',
+                  interceptSpeed,
+                  inView
+                );
                 return true;
               }
             }
@@ -6932,9 +7445,12 @@ export class BaseScene extends Phaser.Scene {
         const nextTx = Math.floor((nextX + awayDir * 14 - this.mapOriginX) / tw);
         if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
           agent.sprite.x = nextX;
-          agent.sprite.setFlipX(awayDir < 0);
-          this.applyStaffWalkVisual(agent, floorY, 1.35, now);
-          if (agent.emoteCooldownMs <= 0 && this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES) {
+          this.applyStaffProceduralVisual(agent, delta, floorY, 'flee', fleeSpeed, inView);
+          if (
+            inView &&
+            agent.emoteCooldownMs <= 0 &&
+            this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES
+          ) {
             this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'flee');
             agent.emoteCooldownMs = 6500 + this.rng() * 3500;
           }
@@ -6944,13 +7460,24 @@ export class BaseScene extends Phaser.Scene {
         agent.reaction = 'engage';
         const toShaftDir: 1 | -1 = entranceX >= agent.sprite.x ? 1 : -1;
         agent.dir = toShaftDir;
-        const nextX = agent.sprite.x + toShaftDir * agent.speed * 1.2 * dt;
+        const interceptSpeed = agent.speed * 1.2;
+        const nextX = agent.sprite.x + toShaftDir * interceptSpeed * dt;
         const nextTx = Math.floor((nextX + toShaftDir * 14 - this.mapOriginX) / tw);
         if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
           agent.sprite.x = nextX;
-          agent.sprite.setFlipX(toShaftDir < 0);
-          this.applyStaffWalkVisual(agent, floorY, 1.2, now);
-          if (agent.emoteCooldownMs <= 0 && this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES) {
+          this.applyStaffProceduralVisual(
+            agent,
+            delta,
+            floorY,
+            'intercept',
+            interceptSpeed,
+            inView
+          );
+          if (
+            inView &&
+            agent.emoteCooldownMs <= 0 &&
+            this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES
+          ) {
             this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'engage');
             agent.emoteCooldownMs = 7000 + this.rng() * 3500;
           }
@@ -6973,7 +7500,6 @@ export class BaseScene extends Phaser.Scene {
     const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const ox = this.mapOriginX;
     const baseFloorY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th - 5;
-    const now = this.time.now;
     const moraleWorkSpeed = this.getMoraleEffect().workSpeedMult;
     const view = this.cameras.main.worldView;
     const viewLeft = view.x - 80;
@@ -6981,12 +7507,19 @@ export class BaseScene extends Phaser.Scene {
     const viewTop = view.y - 80;
     const viewBottom = view.y + view.height + 80;
 
-    for (let i = 0; i < count; i += 1) {
-      const agent = staff[i]!;
+    // 離屏人員每幀更新預算上限（輪巡分攤，零配置確保 72 人全滿仍維持穩定 60fps）
+    const offscreenBudget = this.qualityProfile.ambientStaffFullVisuals
+      ? MAX_OFFSCREEN_STAFF_UPDATES_HIGH
+      : MAX_OFFSCREEN_STAFF_UPDATES_LOW;
+    const hasAlert = this.undergroundInvaders.length > 0 || this.liveBattleActive;
+    const startIdx = this.offscreenStaffCursor % count;
+    let nextCursor = startIdx;
+    let offscreenUpdated = 0;
+
+    for (let k = 0; k < count; k += 1) {
+      const idx = (startIdx + k) % count;
+      const agent = staff[idx]!;
       if (!agent.sprite.visible || agent.hp <= 0) continue;
-      if (agent.emoteCooldownMs > 0) {
-        agent.emoteCooldownMs = agent.emoteCooldownMs > delta ? agent.emoteCooldownMs - delta : 0;
-      }
 
       const floorY = baseFloorY + agent.ty * th;
       const inView =
@@ -6995,16 +7528,38 @@ export class BaseScene extends Phaser.Scene {
         floorY >= viewTop &&
         floorY <= viewBottom;
 
-      if (this.updateStaffInvasionReaction(agent, delta, dt, floorY, tw, now)) {
-        continue;
+      if (hasAlert) {
+        if (agent.emoteCooldownMs > 0) {
+          agent.emoteCooldownMs = agent.emoteCooldownMs > delta ? agent.emoteCooldownMs - delta : 0;
+        }
+        if (this.updateStaffInvasionReaction(agent, delta, dt, floorY, tw, inView)) {
+          agent.offscreenAccumMs = 0;
+          continue;
+        }
+      } else if (agent.reaction !== 'ambient') {
+        agent.reaction = 'ambient';
       }
 
-      // 離屏人員僅維持基本移動節奏，略過細部縮放／搖擺與表情運算以穩定 60fps
+      // 離屏人員：受每幀更新上限節流，僅維持基礎走廊位移，略過所有細部動畫與表情運算
       if (!inView) {
+        if (offscreenUpdated >= offscreenBudget) {
+          const acc = agent.offscreenAccumMs + delta;
+          agent.offscreenAccumMs = acc > 350 ? 350 : acc;
+          continue;
+        }
+        offscreenUpdated += 1;
+        nextCursor = (idx + 1) % count;
+        const offDelta = Math.min(350, delta + agent.offscreenAccumMs);
+        agent.offscreenAccumMs = 0;
+        const offDt = offDelta * 0.001;
+        if (!hasAlert && agent.emoteCooldownMs > 0) {
+          agent.emoteCooldownMs =
+            agent.emoteCooldownMs > offDelta ? agent.emoteCooldownMs - offDelta : 0;
+        }
         if (agent.pauseMs > 0) {
-          agent.pauseMs -= delta;
+          agent.pauseMs -= offDelta;
         } else if (agent.patrolLeader === null) {
-          const nextX = agent.sprite.x + agent.dir * agent.speed * dt;
+          const nextX = agent.sprite.x + agent.dir * agent.speed * offDt;
           const nextTx = Math.floor((nextX + agent.dir * 14 - ox) / tw);
           if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
             agent.sprite.x = nextX;
@@ -7016,7 +7571,15 @@ export class BaseScene extends Phaser.Scene {
         continue;
       }
 
-      // 保安士兵巡邏編隊跟隨（2人／3人縱隊沿走廊同步巡邏）
+      agent.offscreenAccumMs = 0;
+      if (!hasAlert && agent.emoteCooldownMs > 0) {
+        agent.emoteCooldownMs = agent.emoteCooldownMs > delta ? agent.emoteCooldownMs - delta : 0;
+      }
+
+      const currTx = Math.floor((agent.sprite.x - ox) / tw);
+      this.refreshAgentWorkStyle(agent, currTx, agent.ty);
+
+      // 保安士兵巡邏編隊跟隨（2人／3人縱隊沿走廊同步行軍巡邏）
       const leader = agent.patrolLeader;
       if (leader !== null && leader.sprite.visible && leader.reaction === 'ambient') {
         if (agent.ty !== leader.ty) {
@@ -7025,8 +7588,15 @@ export class BaseScene extends Phaser.Scene {
           agent.sprite.setPosition(leader.sprite.x, newFloorY);
           agent.shadow.setPosition(leader.sprite.x, newFloorY + 1);
           agent.dir = leader.dir;
-          agent.sprite.setFlipX(leader.dir < 0);
-          this.applyStaffIdleVisual(agent, newFloorY, now);
+          this.refreshAgentWorkStyle(agent, Math.floor((leader.sprite.x - ox) / tw), agent.ty);
+          this.applyStaffProceduralVisual(
+            agent,
+            delta,
+            newFloorY,
+            agent.workStyle === 'idle' ? 'idle' : 'work',
+            0,
+            true
+          );
           continue;
         }
 
@@ -7038,22 +7608,35 @@ export class BaseScene extends Phaser.Scene {
         }
 
         const dx = targetX - agent.sprite.x;
+        const followSpeed = agent.speed * 1.15;
         if (dx > 2 || dx < -2) {
           const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
-          const step = agent.speed * 1.15 * dt;
+          const step = followSpeed * dt;
           agent.sprite.x =
             Math.abs(dx) <= step ? targetX : agent.sprite.x + moveDir * step;
           agent.dir = moveDir;
-          agent.sprite.setFlipX(moveDir < 0);
-          this.applyStaffWalkVisual(agent, floorY, 1, now);
+          this.applyStaffProceduralVisual(agent, delta, floorY, 'walk', followSpeed, true);
         } else {
           agent.dir = leader.dir;
-          agent.sprite.setFlipX(leader.dir < 0);
           if (leader.pauseMs > 0) {
-            this.applyStaffIdleVisual(agent, floorY, now);
+            this.applyStaffProceduralVisual(
+              agent,
+              delta,
+              floorY,
+              agent.workStyle === 'idle' ? 'idle' : 'work',
+              0,
+              true
+            );
           } else {
             agent.sprite.x = targetX;
-            this.applyStaffWalkVisual(agent, floorY, 1, now);
+            this.applyStaffProceduralVisual(
+              agent,
+              delta,
+              floorY,
+              'walk',
+              agent.speed * moraleWorkSpeed,
+              true
+            );
           }
         }
         continue;
@@ -7061,22 +7644,29 @@ export class BaseScene extends Phaser.Scene {
 
       if (agent.pauseMs > 0) {
         agent.pauseMs -= delta;
-        this.applyStaffIdleVisual(agent, floorY, now);
+        this.applyStaffProceduralVisual(
+          agent,
+          delta,
+          floorY,
+          agent.workStyle === 'idle' ? 'idle' : 'work',
+          0,
+          true
+        );
         continue;
       }
 
       // 保安巡邏隊長：依設定巡邏路線在樓層與關鍵房間之間跨層巡弋
       const isPatrolLeader = agent.patrolSquadId >= 0 && agent.patrolSlot === 0;
+      const walkSpeed = agent.speed * moraleWorkSpeed;
       if (isPatrolLeader) {
         const route = this.ensurePatrolRoute(agent.homeRoomId ?? 0, agent.ty);
         if (route.floors.length > 0) {
-          const idx = agent.patrolRouteFloorIdx % route.floors.length;
-          const desiredFloor = route.floors[idx] ?? agent.ty;
+          const rIdx = agent.patrolRouteFloorIdx % route.floors.length;
+          const desiredFloor = route.floors[rIdx] ?? agent.ty;
           agent.patrolTargetTy = desiredFloor;
 
           if (agent.ty !== desiredFloor) {
             const stepDir: 1 | -1 = desiredFloor > agent.ty ? 1 : -1;
-            const currTx = Math.floor((agent.sprite.x - ox) / tw);
             const linkTx = this.findNearestVerticalLinkTx(currTx, agent.ty, stepDir);
             if (linkTx >= 0) {
               const linkX = ox + linkTx * tw + tw * 0.5;
@@ -7093,13 +7683,12 @@ export class BaseScene extends Phaser.Scene {
                 }
               } else {
                 const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
-                const nextX = agent.sprite.x + moveDir * agent.speed * moraleWorkSpeed * dt;
+                const nextX = agent.sprite.x + moveDir * walkSpeed * dt;
                 const nextTx = Math.floor((nextX + moveDir * 14 - ox) / tw);
                 if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
                   agent.dir = moveDir;
                   agent.sprite.x = nextX;
-                  agent.sprite.setFlipX(moveDir < 0);
-                  this.applyStaffWalkVisual(agent, floorY, moraleWorkSpeed, now);
+                  this.applyStaffProceduralVisual(agent, delta, floorY, 'walk', walkSpeed, true);
                   continue;
                 }
               }
@@ -7117,15 +7706,13 @@ export class BaseScene extends Phaser.Scene {
         }
       }
 
-      const nextX = agent.sprite.x + agent.dir * agent.speed * moraleWorkSpeed * dt;
+      const nextX = agent.sprite.x + agent.dir * walkSpeed * dt;
       const lookAheadX = nextX + agent.dir * 14;
       const nextTx = Math.floor((lookAheadX - ox) / tw);
-      const currTx = Math.floor((agent.sprite.x - ox) / tw);
 
       if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
         agent.sprite.x = nextX;
-        agent.sprite.setFlipX(agent.dir < 0);
-        this.applyStaffWalkVisual(agent, floorY, moraleWorkSpeed, now);
+        this.applyStaffProceduralVisual(agent, delta, floorY, 'walk', walkSpeed, true);
 
         // 非巡邏隊長經過樓梯或電梯時偶爾轉樓層（巡邏隊長已由巡邏路線控制）
         const currTile = this.mapSystem.getTile(currTx, agent.ty);
@@ -7148,7 +7735,7 @@ export class BaseScene extends Phaser.Scene {
           }
         }
 
-        // 喺房間或走廊偶爾停低做嘢＋節制彈出像素狀態圖示（巡邏隊保持走廊巡行）
+        // 喺房間或走廊偶爾停低執行崗位動作＋節制彈出像素狀態圖示（巡邏隊保持走廊巡行）
         const pauseChance = isPatrolLeader ? 0.0022 : 0.0055;
         if (this.rng() < pauseChance) {
           agent.pauseMs = isPatrolLeader
@@ -7171,6 +7758,8 @@ export class BaseScene extends Phaser.Scene {
         agent.pauseMs = agent.patrolSquadId >= 0 ? 350 + this.rng() * 450 : 550 + this.rng() * 850;
       }
     }
+
+    this.offscreenStaffCursor = nextCursor;
   }
 
   private createTestUnit(): void {
@@ -7220,9 +7809,9 @@ export class BaseScene extends Phaser.Scene {
 
     if (this.moveTween && this.moveTween.isPlaying()) {
       if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
-      const hop = Math.abs(Math.sin(this.wolverineAnimClock * 16)) * 3.5;
+      const hop = Math.abs(Math.sin(this.wolverineAnimClock * 13)) * 1.8;
       this.testUnit.setScale(baseScale, baseScale);
-      this.testUnit.setAngle(this.testUnit.flipX ? -4 : 4);
+      this.testUnit.setAngle(this.testUnit.flipX ? -2 : 2);
       this.testUnit.y = this.wolverineBaseY - hop;
       this.wolverineDustAccum += delta;
       if (this.wolverineDustAccum >= 160) {
@@ -7262,7 +7851,7 @@ export class BaseScene extends Phaser.Scene {
             if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
             this.testUnit.x = nextX;
             this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
-            const hop = Math.abs(Math.sin(this.wolverineAnimClock * 14)) * 2.8;
+            const hop = Math.abs(Math.sin(this.wolverineAnimClock * 12)) * 1.6;
             this.testUnit.y = this.wolverineBaseY - hop;
             this.testUnit.setScale(baseScale, baseScale);
           }
@@ -7312,7 +7901,7 @@ export class BaseScene extends Phaser.Scene {
           if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
           this.testUnit.x = nextX;
           this.testUnit.setFlipX(this.wolverinePatrolDir < 0);
-          const hop = Math.abs(Math.sin(this.wolverineAnimClock * 13)) * 2.5;
+          const hop = Math.abs(Math.sin(this.wolverineAnimClock * 11)) * 1.4;
           this.testUnit.y = this.wolverineBaseY - hop;
           this.testUnit.setScale(baseScale, baseScale);
           this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
@@ -8020,8 +8609,11 @@ export class BaseScene extends Phaser.Scene {
     }
 
     this.earlyMonsterTriggered = true;
+    this.clearDyingUnits();
     this.surfaceBattleLayer.removeAll(true);
     this.battleHpGraphics.clear();
+    this.bossTelegraphGraphics.clear();
+    this.bossTelegraphText.setVisible(false);
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
@@ -8094,6 +8686,7 @@ export class BaseScene extends Phaser.Scene {
         isGiant: false,
         isFlying: false,
         heightOffsetY: 24,
+        defaultFacesLeft: true,
       }),
       burnMs: 0,
       burnDps: 0,
@@ -8111,12 +8704,13 @@ export class BaseScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5)
       .setScale(2.1);
     const mFrame = getGiantMonsterSheetFrame('monster_m01') ?? 0;
-    const hasGiantMonstersSheet = this.textures.exists(GIANT_MONSTERS_SHEET_KEY);
+    const giantMonstersTexKey = resolveGiantMonstersSheetKey(this.textures);
+    const hasGiantMonstersSheet = this.textures.exists(giantMonstersTexKey);
     const hasEnemyMechSheet = this.textures.exists('enemy-mech-sheet');
     let monsterSpr: Phaser.GameObjects.Sprite;
     if (hasGiantMonstersSheet) {
       monsterSpr = this.add
-        .sprite(monsterX, groundY, GIANT_MONSTERS_SHEET_KEY, mFrame)
+        .sprite(monsterX, groundY, giantMonstersTexKey, mFrame)
         .setOrigin(0.5, 1)
         .setDisplaySize(104, 104);
     } else if (hasEnemyMechSheet) {
@@ -8154,6 +8748,7 @@ export class BaseScene extends Phaser.Scene {
         isFlying: false,
         phaseOffset: 0.7,
         heightOffsetY: hasGiantMonstersSheet ? 80 : 66,
+        defaultFacesLeft: true,
       }),
       burnMs: 0,
       burnDps: 0,
@@ -8228,6 +8823,8 @@ export class BaseScene extends Phaser.Scene {
       this.enemyMirrorTitleText,
       this.enemyMirrorDetailText,
     ]);
+    // 敵方基地改由獨立場景呈現；我方基地主畫面不再疊加敵基即時建設進度條（保留里程碑警告通訊）
+    this.enemyMirrorHud.setVisible(false);
     this.updateEnemyMirrorHud();
   }
 
@@ -8269,7 +8866,7 @@ export class BaseScene extends Phaser.Scene {
     }
 
     const speed = this.undergroundCommandAlarmed ? 0.0135 : 0.0082;
-    const pulse = 0.5 + 0.5 * Math.sin(this.time.now * speed);
+    const pulse = 0.5 + 0.5 * Math.sin(this.simTimeMs * speed);
     if (this.invasionAlertTint) {
       const tintAlpha = this.undergroundCommandAlarmed
         ? 0.06 + pulse * 0.14
@@ -8387,8 +8984,11 @@ export class BaseScene extends Phaser.Scene {
       this.counterattackTimer = null;
     }
     this.completeOnboardingStep('sortie');
+    this.clearDyingUnits();
     this.surfaceBattleLayer.removeAll(true);
     this.battleHpGraphics.clear();
+    this.bossTelegraphGraphics.clear();
+    this.bossTelegraphText.setVisible(false);
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
@@ -8533,6 +9133,21 @@ export class BaseScene extends Phaser.Scene {
       const scaledMaxHp = Math.max(35, Math.round(e.maxHp * hpScale));
       const scaledHp = Math.max(35, Math.round(e.hp * hpScale));
       const enemyShield = Math.round(scaledMaxHp * eHeroTech.shieldPct);
+      const isMidBossUnit = e.id.startsWith('mb_') || e.name.includes('[中Boss]');
+      const mbProfile = isMidBossUnit
+        ? resolveBossProfileByNameOrId(e.id, e.name, this.missionId)
+        : undefined;
+      const unitAtk = Math.max(
+        12,
+        Math.round(e.atk * (atkScale + eHeroTech.gunAtkPct * 0.5)) + eHeroTech.atkFlat
+      );
+      const unitSpeed = Math.round(
+        (isGiant ? 28 : 42) * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)
+      );
+      const unitFireCd = Math.round(
+        ((isFirstWaveRamp ? 1150 : 900) + idx * 320) * effectiveFireCdMult
+      );
+      const chapterComp = getMissionById(this.missionId).waveComposition;
       this.liveEnemies.push({
         sprite: spr,
         shadow,
@@ -8545,17 +9160,17 @@ export class BaseScene extends Phaser.Scene {
         maxHp: scaledMaxHp,
         shield: enemyShield,
         maxShield: enemyShield,
-        atk: Math.max(12, Math.round(e.atk * (atkScale + eHeroTech.gunAtkPct * 0.5)) + eHeroTech.atkFlat),
-        speed: Math.round((isGiant ? 28 : 42) * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)),
-        fireCooldownMs: Math.round(
-          ((isFirstWaveRamp ? 1150 : 900) + idx * 320) * effectiveFireCdMult
-        ),
+        atk: unitAtk,
+        speed: unitSpeed,
+        fireCooldownMs: unitFireCd,
         rangePx: Math.round((isGiant ? 240 : 150) * (1 + eHeroTech.turretRangePct * 0.35)),
         motion: createProceduralMotionState(spr, shadow, {
           isGiant,
           isFlying: false,
+          weightClass: isGiant ? 'giant' : 'light',
           phaseOffset: idx * 1.31,
           heightOffsetY: isGiant ? 66 : 24,
+          defaultFacesLeft: true,
         }),
         burnMs: 0,
         burnDps: 0,
@@ -8563,6 +9178,15 @@ export class BaseScene extends Phaser.Scene {
         slowMs: 0,
         slowPct: 0,
         freezeMs: 0,
+        bossProfile: mbProfile,
+        bossPhase: mbProfile ? 1 : undefined,
+        bossMaxPhases: mbProfile ? (chapterComp?.bossMaxPhases ?? 2) : undefined,
+        bossBaseAtk: mbProfile ? unitAtk : undefined,
+        bossBaseSpeed: mbProfile ? unitSpeed : undefined,
+        bossBaseFireCooldownMs: mbProfile ? unitFireCd : undefined,
+        weaknessExposedShown: false,
+        telegraphState: mbProfile ? 'idle' : undefined,
+        telegraphCooldownMs: mbProfile ? 3600 : undefined,
       });
     });
 
@@ -8617,6 +9241,7 @@ export class BaseScene extends Phaser.Scene {
             phaseOffset: extraIdx * 1.31,
             heightOffsetY: 24,
             baseTint: 0xffb8b8,
+            defaultFacesLeft: true,
           }),
           burnMs: 0,
           burnDps: 0,
@@ -8629,15 +9254,17 @@ export class BaseScene extends Phaser.Scene {
     }
 
     const enemyScaling = this.enemyAISystem.getWaveScalingProfile();
-    // 1.1 ROSTER R1/R2 邪派原創反派輪換增援（隨敵基地開發度與無盡波次登場並增加數量）
+    const chapterComp = getMissionById(this.missionId).waveComposition;
+    // 1.1 ROSTER R1/R2 邪派原創反派輪換增援（結合章節編組、敵基地開發度與無盡波次，後期以多兵種協同提升難度）
     if (
       ALL_EXPANDED_VILLAIN_UNITS.length > 0 &&
       (!isFirstWaveRamp || enemyScaling.unlockVillainEarly)
     ) {
+      const baseCompVillains = chapterComp ? chapterComp.baseVillainCount : 1;
       const villainCount = Math.min(
-        4,
+        5,
         ALL_EXPANDED_VILLAIN_UNITS.length,
-        1 + enemyScaling.extraVillains + (endlessSpec ? endlessSpec.extraVillains : 0)
+        baseCompVillains + enemyScaling.extraVillains + (endlessSpec ? endlessSpec.extraVillains : 0)
       );
       for (let vi = 0; vi < villainCount; vi += 1) {
         const villainDef =
@@ -8646,7 +9273,10 @@ export class BaseScene extends Phaser.Scene {
           ];
         if (!villainDef) continue;
         const vFrame = getR1VillainSheetFrame(villainDef.id);
-        const hasR1VillainsSheet = this.textures.exists(R1_VILLAINS_SHEET_KEY);
+        const r1VillainsTexKey = resolveR1VillainsSheetKey(this.textures);
+        const hasR1VillainsSheet = this.textures.exists(r1VillainsTexKey);
+        const r2VFrame = getR2VillainSheetFrame(villainDef.id);
+        const hasR2VillainsSheet = this.textures.exists(R2_VILLAINS_SHEET_KEY);
         const isBossTyrant =
           villainDef.id === 'villain_v01' ||
           villainDef.id === 'villain_v08' ||
@@ -8660,14 +9290,22 @@ export class BaseScene extends Phaser.Scene {
           .setScale(isBossTyrant ? 1.35 : 1.05);
 
         let vSpr: Phaser.GameObjects.Sprite;
+        let vFacesLeft = true;
         if (hasR1VillainsSheet && vFrame !== undefined) {
           const displaySize = isBossTyrant ? 66 : 56;
           vSpr = this.add
-            .sprite(spawnX, spawnY, R1_VILLAINS_SHEET_KEY, vFrame)
+            .sprite(spawnX, spawnY, r1VillainsTexKey, vFrame)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(displaySize, displaySize);
+        } else if (hasR2VillainsSheet && r2VFrame !== undefined) {
+          const displaySize = isBossTyrant ? 66 : 56;
+          vSpr = this.add
+            .sprite(spawnX, spawnY, R2_VILLAINS_SHEET_KEY, r2VFrame)
             .setOrigin(0.5, 1)
             .setDisplaySize(displaySize, displaySize);
         } else if (this.textures.exists(`sprite-${villainDef.id}-walk-0`)) {
           const fallbackSize = isBossTyrant ? 54 : 48;
+          vFacesLeft = false;
           vSpr = this.add
             .sprite(spawnX, spawnY, `sprite-${villainDef.id}-walk-0`)
             .setOrigin(0.5, 1)
@@ -8730,8 +9368,127 @@ export class BaseScene extends Phaser.Scene {
           motion: createProceduralMotionState(vSpr, shadow, {
             isGiant: false,
             isFlying: villainDef.flying,
+            weightClass: 'hero',
             phaseOffset: vIdx * 1.47,
             heightOffsetY: 28,
+            defaultFacesLeft: vFacesLeft,
+          }),
+          burnMs: 0,
+          burnDps: 0,
+          burnTickAccumMs: 0,
+          slowMs: 0,
+          slowPct: 0,
+          freezeMs: 0,
+        });
+      }
+    }
+
+    // 1.15 後期章節額外編組：重裝機甲前衛與飛行側翼（由編組拉開章節難度，非單純堆疊 HP）
+    if (!isFirstWaveRamp && chapterComp) {
+      const vanguardCount = Math.min(2, chapterComp.armoredVanguardCount);
+      for (let vg = 0; vg < vanguardCount; vg += 1) {
+        const vx = ox + (centerTx + 8.6 + vg * 0.95) * tw;
+        const vShadow = this.add
+          .image(vx, groundY + 1, 'unit-shadow')
+          .setOrigin(0.5, 0.5)
+          .setScale(1.25);
+        const vSpr = hasTrooperSheet
+          ? this.add
+              .sprite(vx, groundY, 'enemy-trooper-sheet', 0)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(Math.round(trooperDisplayW * 1.15), Math.round(trooperDisplayH * 1.15))
+              .setTint(0xffd2a6)
+          : this.add
+              .sprite(vx, groundY, 'enemy-trooper-0')
+              .setOrigin(0.5, 1)
+              .setScale(1.6)
+              .setTint(0xffd2a6);
+        if (hasTrooperSheet) vSpr.play('enemy-trooper-ai-walk');
+        else vSpr.play('enemy-trooper-walk');
+        this.applyFactionOutlineGlow(vSpr, 'enemy', false);
+        this.surfaceBattleLayer.add([vShadow, vSpr]);
+        const vgHp = Math.max(70, Math.round((95 + (this.missionId - 1) * 18) * hpScale));
+        const vgShield = Math.round(vgHp * (0.2 + eHeroTech.shieldPct));
+        this.liveEnemies.push({
+          sprite: vSpr,
+          shadow: vShadow,
+          name: `重裝盾衛・${vg + 1}號`,
+          isGiant: false,
+          isGiantMonster: false,
+          isR1Villain: false,
+          flying: false,
+          hp: vgHp,
+          maxHp: vgHp,
+          shield: vgShield,
+          maxShield: vgShield,
+          atk: Math.max(14, Math.round((24 + (this.missionId - 1) * 5) * atkScale)) + eHeroTech.atkFlat,
+          speed: Math.round(34 * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)),
+          fireCooldownMs: Math.round((1100 + vg * 220) * effectiveFireCdMult),
+          rangePx: 145,
+          motion: createProceduralMotionState(vSpr, vShadow, {
+            isGiant: false,
+            isFlying: false,
+            phaseOffset: 0.9 + vg * 1.1,
+            heightOffsetY: 26,
+            baseTint: 0xffd2a6,
+          }),
+          burnMs: 0,
+          burnDps: 0,
+          burnTickAccumMs: 0,
+          slowMs: 0,
+          slowPct: 0,
+          freezeMs: 0,
+        });
+      }
+
+      const flyerCount = Math.min(2, chapterComp.extraFlyingFlankers);
+      for (let fl = 0; fl < flyerCount; fl += 1) {
+        const fx = ox + (centerTx + 10.6 + fl * 1.1) * tw;
+        const fy = groundY - 46 - fl * 14;
+        const fShadow = this.add
+          .image(fx, groundY + 1, 'unit-shadow')
+          .setOrigin(0.5, 0.5)
+          .setScale(0.85)
+          .setAlpha(0.65);
+        const fSpr = hasTrooperSheet
+          ? this.add
+              .sprite(fx, fy, 'enemy-trooper-sheet', 0)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(trooperDisplayW, trooperDisplayH)
+              .setTint(0xd8b4fe)
+          : this.add
+              .sprite(fx, fy, 'enemy-trooper-0')
+              .setOrigin(0.5, 1)
+              .setScale(1.4)
+              .setTint(0xd8b4fe);
+        if (hasTrooperSheet) fSpr.play('enemy-trooper-ai-walk');
+        else fSpr.play('enemy-trooper-walk');
+        this.applyFactionOutlineGlow(fSpr, 'enemy', false);
+        this.surfaceBattleLayer.add([fShadow, fSpr]);
+        const flHp = Math.max(50, Math.round((68 + (this.missionId - 1) * 14) * hpScale));
+        const flShield = Math.round(flHp * eHeroTech.shieldPct);
+        this.liveEnemies.push({
+          sprite: fSpr,
+          shadow: fShadow,
+          name: `空襲斥候・${fl + 1}號`,
+          isGiant: false,
+          isGiantMonster: false,
+          isR1Villain: true,
+          flying: true,
+          hp: flHp,
+          maxHp: flHp,
+          shield: flShield,
+          maxShield: flShield,
+          atk: Math.max(15, Math.round((28 + (this.missionId - 1) * 5) * atkScale)) + eHeroTech.atkFlat,
+          speed: Math.round(58 * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)),
+          fireCooldownMs: Math.round((920 + fl * 200) * effectiveFireCdMult),
+          rangePx: 215,
+          motion: createProceduralMotionState(fSpr, fShadow, {
+            isGiant: false,
+            isFlying: true,
+            phaseOffset: 1.8 + fl * 0.9,
+            heightOffsetY: 26,
+            baseTint: 0xd8b4fe,
           }),
           burnMs: 0,
           burnDps: 0,
@@ -8759,7 +9516,8 @@ export class BaseScene extends Phaser.Scene {
           ];
         if (!monsterDef) continue;
         const mFrame = getGiantMonsterSheetFrame(monsterDef.id);
-        const hasGiantMonstersSheet = this.textures.exists(GIANT_MONSTERS_SHEET_KEY);
+        const giantMonstersTexKey = resolveGiantMonstersSheetKey(this.textures);
+        const hasGiantMonstersSheet = this.textures.exists(giantMonstersTexKey);
         const bossX = ox + (centerTx + 11.4 + bIdx * 1.4) * tw;
         const bossShadow = this.add
           .image(bossX, groundY + 1, 'unit-shadow')
@@ -8770,7 +9528,7 @@ export class BaseScene extends Phaser.Scene {
         if (hasGiantMonstersSheet && mFrame !== undefined) {
           const bSize = endlessSpec?.isMilestoneBossWave && bIdx === 0 ? 172 : 156;
           bossSpr = this.add
-            .sprite(bossX, groundY, GIANT_MONSTERS_SHEET_KEY, mFrame)
+            .sprite(bossX, groundY, giantMonstersTexKey, mFrame)
             .setOrigin(0.5, 1)
             .setDisplaySize(bSize, bSize);
         } else if (hasEnemyMechSheet) {
@@ -8802,6 +9560,26 @@ export class BaseScene extends Phaser.Scene {
         const bossShield = Math.round(bossMaxHp * eHeroTech.shieldPct);
         const bossDisplayName =
           endlessSpec && bIdx === 0 ? endlessSpec.bossTitle : monsterDef.name;
+        const monsterProfile = resolveBossProfileByNameOrId(
+          monsterDef.id,
+          bossDisplayName,
+          this.missionId
+        );
+        const bossAtk =
+          Math.max(
+            18,
+            Math.round(
+              (monsterDef.atk + enemyScaling.giantMonsterAtkBonus) * atkScale * milestoneMult
+            )
+          ) + eHeroTech.atkFlat;
+        const bossSpeed = Math.round(
+          (monsterDef.speed === 'normal' ? 32 : 24) *
+            effectiveSpeedMult *
+            (1 + eHeroTech.moveSpeedPct)
+        );
+        const bossFireCd = Math.round(
+          Math.max(820, 1150 - (enemyScaling.devLevel - 1) * 55) * effectiveFireCdMult
+        );
         this.liveEnemies.push({
           sprite: bossSpr,
           shadow: bossShadow,
@@ -8814,27 +9592,17 @@ export class BaseScene extends Phaser.Scene {
           maxHp: bossMaxHp,
           shield: bossShield,
           maxShield: bossShield,
-          atk:
-            Math.max(
-              18,
-              Math.round(
-                (monsterDef.atk + enemyScaling.giantMonsterAtkBonus) * atkScale * milestoneMult
-              )
-            ) + eHeroTech.atkFlat,
-          speed: Math.round(
-            (monsterDef.speed === 'normal' ? 32 : 24) *
-              effectiveSpeedMult *
-              (1 + eHeroTech.moveSpeedPct)
-          ),
-          fireCooldownMs: Math.round(
-            Math.max(820, 1150 - (enemyScaling.devLevel - 1) * 55) * effectiveFireCdMult
-          ),
+          atk: bossAtk,
+          speed: bossSpeed,
+          fireCooldownMs: bossFireCd,
           rangePx: 255,
           motion: createProceduralMotionState(bossSpr, bossShadow, {
             isGiant: true,
             isFlying: false,
+            weightClass: 'giant',
             phaseOffset: 0.7 + bIdx * 1.1,
             heightOffsetY: 78,
+            defaultFacesLeft: true,
           }),
           burnMs: 0,
           burnDps: 0,
@@ -8842,6 +9610,15 @@ export class BaseScene extends Phaser.Scene {
           slowMs: 0,
           slowPct: 0,
           freezeMs: 0,
+          bossProfile: monsterProfile,
+          bossPhase: 1,
+          bossMaxPhases: chapterComp?.bossMaxPhases ?? 3,
+          bossBaseAtk: bossAtk,
+          bossBaseSpeed: bossSpeed,
+          bossBaseFireCooldownMs: bossFireCd,
+          weaknessExposedShown: false,
+          telegraphState: 'idle',
+          telegraphCooldownMs: 3600 + bIdx * 1400,
         });
         if (!spawnedMonsterBossName) {
           spawnedMonsterBossName = bossDisplayName;
@@ -8884,13 +9661,19 @@ export class BaseScene extends Phaser.Scene {
     const bossTag = spawnedMonsterBossName ? `｜巨大怪獸 Boss【${spawnedMonsterBossName}】現身！` : '';
     this.lastMessage = `⚔ 地面防衛戰開始！我方 ${this.liveDefenders.length} ↔ 敵方 ${this.liveEnemies.length}${bossTag}（砲台自動開火！）`;
     const missionStory = getMissionById(this.missionId).story;
+    const activeBossUnit = this.liveEnemies.find((e) => e.bossProfile !== undefined);
+    const activeBossWeakHint = activeBossUnit?.bossProfile
+      ? `🔍 弱點情報：【${activeBossUnit.bossProfile.name}】弱點係 ${formatBossWeaknesses(activeBossUnit.bossProfile.weaknesses)} — ${activeBossUnit.bossProfile.weaknessHint}`
+      : null;
     const waveBriefingLines = spawnedMonsterBossName
       ? [
           `⚠ 巨大怪獸 Boss【${spawnedMonsterBossName}】現身！【${wave.label}】全體迎擊！`,
+          ...(activeBossWeakHint ? [activeBossWeakHint] : []),
           ...missionStory.bossEscalationLines,
         ]
       : [
           `⚠ 敵軍進攻地面！【${wave.label}】全體迎擊！`,
+          ...(activeBossWeakHint ? [activeBossWeakHint] : []),
           ...missionStory.waveLines,
         ];
     this.game.events.emit('cutscene:show', {
@@ -8946,6 +9729,7 @@ export class BaseScene extends Phaser.Scene {
       def: number;
       flying: boolean;
       speed: string;
+      element?: 'light' | 'dark' | 'fire' | 'water' | 'earth' | 'wind' | 'none';
       sentaiColorIdx?: number;
     };
 
@@ -8968,6 +9752,7 @@ export class BaseScene extends Phaser.Scene {
         def: customSquadDef.def,
         flying: customSquadDef.flying,
         speed: customSquadDef.speed,
+        element: customSquadDef.element,
       });
     }
 
@@ -8984,6 +9769,7 @@ export class BaseScene extends Phaser.Scene {
           def: u.def,
           flying: u.flying,
           speed: u.speed,
+          element: u.element,
           sentaiColorIdx: colorIdx >= 0 ? colorIdx : undefined,
         });
       }
@@ -9000,6 +9786,7 @@ export class BaseScene extends Phaser.Scene {
         def: u.def,
         flying: u.flying,
         speed: u.speed,
+        element: u.element,
       });
     }
 
@@ -9025,6 +9812,7 @@ export class BaseScene extends Phaser.Scene {
               def: def.def,
               flying: def.flying,
               speed: def.speed,
+              element: def.element,
             });
           }
         }
@@ -9043,17 +9831,24 @@ export class BaseScene extends Phaser.Scene {
         def: u.def,
         flying: u.flying,
         speed: u.speed,
+        element: u.element,
       });
     }
 
-    const hasR1HeroesSheet = this.textures.exists(R1_HEROES_SHEET_KEY);
-    const hasR1VillainsSheet = this.textures.exists(R1_VILLAINS_SHEET_KEY);
+    const r1HeroesTexKey = resolveR1HeroesSheetKey(this.textures);
+    const r1VillainsTexKey = resolveR1VillainsSheetKey(this.textures);
+    const hasR1HeroesSheet = this.textures.exists(r1HeroesTexKey);
+    const hasR1VillainsSheet = this.textures.exists(r1VillainsTexKey);
+    const hasR2HeroesSheet = this.textures.exists(R2_HEROES_SHEET_KEY);
+    const hasR2VillainsSheet = this.textures.exists(R2_VILLAINS_SHEET_KEY);
     activeDefs.forEach((u, idx) => {
       const isCustomHero = u.id === CUSTOM_HERO_ID && this.customHero !== null;
       const customColor = isCustomHero && this.customHero ? getCustomHeroColor(this.customHero.colorId) : null;
       const customRole = isCustomHero && this.customHero ? getCustomHeroRole(this.customHero.roleId) : null;
       const r1Frame = getR1HeroSheetFrame(u.id);
       const r1VFrame = getR1VillainSheetFrame(u.id);
+      const r2Frame = getR2HeroSheetFrame(u.id);
+      const r2VFrame = getR2VillainSheetFrame(u.id);
       const isR1Hero =
         isExpandedHeroId(u.id) || ALL_EXPANDED_VILLAIN_UNITS.some((v) => v.id === u.id);
       const vehicleSpec =
@@ -9073,7 +9868,11 @@ export class BaseScene extends Phaser.Scene {
             ? groundY - 14
             : groundY;
       const isTankGolem = u.id === 'hero_h04' || u.id === 'hero_hulk';
-      const isBossTyrant = u.id === 'villain_v01' || u.id === 'villain_thanos';
+      const isBossTyrant =
+        u.id === 'villain_v01' ||
+        u.id === 'villain_thanos' ||
+        u.id === 'villain_v08' ||
+        u.id === 'villain_v10';
       const shadow = this.add
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
@@ -9091,10 +9890,11 @@ export class BaseScene extends Phaser.Scene {
 
       let spr: Phaser.GameObjects.Sprite;
       let vehicleLabel: Phaser.GameObjects.Text | undefined;
+      let usesLeftFacingSheet = false;
       if (isCustomHero) {
         if (hasR1HeroesSheet) {
           spr = this.add
-            .sprite(spawnX, spawnY, R1_HEROES_SHEET_KEY, 0)
+            .sprite(spawnX, spawnY, r1HeroesTexKey, 0)
             .setOrigin(0.5, 1)
             .setDisplaySize(56, 56);
         } else if (this.textures.exists('wolverine-sheet')) {
@@ -9141,15 +9941,30 @@ export class BaseScene extends Phaser.Scene {
         if (r1Frame !== undefined && hasR1HeroesSheet) {
           const displaySize = isTankGolem ? 66 : 56;
           spr = this.add
-            .sprite(spawnX, spawnY, R1_HEROES_SHEET_KEY, r1Frame)
+            .sprite(spawnX, spawnY, r1HeroesTexKey, r1Frame)
             .setOrigin(0.5, 1)
             .setDisplaySize(displaySize, displaySize);
         } else if (r1VFrame !== undefined && hasR1VillainsSheet) {
           const displaySize = isBossTyrant ? 66 : 56;
+          usesLeftFacingSheet = true;
           spr = this.add
-            .sprite(spawnX, spawnY, R1_VILLAINS_SHEET_KEY, r1VFrame)
+            .sprite(spawnX, spawnY, r1VillainsTexKey, r1VFrame)
             .setOrigin(0.5, 1)
-            .setDisplaySize(displaySize, displaySize);
+            .setDisplaySize(displaySize, displaySize)
+            .setFlipX(true);
+        } else if (r2Frame !== undefined && hasR2HeroesSheet) {
+          spr = this.add
+            .sprite(spawnX, spawnY, R2_HEROES_SHEET_KEY, r2Frame)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(56, 56);
+        } else if (r2VFrame !== undefined && hasR2VillainsSheet) {
+          const displaySize = isBossTyrant ? 66 : 56;
+          usesLeftFacingSheet = true;
+          spr = this.add
+            .sprite(spawnX, spawnY, R2_VILLAINS_SHEET_KEY, r2VFrame)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(displaySize, displaySize)
+            .setFlipX(true);
         } else if (isR1Hero && this.textures.exists(`sprite-${u.id}-walk-0`)) {
           spr = this.add
             .sprite(spawnX, spawnY, `sprite-${u.id}-walk-0`)
@@ -9217,6 +10032,15 @@ export class BaseScene extends Phaser.Scene {
       const gunBonusMult = isMeleeUnit ? pHeroTech.gunAtkPct * 0.35 : pHeroTech.gunAtkPct;
       const defAtkMult = Math.min(MAX_TOTAL_ATK_MULT, 1 + pHeroTech.atkPct + gunBonusMult);
 
+      const defWeaknessTypes: BossWeaknessType[] = [];
+      const mappedElem = u.element ? mapElementToWeakness(u.element) : null;
+      if (mappedElem) defWeaknessTypes.push(mappedElem);
+      if (vehicleSpec?.vehicleKind === 'tank' || vehicleSpec?.vehicleKind === 'submarine_train') {
+        if (!defWeaknessTypes.includes('artillery')) defWeaknessTypes.push('artillery');
+      } else if (!isMeleeUnit && !defWeaknessTypes.includes('firearms')) {
+        defWeaknessTypes.push('firearms');
+      }
+
       this.liveDefenders.push({
         sprite: spr,
         shadow,
@@ -9236,9 +10060,17 @@ export class BaseScene extends Phaser.Scene {
         attackCooldownMs: 400 + idx * 200,
         motion: createProceduralMotionState(spr, shadow, {
           isGiant: false,
-          isFlying: u.flying,
+          isFlying: vehicleSpec !== undefined ? vehicleSpec.flying : u.flying,
+          weightClass:
+            vehicleSpec !== undefined
+              ? 'light'
+              : isWolv || isR1Hero || isCustomHero
+                ? 'hero'
+                : 'light',
           phaseOffset: idx * 1.23,
-          heightOffsetY: 26,
+          heightOffsetY: vehicleSpec !== undefined ? 18 : 26,
+          defaultFacesLeft: usesLeftFacingSheet,
+          baseTint: customColor?.hex,
         }),
         energy: 45,
         fusedHidden: false,
@@ -9254,6 +10086,7 @@ export class BaseScene extends Phaser.Scene {
         slowMs: 0,
         slowPct: 0,
         freezeMs: 0,
+        weaknessTypes: defWeaknessTypes,
       });
     });
 
@@ -9379,7 +10212,8 @@ export class BaseScene extends Phaser.Scene {
         attackCount: 0,
         motion: createProceduralMotionState(mechSpr, mechShadow, {
           isGiant: true,
-          isFlying: false,
+          isFlying: loadout.flying,
+          weightClass: 'giant',
           phaseOffset: 0.35,
           heightOffsetY: hasGiantRobotsSheet ? 80 : 64,
         }),
@@ -9454,364 +10288,10 @@ export class BaseScene extends Phaser.Scene {
       const squad = this.personnelSystem.getSquadMembers();
       const giants = this.giantWeaponSystem.getDeployedCombatants();
       if (squad.length === 0 && giants.length === 0) return;
-      this.startCounterattackWave(squad);
+      this.launchEnemyBaseAssault('counterattack');
     });
   }
 
-  /**
-   * 反攻原型波次：我方巨大機器人＋英雄小隊推進至右側，摧毀敵方前線據點與防禦砲塔！
-   */
-  private startCounterattackWave(
-    squad: ReturnType<PersonnelSystem['getSquadMembers']>
-  ): void {
-    this.surfaceBattleLayer.removeAll(true);
-    this.battleHpGraphics.clear();
-    this.liveEnemies = [];
-    this.liveDefenders = [];
-    this.liveProjectiles = [];
-    this.cleanupUndergroundInvasion();
-    this.liveJet = null;
-    this.liveHeroMech = null;
-    this.turretFireCooldowns = this.facilitySystem.turrets.map(() => 250);
-    this.liveBattleActive = true;
-    this.battleSessionId += 1;
-    this.liveWaveIsMidBoss = false;
-    this.liveWaveIsCounterattack = true;
-    this.lowHpAlertShown = false;
-    this.sentaiFusionActive = false;
-    this.sentaiFusingInProgress = false;
-    this.sentaiFusionRemainingMs = 0;
-    this.sentaiFusionCooldownMs = 0;
-    this.sentaiFinisherCooldownMs = 0;
-    this.sentaiMechWasSpawnedByFusion = false;
-    this.sentaiPreFusionMechState = null;
-    this.giantLoadoutSwitchCooldownMs = 0;
-    this.resetPairComboCooldowns();
-    if (this.comboFxGraphics) this.comboFxGraphics.clear();
-    if (this.battleLaserGraphics) this.battleLaserGraphics.clear();
-    this.clearActiveBeams();
-    this.releaseAllBattlePools();
-    this.undergroundBreachTriggered = true;
-    this.counterattackFacilitiesDestroyed = 0;
-    this.counterattackDevReduced = 0;
-
-    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
-    const ox = this.mapOriginX;
-    const groundY = this.getSurfaceGroundY();
-    const centerTx = Math.floor(this.mapSystem.width / 2);
-    const entranceX = ox + centerTx * tw;
-
-    const cam = this.cameras.main;
-    cam.pan(
-      ox + (centerTx + 5.6) * tw,
-      this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + 52,
-      460,
-      'Sine.easeInOut'
-    );
-
-    const missionScale = this.missionId - 1;
-    const diff = getDifficultyConfig(this.difficulty);
-
-    // 1. 生成 2 座敵方據點防禦砲塔（置於據點前方）
-    const turretSpecs = [
-      {
-        offsetTiles: 8.3,
-        name: '敵方鐳射砲塔',
-        artKey: this.textures.exists('turret-art-laser') ? 'turret-art-laser' : 'turret-laser',
-        hp: Math.round((95 + missionScale * 35) * diff.enemyHpMult),
-        atk: Math.round((20 + missionScale * 6) * diff.enemyAtkMult),
-      },
-      {
-        offsetTiles: 9.4,
-        name: '敵方機槍碉堡',
-        artKey: this.textures.exists('turret-art-machine_gun')
-          ? 'turret-art-machine_gun'
-          : 'turret-machine_gun',
-        hp: Math.round((105 + missionScale * 35) * diff.enemyHpMult),
-        atk: Math.round((18 + missionScale * 6) * diff.enemyAtkMult),
-      },
-    ];
-    turretSpecs.forEach((spec, idx) => {
-      const txPos = ox + (centerTx + spec.offsetTiles) * tw;
-      const tShadow = this.add
-        .image(txPos, groundY + 1, 'unit-shadow')
-        .setOrigin(0.5, 0.5)
-        .setScale(1.3);
-      const tSpr = this.add
-        .sprite(txPos, groundY, spec.artKey)
-        .setOrigin(0.5, 1)
-        .setDisplaySize(46, 56)
-        .setFlipX(true)
-        .setTint(0xff9999);
-      this.applyFactionOutlineGlow(tSpr, 'enemy', false);
-      this.surfaceBattleLayer.add([tShadow, tSpr]);
-      const eHeroTech = this.enemyHeroTechStats;
-      const turretHp = Math.round(spec.hp * (1 + eHeroTech.maxHpPct));
-      const turretShield = Math.round(turretHp * eHeroTech.shieldPct);
-      this.liveEnemies.push({
-        sprite: tSpr,
-        shadow: tShadow,
-        name: spec.name,
-        isGiant: false,
-        isGiantMonster: false,
-        isR1Villain: false,
-        isTurretDefender: true,
-        flying: false,
-        hp: turretHp,
-        maxHp: turretHp,
-        shield: turretShield,
-        maxShield: turretShield,
-        atk: Math.round(spec.atk * (1 + eHeroTech.atkPct + eHeroTech.turretDamagePct * 0.6)) + eHeroTech.atkFlat,
-        speed: 0,
-        fireCooldownMs: Math.round((900 + idx * 350) / (1 + eHeroTech.turretFireRatePct * 0.5)),
-        rangePx: Math.round(295 * (1 + eHeroTech.turretRangePct * 0.4)),
-        motion: createProceduralMotionState(tSpr, tShadow, {
-          isGiant: false,
-          isStationary: true,
-          heightOffsetY: 32,
-          baseTint: 0xff9999,
-        }),
-        burnMs: 0,
-        burnDps: 0,
-        burnTickAccumMs: 0,
-        slowMs: 0,
-        slowPct: 0,
-        freezeMs: 0,
-      });
-    });
-
-    // 2. 生成敵方地上前線據點建築（右側主目標，帶專屬大血條）
-    const outpostX = ox + (centerTx + 10.9) * tw;
-    const outpostShadow = this.add
-      .image(outpostX, groundY + 2, 'unit-shadow')
-      .setOrigin(0.5, 0.5)
-      .setScale(3.2);
-    const outpostTex = this.textures.exists('enemy-outpost') ? 'enemy-outpost' : 'enemy-mech-0';
-    const outpostSpr = this.add
-      .sprite(outpostX, groundY, outpostTex)
-      .setOrigin(0.5, 1)
-      .setDisplaySize(96, 96);
-    this.applyFactionOutlineGlow(outpostSpr, 'enemy', true);
-    this.surfaceBattleLayer.add([outpostShadow, outpostSpr]);
-
-    const eHeroTechOutpost = this.enemyHeroTechStats;
-    const outpostHp = Math.round(
-      (260 + missionScale * 90) * diff.enemyHpMult * (1 + eHeroTechOutpost.maxHpPct)
-    );
-    const outpostShield = Math.round(outpostHp * eHeroTechOutpost.shieldPct);
-    this.liveEnemies.push({
-      sprite: outpostSpr,
-      shadow: outpostShadow,
-      name: '敵方前線據點',
-      isGiant: true,
-      isGiantMonster: false,
-      isR1Villain: false,
-      isOutpost: true,
-      flying: false,
-      hp: outpostHp,
-      maxHp: outpostHp,
-      shield: outpostShield,
-      maxShield: outpostShield,
-      atk:
-        Math.round((26 + missionScale * 8) * diff.enemyAtkMult * (1 + eHeroTechOutpost.atkPct)) +
-        eHeroTechOutpost.atkFlat,
-      speed: 0,
-      fireCooldownMs: Math.round(1200 * diff.enemyFireCooldownMult),
-      rangePx: 340,
-      motion: createProceduralMotionState(outpostSpr, outpostShadow, {
-        isGiant: true,
-        isStationary: true,
-        heightOffsetY: 46,
-      }),
-      burnMs: 0,
-      burnDps: 0,
-      burnTickAccumMs: 0,
-      slowMs: 0,
-      slowPct: 0,
-      freezeMs: 0,
-    });
-
-    // 2.5 渲染右側「敵方地下基地剖面」並加入可受損／可摧毀之敵方設施目標（摧毀直接削弱敵基地開發度）
-    const mirrorSummary = this.enemyAISystem.getMirrorSummary();
-    const allFacilities = this.enemyAISystem.getAllCrossSectionFacilities();
-    const cutawayW = 282;
-    const cutawayH = 158;
-    const cutawayLeft = outpostX - Math.round(cutawayW / 2);
-    const cutawayTop = groundY + 12;
-
-    const cutawayBg = this.add.graphics();
-    cutawayBg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.92);
-    cutawayBg.fillRect(cutawayLeft, cutawayTop, cutawayW, cutawayH);
-    cutawayBg.fillStyle(PALETTE_HEX.EARTH_DARK, 0.65);
-    cutawayBg.fillRect(cutawayLeft + 4, cutawayTop + 22, cutawayW - 8, cutawayH - 26);
-    cutawayBg.lineStyle(2, PALETTE_HEX.CRIMSON_RED, 0.9);
-    cutawayBg.strokeRect(cutawayLeft, cutawayTop, cutawayW, cutawayH);
-    // 連接地表據點至地底敵方剖面嘅暗紅豎井
-    cutawayBg.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.9);
-    cutawayBg.fillRect(outpostX - 10, groundY, 20, 14);
-    cutawayBg.lineStyle(1, PALETTE_HEX.CRIMSON_RED, 0.85);
-    cutawayBg.strokeRect(outpostX - 10, groundY, 20, 14);
-    this.surfaceBattleLayer.add(cutawayBg);
-
-    const cutawayTitle = this.add
-      .text(
-        cutawayLeft + cutawayW / 2,
-        cutawayTop + 11,
-        `▼ ${mirrorSummary.codename} 地下剖面 [Lv.${mirrorSummary.devLevel}] ▼`,
-        {
-          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
-          fontSize: '10px',
-          color: PALETTE.CRIMSON_RED,
-        }
-      )
-      .setOrigin(0.5, 0.5)
-      .setResolution(2);
-    this.surfaceBattleLayer.add(cutawayTitle);
-
-    for (let fl = 1; fl <= 2; fl += 1) {
-      const flLbl = this.add
-        .text(cutawayLeft + 8, cutawayTop + 26 + (fl - 1) * 64 + 24, `B${fl}`, {
-          fontFamily: 'monospace',
-          fontSize: '9px',
-          color: PALETTE.SILVER_MIST,
-          backgroundColor: PALETTE.VOID_BLACK,
-          padding: { x: 2, y: 0 },
-        })
-        .setOrigin(0, 0.5)
-        .setResolution(2);
-      this.surfaceBattleLayer.add(flLbl);
-    }
-
-    let intactTargetCount = 0;
-    for (const fac of allFacilities) {
-      const cellX = cutawayLeft + 26 + fac.slot * 84 + 38;
-      const cellBottomY = cutawayTop + 26 + (fac.floor - 1) * 64 + 54;
-      const cellCenterY = cellBottomY - 24;
-
-      if (!fac.built) {
-        const slotBox = this.add
-          .rectangle(
-            cellX,
-            cellCenterY,
-            78,
-            48,
-            fac.destroyed ? PALETTE_HEX.VOID_BLACK : PALETTE_HEX.DEEP_NAVY,
-            0.85
-          )
-          .setStrokeStyle(
-            1,
-            fac.destroyed ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.STEEL_GRAY,
-            0.55
-          );
-        const slotTxt = this.add
-          .text(cellX, cellCenterY, fac.destroyed ? `${fac.shortLabel}\n[已摧毀]` : '未開挖', {
-            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
-            fontSize: '9px',
-            color: fac.destroyed ? PALETTE.CRIMSON_RED : PALETTE.STEEL_GRAY,
-            align: 'center',
-          })
-          .setOrigin(0.5, 0.5)
-          .setResolution(2);
-        this.surfaceBattleLayer.add([slotBox, slotTxt]);
-        continue;
-      }
-
-      intactTargetCount += 1;
-      const artKey = `room-art-${fac.type}`;
-      const texKey = this.textures.exists(artKey)
-        ? artKey
-        : this.textures.exists(`room-${fac.type}`)
-          ? `room-${fac.type}`
-          : 'enemy-outpost';
-      const facShadow = this.add
-        .image(cellX, cellBottomY, 'unit-shadow')
-        .setOrigin(0.5, 0.5)
-        .setScale(1.4)
-        .setAlpha(0.5);
-      const facSpr = this.add
-        .sprite(cellX, cellBottomY, texKey)
-        .setOrigin(0.5, 1)
-        .setDisplaySize(76, 46)
-        .setTint(0xe09aa8);
-      const facFrame = this.add
-        .rectangle(cellX, cellCenterY, 78, 48)
-        .setOrigin(0.5, 0.5)
-        .setStrokeStyle(1.5, PALETTE_HEX.CRIMSON_RED, 0.85);
-      const facLbl = this.add
-        .text(cellX, cellBottomY - 4, fac.shortLabel, {
-          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
-          fontSize: '9px',
-          color: PALETTE.GOLD_BRIGHT,
-          backgroundColor: 'rgba(13, 14, 21, 0.82)',
-          padding: { x: 2, y: 0 },
-        })
-        .setOrigin(0.5, 1)
-        .setResolution(2);
-      this.surfaceBattleLayer.add([facShadow, facSpr, facFrame, facLbl]);
-
-      const facShield = Math.round(fac.maxHp * this.enemyHeroTechStats.shieldPct);
-      this.liveEnemies.push({
-        sprite: facSpr,
-        shadow: facShadow,
-        name: fac.name,
-        isGiant: false,
-        isGiantMonster: false,
-        isR1Villain: false,
-        isEnemyFacility: true,
-        enemyFacilityId: fac.id,
-        flying: false,
-        hp: fac.hp,
-        maxHp: fac.maxHp,
-        shield: facShield,
-        maxShield: facShield,
-        atk:
-          fac.type === 'security'
-            ? Math.round((16 + missionScale * 4) * (1 + this.enemyHeroTechStats.atkPct)) +
-              this.enemyHeroTechStats.atkFlat
-            : 0,
-        speed: 0,
-        fireCooldownMs: 1350,
-        rangePx:
-          fac.type === 'security'
-            ? Math.round(285 * (1 + this.enemyHeroTechStats.turretRangePct * 0.4))
-            : 0,
-        motion: createProceduralMotionState(facSpr, facShadow, {
-          isGiant: false,
-          isStationary: true,
-          heightOffsetY: 24,
-          baseTint: 0xe09aa8,
-        }),
-        burnMs: 0,
-        burnDps: 0,
-        burnTickAccumMs: 0,
-        slowMs: 0,
-        slowPct: 0,
-        freezeMs: 0,
-      });
-    }
-
-    // 3. 派出我方巨大機器人＋英雄小隊＋支援戰機推進攻堅！
-    this.spawnSurfacePlayerForces(squad, entranceX, groundY);
-
-    this.focusCameraSmooth(
-      ox + (centerTx + 5.2) * tw,
-      groundY - 36,
-      0.86,
-      'giant_battle',
-      5200
-    );
-
-    audioSystem.playSfx('alarm');
-    this.lastMessage = `⚔ 反攻開始！鎖定敵方前線據點與 ${intactTargetCount} 座地下設施（摧毀可大幅削弱敵基地開發度）！`;
-    this.game.events.emit('cutscene:show', {
-      header: '★ COUNTERATTACK // 反攻敵方剖面據點',
-      lines: [
-        `⚔ 乘勝追擊！摧毀右側【${mirrorSummary.codename}】地表據點與 ${intactTargetCount} 座地下剖面設施，壓制敵軍擴張！`,
-      ],
-      durationMs: 2600,
-    });
-    this.emitHudState();
-  }
 
   private getSentaiVehicleTextureKey(
     faction: FactionId,
@@ -10336,18 +10816,25 @@ export class BaseScene extends Phaser.Scene {
     const h = Math.round(mech.baseDisplayH * loadout.scaleMultiplier * scaleBoost);
     mech.sprite.setDisplaySize(w, h);
     if (mech.isFusedSentai) {
-      mech.sprite.setTint(
-        this.faction === 'evil' ? PALETTE_HEX.ROYAL_PURPLE : PALETTE_HEX.GOLD_BRIGHT
-      );
+      const fusedTint =
+        this.faction === 'evil' ? PALETTE_HEX.ROYAL_PURPLE : PALETTE_HEX.GOLD_BRIGHT;
+      mech.sprite.setTint(fusedTint);
+      mech.motion.baseTint = fusedTint;
     } else if (loadout.id === 'melee_heavy') {
       mech.sprite.clearTint();
+      mech.motion.baseTint = null;
     } else {
       mech.sprite.setTint(loadout.accentColor);
+      mech.motion.baseTint = loadout.accentColor;
     }
+    mech.motion.baseScaleX = mech.sprite.scaleX;
+    mech.motion.baseScaleY = mech.sprite.scaleY;
+    mech.motion.isFlying = loadout.flying;
     if (mech.shadow.active) {
       mech.shadow.setScale(
         (mech.isGiantSheet ? 3.1 : 2.6) * (loadout.flying ? 0.82 : loadout.scaleMultiplier)
       );
+      mech.motion.baseShadowScale = mech.shadow.scaleX;
     }
   }
 
@@ -10829,7 +11316,8 @@ export class BaseScene extends Phaser.Scene {
           attackCount: 0,
           motion: createProceduralMotionState(mechSpr, mechShadow, {
             isGiant: true,
-            isFlying: false,
+            isFlying: loadout.flying,
+            weightClass: 'giant',
             phaseOffset: 0.35,
             heightOffsetY: hasGiantSheet ? 80 : 64,
           }),
@@ -10937,7 +11425,7 @@ export class BaseScene extends Phaser.Scene {
       if (!e.sprite.active || e.hp <= 0) continue;
       const mult = e.isGiant || e.isOutpost ? spec.giantBonusMultiplier : 1;
       const dmg = Math.round(spec.finisherDamage * mult);
-      this.applyHeroTechHitToEnemy(e, dmg, false);
+      this.applyHeroTechHitToEnemy(e, dmg, false, null, ['fire', 'lightning', 'artillery'], true);
       hitCount += 1;
       const ey = e.flying ? e.sprite.y - 26 : groundY - (e.isGiant ? 68 : 26);
       this.applyUnitHitFeedback(
@@ -11144,7 +11632,11 @@ export class BaseScene extends Phaser.Scene {
       const e = this.liveEnemies[i]!;
       if (!e.sprite.active || e.hp <= 0) continue;
       if (Math.abs(e.sprite.x - impactX) <= chosen.radiusPx) {
-        this.applyHeroTechHitToEnemy(e, chosen.damage, false);
+        const pairWeakTypes: BossWeaknessType[] = [
+          ...(partnerA.weaknessTypes ?? []),
+          ...(partnerB.weaknessTypes ?? []),
+        ];
+        this.applyHeroTechHitToEnemy(e, chosen.damage, false, null, pairWeakTypes, true);
         hitCount += 1;
         const ey = e.flying ? e.sprite.y - 24 : groundY - (e.isGiant ? 64 : 24);
         this.applyUnitHitFeedback(
@@ -11180,21 +11672,25 @@ export class BaseScene extends Phaser.Scene {
     audioSystem.playSfx('laser');
     this.cameras.main.shake(220, 0.0044);
 
-    // 雙人衝刺閃光動作
-    this.tweens.add({
-      targets: a.sprite,
-      x: ax + 18,
-      duration: 120,
-      yoyo: true,
-      ease: 'Sine.easeOut',
-    });
-    this.tweens.add({
-      targets: b.sprite,
-      x: bx + 18,
-      duration: 120,
-      yoyo: true,
-      ease: 'Sine.easeOut',
-    });
+    // 雙人衝刺爆發動作（透過動作狀態機驅動，零位移衝突）
+    triggerProceduralSpecialBurst(
+      a.motion,
+      ax,
+      ay,
+      colA,
+      PALETTE_HEX.PURE_WHITE,
+      this.battleParticlePool,
+      1
+    );
+    triggerProceduralSpecialBurst(
+      b.motion,
+      bx,
+      by,
+      colB,
+      PALETTE_HEX.PURE_WHITE,
+      this.battleParticlePool,
+      1
+    );
 
     const g = this.comboFxGraphics;
     g.clear();
@@ -11282,13 +11778,17 @@ export class BaseScene extends Phaser.Scene {
     });
   }
 
-  private triggerSubtleShake(intensity: 'light' | 'heavy'): void {
+  private triggerSubtleShake(intensity: 'footstep' | 'light' | 'heavy'): void {
     if (!this.visualEffectsEnabled) return;
+    if (intensity === 'footstep' && this.qualityProfile.tier === 'low') return;
     const now = this.time.now;
-    if (now - this.lastShakeAtMs < 180) return;
+    const minIntervalMs = intensity === 'footstep' ? 350 : 180;
+    if (now - this.lastShakeAtMs < minIntervalMs) return;
     this.lastShakeAtMs = now;
     if (intensity === 'heavy') {
       this.cameras.main.shake(140, 0.0032);
+    } else if (intensity === 'footstep') {
+      this.cameras.main.shake(65, 0.0009);
     } else {
       this.cameras.main.shake(85, 0.0018);
     }
@@ -11565,6 +12065,129 @@ export class BaseScene extends Phaser.Scene {
     );
   }
 
+  private initDyingUnitPool(): void {
+    this.dyingUnits = [];
+    for (let i = 0; i < 24; i += 1) {
+      this.dyingUnits.push({
+        active: false,
+        sprite: null,
+        shadow: null,
+        label: null,
+        motion: null,
+        baseY: 0,
+        facingDir: 1,
+      });
+    }
+  }
+
+  private enqueueDyingUnit(
+    sprite: Phaser.GameObjects.Sprite,
+    shadow: Phaser.GameObjects.Image,
+    motion: ProceduralMotionState,
+    baseY: number,
+    facingDir: 1 | -1,
+    knockbackDir: number,
+    label?: Phaser.GameObjects.Text
+  ): void {
+    triggerProceduralDeath(motion, knockbackDir);
+    for (let i = 0; i < this.dyingUnits.length; i += 1) {
+      const slot = this.dyingUnits[i]!;
+      if (!slot.active) {
+        slot.active = true;
+        slot.sprite = sprite;
+        slot.shadow = shadow;
+        slot.label = label ?? null;
+        slot.motion = motion;
+        slot.baseY = baseY;
+        slot.facingDir = facingDir;
+        if (label && label.active) {
+          label.setVisible(false);
+        }
+        return;
+      }
+    }
+    if (sprite.active) sprite.destroy();
+    if (shadow.active) shadow.destroy();
+    if (label && label.active) label.destroy();
+  }
+
+  private updateDyingUnits(delta: number): void {
+    const tier = this.qualityProfile.tier;
+    for (let i = 0; i < this.dyingUnits.length; i += 1) {
+      const slot = this.dyingUnits[i]!;
+      if (!slot.active) continue;
+      if (!slot.sprite || !slot.sprite.active || !slot.motion || !slot.shadow) {
+        if (slot.shadow && slot.shadow.active) slot.shadow.destroy();
+        if (slot.label && slot.label.active) slot.label.destroy();
+        slot.active = false;
+        slot.sprite = null;
+        slot.shadow = null;
+        slot.label = null;
+        slot.motion = null;
+        continue;
+      }
+      stepProceduralMotion(
+        slot.sprite,
+        slot.shadow,
+        slot.motion,
+        delta,
+        slot.baseY,
+        false,
+        slot.facingDir,
+        null,
+        null,
+        tier,
+        false
+      );
+      if (isProceduralDeathDone(slot.motion)) {
+        if (slot.sprite.active) slot.sprite.destroy();
+        if (slot.shadow.active) slot.shadow.destroy();
+        if (slot.label && slot.label.active) slot.label.destroy();
+        slot.active = false;
+        slot.sprite = null;
+        slot.shadow = null;
+        slot.label = null;
+        slot.motion = null;
+      }
+    }
+  }
+
+  private clearDyingUnits(): void {
+    for (let i = 0; i < this.dyingUnits.length; i += 1) {
+      const slot = this.dyingUnits[i]!;
+      if (!slot.active) continue;
+      if (slot.sprite && slot.sprite.active) slot.sprite.destroy();
+      if (slot.shadow && slot.shadow.active) slot.shadow.destroy();
+      if (slot.label && slot.label.active) slot.label.destroy();
+      slot.active = false;
+      slot.sprite = null;
+      slot.shadow = null;
+      slot.label = null;
+      slot.motion = null;
+    }
+  }
+
+  private applyUnitBlockFeedback(
+    sprite: Phaser.GameObjects.Sprite,
+    knockbackDir: number,
+    motion: ProceduralMotionState,
+    guardAnimKey?: string,
+    returnAnimKey?: string
+  ): void {
+    if (!sprite.active) return;
+    triggerProceduralBlock(
+      motion,
+      knockbackDir,
+      sprite.x,
+      sprite.y - motion.heightOffsetY,
+      this.battleParticlePool
+    );
+    audioSystem.playSfx('click');
+    if (guardAnimKey && returnAnimKey) {
+      this.playOneShotAnim(sprite, guardAnimKey, returnAnimKey);
+    }
+  }
+
   private applyUnitHitFeedback(
     sprite: Phaser.GameObjects.Sprite,
     shadow: Phaser.GameObjects.Image,
@@ -11721,12 +12344,43 @@ export class BaseScene extends Phaser.Scene {
     enemy: BaseScene['liveEnemies'][number],
     rawDamage: number,
     applyHeroEffects: boolean,
-    healer?: { hp: number; maxHp: number } | null
+    healer?: { hp: number; maxHp: number } | null,
+    attackWeaknessTypes?: readonly BossWeaknessType[],
+    isHeavyCounter = false
   ): number {
     const pHeroTech = this.playerHeroTechStats;
     const eHeroTech = this.enemyHeroTechStats;
     let dmg = rawDamage;
     let isCrit = false;
+    let weaknessHit = false;
+
+    if (enemy.bossProfile && enemy.hp > 0) {
+      const weaknesses = enemy.bossProfile.weaknesses;
+      if (attackWeaknessTypes && attackWeaknessTypes.length > 0) {
+        for (let wi = 0; wi < attackWeaknessTypes.length; wi += 1) {
+          if (weaknesses.includes(attackWeaknessTypes[wi]!)) {
+            weaknessHit = true;
+            break;
+          }
+        }
+      }
+      if (!weaknessHit && applyHeroEffects) {
+        if (
+          (weaknesses.includes('fire') && pHeroTech.burnChance > 0) ||
+          (weaknesses.includes('lightning') && pHeroTech.chainChance > 0) ||
+          (weaknesses.includes('ice') && pHeroTech.freezeChance > 0) ||
+          (weaknesses.includes('water') && pHeroTech.slowChance > 0) ||
+          (weaknesses.includes('wind') && pHeroTech.moveSpeedPct > 0.05) ||
+          (weaknesses.includes('firearms') && pHeroTech.gunAtkPct > 0.05) ||
+          (weaknesses.includes('artillery') && pHeroTech.turretDamagePct > 0.05)
+        ) {
+          weaknessHit = true;
+        }
+      }
+      if (weaknessHit) {
+        dmg = Math.round(dmg * BOSS_WEAKNESS_BONUS_MULT);
+      }
+    }
 
     if (applyHeroEffects && pHeroTech.critChance > 0 && this.rng() < pHeroTech.critChance) {
       dmg = Math.round(dmg * pHeroTech.critMult);
@@ -11736,6 +12390,32 @@ export class BaseScene extends Phaser.Scene {
     const effectiveEnemyDr = Math.max(0, eHeroTech.damageReductionPct * (1 - pHeroTech.armorPenPct));
     const dealt = this.applyShieldAndHpDamage(enemy, dmg, effectiveEnemyDr);
     const fxY = enemy.flying ? enemy.sprite.y - 26 : enemy.sprite.y - (enemy.isGiant ? 70 : 28);
+
+    if (weaknessHit && enemy.bossProfile) {
+      this.spawnStatusPopup(enemy.sprite.x, fxY - 26, `⚡ 弱點命中 +35%!`, PALETTE.GOLD_BRIGHT);
+      this.spawnSparkBurst(enemy.sprite.x, fxY, true);
+      if (!enemy.weaknessExposedShown) {
+        enemy.weaknessExposedShown = true;
+        audioSystem.playSfx('special');
+        this.game.events.emit('cutscene:show', {
+          header: `⚡ 弱點暴露 // ${enemy.bossProfile.name}`,
+          lines: [enemy.bossProfile.weaknessExposedLine],
+          durationMs: 2600,
+          speakerSide: 'enemy',
+        });
+      }
+    }
+
+    if (enemy.bossProfile && enemy.telegraphState === 'charging' && enemy.hp > 0) {
+      if (isHeavyCounter) {
+        this.interruptBossTelegraph(enemy);
+      } else if (weaknessHit) {
+        enemy.telegraphCounterHits = (enemy.telegraphCounterHits ?? 0) + 1;
+        if (enemy.telegraphCounterHits >= 2) {
+          this.interruptBossTelegraph(enemy);
+        }
+      }
+    }
 
     if (eHeroTech.thornsPct > 0 && healer && healer.hp > 0) {
       const reflected = Math.max(1, Math.round(dealt * eHeroTech.thornsPct * 0.6));
@@ -12203,6 +12883,292 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private interruptBossTelegraph(boss: BaseScene['liveEnemies'][number]): void {
+    if (boss.telegraphState !== 'charging') return;
+    boss.telegraphState = 'idle';
+    boss.telegraphRemainingMs = 0;
+    boss.telegraphCounterHits = 0;
+    boss.telegraphCooldownMs = boss.bossProfile?.telegraphCooldownMs ?? 5600;
+    boss.freezeMs = Math.max(boss.freezeMs, 1400);
+    const bonusCounterDmg = Math.max(24, Math.round(boss.maxHp * 0.06));
+    this.applyShieldAndHpDamage(boss, bonusCounterDmg, 0);
+
+    const fxY = boss.sprite.y - (boss.isGiant ? 78 : 34);
+    this.spawnStatusPopup(boss.sprite.x, fxY - 26, `★ 破招中斷 -${bonusCounterDmg}!`, PALETTE.CYBER_CYAN);
+    this.spawnSparkBurst(boss.sprite.x, fxY, true);
+    this.triggerSubtleShake('light');
+    audioSystem.playSfx('special');
+    this.lastMessage = `★ 破招成功！成功中斷【${boss.name}】大招並造成 ${bonusCounterDmg} 反擊傷害！`;
+  }
+
+  private executeBossTelegraphedSkill(
+    boss: BaseScene['liveEnemies'][number],
+    groundY: number
+  ): void {
+    const pattern = boss.telegraphPattern ?? 'spread_barrage';
+    const targetX = boss.telegraphTargetX ?? boss.sprite.x - 180;
+    const dir: 1 | -1 = targetX >= boss.sprite.x ? 1 : -1;
+    const originX = boss.sprite.x + dir * (boss.isGiant ? 48 : 20);
+    const originY = groundY - (boss.isGiant ? 72 : 28);
+    const phaseMult = boss.bossPhase === 3 ? 1.25 : boss.bossPhase === 2 ? 1.12 : 1.0;
+    const skillDmg = Math.max(16, Math.round(boss.atk * 0.55 * phaseMult));
+
+    audioSystem.playSfx('explosion');
+    this.triggerSubtleShake('heavy');
+
+    if (pattern === 'spread_barrage') {
+      const count = boss.bossPhase === 3 ? 5 : 3;
+      for (let i = 0; i < count; i += 1) {
+        const spread = (i - (count - 1) * 0.5) * 34;
+        const orb = this.createEnergyOrbSprite(
+          originX,
+          originY + spread * 0.35,
+          dir,
+          boss.isGiant ? 1.45 : 1.1,
+          PALETTE_HEX.AMBER_ORANGE
+        );
+        if (!orb) continue;
+        this.liveProjectiles.push({
+          sprite: orb,
+          vx: dir * 285,
+          vy: spread * 0.65,
+          fromSide: 'enemy',
+          damage: skillDmg,
+          explosive: true,
+          lifeMs: 2200,
+          kind: 'orb',
+        });
+      }
+      return;
+    }
+
+    if (pattern === 'laser_sweep') {
+      const beamEndX = originX + dir * 320;
+      this.spawnLaserBeam(originX, originY, beamEndX, groundY - 26);
+      this.spawnSurfaceExplosion(targetX, groundY - 24, true);
+      for (const d of this.liveDefenders) {
+        if (d.fusedHidden || d.hp <= 0) continue;
+        if (Math.abs(d.sprite.x - targetX) <= 130) {
+          const dealt = this.applyHeroTechHitToPlayerTarget(d, skillDmg, false);
+          this.spawnDamageNumber(d.sprite.x, d.sprite.y - 44, dealt, 'enemy');
+        }
+      }
+      if (
+        this.liveHeroMech &&
+        !this.liveHeroMech.launching &&
+        this.liveHeroMech.sprite.active &&
+        Math.abs(this.liveHeroMech.sprite.x - targetX) <= 150
+      ) {
+        const dealt = this.applyHeroTechHitToPlayerTarget(this.liveHeroMech, skillDmg, true);
+        this.spawnDamageNumber(this.liveHeroMech.sprite.x, this.liveHeroMech.sprite.y - 96, dealt, 'enemy');
+      }
+      return;
+    }
+
+    if (pattern === 'charge_rush') {
+      const rushDist = Math.min(130, Math.abs(boss.sprite.x - targetX) * 0.55);
+      boss.sprite.x += dir * rushDist;
+      boss.shadow.x = boss.sprite.x;
+      this.spawnSurfaceExplosion(boss.sprite.x + dir * 24, groundY - 22, true);
+      for (const d of this.liveDefenders) {
+        if (d.fusedHidden || d.hp <= 0) continue;
+        if (Math.abs(d.sprite.x - boss.sprite.x) <= 115) {
+          const dealt = this.applyHeroTechHitToPlayerTarget(d, Math.round(skillDmg * 1.1), false);
+          this.spawnDamageNumber(d.sprite.x, d.sprite.y - 44, dealt, 'enemy');
+        }
+      }
+      if (
+        this.liveHeroMech &&
+        !this.liveHeroMech.launching &&
+        this.liveHeroMech.sprite.active &&
+        Math.abs(this.liveHeroMech.sprite.x - boss.sprite.x) <= 135
+      ) {
+        const dealt = this.applyHeroTechHitToPlayerTarget(
+          this.liveHeroMech,
+          Math.round(skillDmg * 1.1),
+          true
+        );
+        this.spawnDamageNumber(this.liveHeroMech.sprite.x, this.liveHeroMech.sprite.y - 96, dealt, 'enemy');
+      }
+      return;
+    }
+
+    // meteor_rain / gravity_crush: 多點高空落彈或重力衝擊環
+    const drops = pattern === 'meteor_rain' ? (boss.bossPhase === 3 ? 4 : 3) : 2;
+    for (let k = 0; k < drops; k += 1) {
+      const dropX = targetX + (k - (drops - 1) * 0.5) * 68;
+      this.spawnSurfaceExplosion(dropX, groundY - 18, true);
+      for (const d of this.liveDefenders) {
+        if (d.fusedHidden || d.hp <= 0) continue;
+        if (Math.abs(d.sprite.x - dropX) <= 68) {
+          const dealt = this.applyHeroTechHitToPlayerTarget(d, skillDmg, false);
+          this.spawnDamageNumber(d.sprite.x, d.sprite.y - 42, dealt, 'enemy');
+        }
+      }
+      if (
+        this.liveHeroMech &&
+        !this.liveHeroMech.launching &&
+        this.liveHeroMech.sprite.active &&
+        Math.abs(this.liveHeroMech.sprite.x - dropX) <= 84
+      ) {
+        const dealt = this.applyHeroTechHitToPlayerTarget(this.liveHeroMech, skillDmg, true);
+        this.spawnDamageNumber(this.liveHeroMech.sprite.x, this.liveHeroMech.sprite.y - 96, dealt, 'enemy');
+      }
+    }
+  }
+
+  private updateBossAIInLiveBattle(delta: number, groundY: number, entranceX: number): void {
+    this.bossTelegraphGraphics.clear();
+    let shownTelegraphLabel = false;
+
+    const activeHeroMech =
+      this.liveHeroMech &&
+      !this.liveHeroMech.launching &&
+      this.liveHeroMech.sprite.active &&
+      this.liveHeroMech.sprite.visible
+        ? this.liveHeroMech
+        : null;
+
+    for (let i = 0; i < this.liveEnemies.length; i += 1) {
+      const boss = this.liveEnemies[i]!;
+      const profile = boss.bossProfile;
+      if (!profile || boss.hp <= 0 || !boss.sprite.active) continue;
+
+      // 1. 檢查 HP 階段轉換（Phase 2 / Phase 3）
+      const hpRatio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
+      const curPhase = boss.bossPhase ?? 1;
+      const maxPhases = boss.bossMaxPhases ?? 3;
+      for (let pi = 0; pi < profile.phases.length; pi += 1) {
+        const ph = profile.phases[pi]!;
+        if (ph.phase <= maxPhases && curPhase < ph.phase && hpRatio <= ph.hpThresholdRatio) {
+          boss.bossPhase = ph.phase;
+          boss.atk = Math.round((boss.bossBaseAtk ?? boss.atk) * ph.atkMult);
+          boss.speed = Math.round((boss.bossBaseSpeed ?? boss.speed) * ph.speedMult);
+          if (boss.bossBaseFireCooldownMs) {
+            boss.fireCooldownMs = Math.min(
+              boss.fireCooldownMs,
+              Math.round(boss.bossBaseFireCooldownMs * ph.fireCooldownMult)
+            );
+          }
+          boss.telegraphCooldownMs = Math.min(boss.telegraphCooldownMs ?? 3000, 1600);
+          const fxY = boss.sprite.y - (boss.isGiant ? 76 : 32);
+          this.spawnSparkBurst(boss.sprite.x, fxY, true);
+          this.battleParticlePool.spawnSpecialBurst(
+            boss.sprite.x,
+            fxY,
+            PALETTE_HEX.CRIMSON_RED,
+            PALETTE_HEX.GOLD_BRIGHT,
+            true
+          );
+          this.triggerSubtleShake('heavy');
+          audioSystem.playSfx('alarm_critical');
+          const phasePayload: BossPhaseBannerPayload = {
+            bossName: profile.name,
+            phase: ph.phase,
+            phaseTitle: ph.title,
+            dialogueLine: ph.dialogueLine,
+            weaknessSummary: formatBossWeaknesses(profile.weaknesses),
+          };
+          this.game.events.emit('boss:phaseChange', phasePayload);
+          this.game.events.emit('cutscene:show', {
+            header: `🔥 BOSS PHASE ${ph.phase} // ${ph.title}`,
+            lines: [ph.dialogueLine],
+            durationMs: 2800,
+            speakerSide: 'enemy',
+          });
+          this.lastMessage = `🔥 【${profile.name}】進入 ${ph.title}！（速度與火力提升）`;
+          break;
+        }
+      }
+
+      // 2. 技能預警與大招倒數（冰凍／破招硬直期間暫停）
+      if (boss.freezeMs > 0) continue;
+
+      let targetX = entranceX + 60;
+      const frontDef = this.liveDefenders.find((d) => !d.fusedHidden && d.hp > 0);
+      if (frontDef) targetX = frontDef.sprite.x;
+      else if (activeHeroMech) targetX = activeHeroMech.sprite.x;
+
+      if (boss.telegraphState === 'charging') {
+        boss.telegraphRemainingMs = Math.max(0, (boss.telegraphRemainingMs ?? 0) - delta);
+        const totalDur = Math.max(400, boss.telegraphDurationMs ?? 1600);
+        const progress = 1 - boss.telegraphRemainingMs / totalDur;
+        const pulse = 0.5 + 0.5 * Math.sin(this.time.now * 0.022);
+        const zoneX = boss.telegraphTargetX ?? targetX;
+        const zoneW = boss.telegraphPattern === 'laser_sweep' ? 280 : 180;
+
+        // 繪製地面紅色閃爍危險區＋Boss 蓄力警告光環＋倒數充能條
+        const g = this.bossTelegraphGraphics;
+        g.fillStyle(PALETTE_HEX.CRIMSON_RED, 0.16 + pulse * 0.24);
+        g.fillRect(zoneX - zoneW * 0.5, groundY - 14, zoneW, 18);
+        g.lineStyle(2.5, PALETTE_HEX.GOLD_BRIGHT, 0.65 + pulse * 0.35);
+        g.strokeRect(zoneX - zoneW * 0.5, groundY - 14, zoneW, 18);
+
+        const bossCenterY = boss.sprite.y - (boss.isGiant ? 74 : 30);
+        g.lineStyle(3, PALETTE_HEX.CRIMSON_RED, 0.7 + pulse * 0.3);
+        g.strokeCircle(boss.sprite.x, bossCenterY, (boss.isGiant ? 58 : 30) * (1 - progress * 0.3));
+        g.lineStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.9);
+        g.lineBetween(boss.sprite.x, bossCenterY, zoneX, groundY - 6);
+
+        // Boss 頭頂蓄力進度條
+        const barW = 86;
+        const barX = Math.round(boss.sprite.x - barW * 0.5);
+        const barY = Math.round(boss.sprite.y - (boss.isGiant ? 174 : 78));
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+        g.fillRect(barX - 1, barY - 1, barW + 2, 7);
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        g.fillRect(barX, barY, Math.round(barW * progress), 5);
+
+        if (!shownTelegraphLabel) {
+          shownTelegraphLabel = true;
+          this.bossTelegraphText
+            .setText(`⚠ 蓄力：【${boss.telegraphSkillName ?? profile.baseSkillName}】！弱點／組合技可破招！`)
+            .setPosition(boss.sprite.x, barY - 4)
+            .setVisible(true);
+        }
+
+        if (boss.telegraphRemainingMs <= 0) {
+          boss.telegraphState = 'idle';
+          boss.telegraphCounterHits = 0;
+          const phaseCdFactor = boss.bossPhase === 3 ? 0.74 : boss.bossPhase === 2 ? 0.86 : 1;
+          boss.telegraphCooldownMs = Math.round(profile.telegraphCooldownMs * phaseCdFactor);
+          this.executeBossTelegraphedSkill(boss, groundY);
+        }
+      } else {
+        boss.telegraphCooldownMs = Math.max(0, (boss.telegraphCooldownMs ?? 4500) - delta);
+        if (boss.telegraphCooldownMs <= 0 && Math.abs(boss.sprite.x - targetX) <= boss.rangePx + 140) {
+          const activePhaseSpec = profile.phases.find((p) => p.phase === boss.bossPhase);
+          const dur = Math.max(
+            1250,
+            Math.round(profile.telegraphDurationMs * (boss.bossPhase === 3 ? 0.84 : boss.bossPhase === 2 ? 0.92 : 1))
+          );
+          boss.telegraphState = 'charging';
+          boss.telegraphDurationMs = dur;
+          boss.telegraphRemainingMs = dur;
+          boss.telegraphCounterHits = 0;
+          boss.telegraphTargetX = targetX;
+          boss.telegraphSkillName = activePhaseSpec?.skillName ?? profile.baseSkillName;
+          boss.telegraphPattern = activePhaseSpec?.skillPattern ?? profile.baseSkillPattern;
+          boss.telegraphWarningText = activePhaseSpec?.telegraphWarning ?? profile.baseTelegraphWarning;
+          audioSystem.playSfx('alert');
+
+          const telePayload: BossTelegraphPayload = {
+            bossName: profile.name,
+            skillName: boss.telegraphSkillName,
+            warningText: boss.telegraphWarningText,
+            durationMs: dur,
+            phase: boss.bossPhase ?? 1,
+          };
+          this.game.events.emit('boss:telegraph', telePayload);
+        }
+      }
+    }
+
+    if (!shownTelegraphLabel && this.bossTelegraphText.visible) {
+      this.bossTelegraphText.setVisible(false);
+    }
+  }
+
   private updateLiveSurfaceBattle(delta: number): void {
     const dt = delta / 1000;
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
@@ -12210,6 +13176,10 @@ export class BaseScene extends Phaser.Scene {
     const groundY = this.getSurfaceGroundY();
     const centerTx = Math.floor(this.mapSystem.width / 2);
     const entranceX = ox + centerTx * tw;
+    const qualityTier = this.qualityProfile.tier;
+    const camView = this.cameras.main.worldView;
+    const viewLeft = camView.x - 120;
+    const viewRight = camView.x + camView.width + 120;
 
     // 0. 推進合體／組合技／巨機換裝冷卻與解體條件判定（零熱迴圈配置）
     if (this.giantLoadoutSwitchCooldownMs > 0) {
@@ -12342,7 +13312,7 @@ export class BaseScene extends Phaser.Scene {
             ? target.sprite.y - 26
             : groundY - (target.isGiant ? 66 : 24);
         this.spawnLaserBeam(turretX, turretY, target.sprite.x, targetY);
-        const dealt = this.applyHeroTechHitToEnemy(target, dmg, false);
+        const dealt = this.applyHeroTechHitToEnemy(target, dmg, false, null, ['lightning']);
         this.spawnDamageNumber(target.sprite.x, targetY - 12, dealt, 'player');
         const isStationary = Boolean(
           target.isOutpost || target.isTurretDefender || target.isEnemyFacility
@@ -12405,6 +13375,7 @@ export class BaseScene extends Phaser.Scene {
             lifeMs: 2600,
             kind: isMissile ? 'missile' : 'tracer',
             smokeAccumMs: 0,
+            attackWeaknessTypes: isMissile ? ['artillery'] : ['firearms'],
           });
         }
         audioSystem.playSfx('click');
@@ -12422,7 +13393,7 @@ export class BaseScene extends Phaser.Scene {
       j.sprite.x += j.dir * 260 * dt;
       j.divingMs = Math.max(0, j.divingMs - delta);
       const diveOffset = j.divingMs > 0 ? Math.sin((j.divingMs / 450) * Math.PI) * 18 : 0;
-      j.sprite.y = this.mapOriginY + 84 + Math.sin(this.time.now * 0.005) * 10 + diveOffset;
+      j.sprite.y = this.mapOriginY + 84 + Math.sin(this.simTimeMs * 0.005) * 10 + diveOffset;
       if (j.sprite.x > ox + 23 * tw) {
         j.dir = -1;
         j.sprite.setFlipX(true);
@@ -12485,7 +13456,7 @@ export class BaseScene extends Phaser.Scene {
         m.fireCooldownMs -= delta * mechSlowMult;
       }
       if (m.flying) {
-        m.sprite.y = groundY - m.hoverOffsetY + Math.sin(this.time.now * 0.009) * 6;
+        m.sprite.y = groundY - m.hoverOffsetY + Math.sin(this.simTimeMs * 0.009) * 6;
         m.thrusterAccumMs += delta;
         if (m.thrusterAccumMs >= 160) {
           m.thrusterAccumMs = 0;
@@ -12514,16 +13485,17 @@ export class BaseScene extends Phaser.Scene {
       if (target && m.freezeMs <= 0) {
         const dist = target.sprite.x - m.sprite.x;
         mechDir = dist >= 0 ? 1 : -1;
-        if (Math.abs(dist) > m.stopDistPx) {
+        if (Math.abs(dist) > m.stopDistPx && !isProceduralAttackLocked(m.motion)) {
           mechMoving = true;
-          m.sprite.x += mechDir * m.speedPx * (1 + this.playerHeroTechStats.moveSpeedPct) * mechSlowMult * dt;
-          m.sprite.setFlipX(mechDir < 0);
-          if (!m.flying && m.isGiantSheet) {
-            m.sprite.y = groundY - Math.abs(Math.sin(this.time.now * 0.009)) * 4;
-          }
+          const turnMoveMult = m.motion.turnTimerMs > 0 ? 0.2 : 1;
+          m.sprite.x +=
+            mechDir *
+            m.speedPx *
+            (1 + this.playerHeroTechStats.moveSpeedPct) *
+            mechSlowMult *
+            turnMoveMult *
+            dt;
           m.shadow.setPosition(m.sprite.x, groundY + 1);
-        } else if (!m.flying && m.isGiantSheet) {
-          m.sprite.y = groundY;
         }
         const isNextSpecial =
           m.id === 'giant_g04' ||
@@ -12538,12 +13510,12 @@ export class BaseScene extends Phaser.Scene {
           startProceduralSpecialCharge(
             m.motion,
             360,
-            m.id === 'giant_g04' ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.GOLD_BRIGHT
+            m.id === 'giant_g04' ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.GOLD_BRIGHT,
+            mechDir
           );
         }
         if (m.fireCooldownMs <= 0 && Math.abs(dist) <= m.rangePx) {
           const dir = mechDir;
-          m.sprite.setFlipX(dir < 0);
           m.attackCount += 1;
           const targetY = target.isEnemyFacility
             ? target.sprite.y - 24
@@ -12553,23 +13525,14 @@ export class BaseScene extends Phaser.Scene {
           const fireY = m.sprite.y - (m.isGiantSheet ? 78 : 62);
 
           if (loadout.attackMode === 'melee_cleave' || Math.abs(dist) <= 130) {
-            triggerProceduralRecoil(m.motion, -dir, true);
-            triggerProceduralSpecialBurst(
-              m.motion,
+            triggerProceduralAttack(m.motion, dir, 'melee', true);
+            this.battleParticlePool.spawnSpecialBurst(
               target.sprite.x - dir * 16,
               targetY,
               PALETTE_HEX.GOLD_BRIGHT,
               PALETTE_HEX.CYBER_CYAN,
-              this.battleParticlePool
+              true
             );
-            const lungeX = m.sprite.x;
-            this.tweens.add({
-              targets: m.sprite,
-              x: lungeX + dir * 18,
-              duration: 100,
-              yoyo: true,
-              ease: 'Sine.easeOut',
-            });
             const slash = this.acquirePooledFx('fx-claw-slash');
             if (slash) {
               slash
@@ -12594,7 +13557,14 @@ export class BaseScene extends Phaser.Scene {
               if (!e.sprite.active || e.hp <= 0) continue;
               if (Math.abs(e.sprite.x - target.sprite.x) <= 130) {
                 const dmg = ei === 0 ? cleaveDmg : Math.round(cleaveDmg * 0.7);
-                const dealt = this.applyHeroTechHitToEnemy(e, dmg, ei === 0, ei === 0 ? m : null);
+                const dealt = this.applyHeroTechHitToEnemy(
+                  e,
+                  dmg,
+                  ei === 0,
+                  ei === 0 ? m : null,
+                  ['fire', 'artillery'],
+                  ei === 0
+                );
                 this.spawnDamageNumber(e.sprite.x, targetY - 18, dealt, ei === 0 ? 'crit' : 'player');
                 const isStat = Boolean(e.isOutpost || e.isTurretDefender || e.isEnemyFacility);
                 this.applyUnitHitFeedback(
@@ -12627,19 +13597,26 @@ export class BaseScene extends Phaser.Scene {
             (m.isSentai && m.attackCount % 3 === 0)
           ) {
             // HEAD 專屬必殺：g04／合體機鐳射（炮擊形態已由齊射分支處理，避免重複）
-            triggerProceduralRecoil(m.motion, dir, true);
             triggerProceduralSpecialBurst(
               m.motion,
               m.sprite.x + dir * 46,
               fireY,
               PALETTE_HEX.CYBER_CYAN,
               PALETTE_HEX.GOLD_BRIGHT,
-              this.battleParticlePool
+              this.battleParticlePool,
+              dir
             );
             this.spawnMuzzleFlash(m.sprite.x + dir * 48, fireY, dir, 0.34);
             this.spawnLaserBeam(m.sprite.x + dir * 46, fireY, target.sprite.x, targetY);
             const beamDmg = Math.max(30, Math.round(m.atk * 0.65));
-            const beamDealt = this.applyHeroTechHitToEnemy(target, beamDmg, true, m);
+            const beamDealt = this.applyHeroTechHitToEnemy(
+              target,
+              beamDmg,
+              true,
+              m,
+              ['lightning', 'artillery'],
+              true
+            );
             this.spawnDamageNumber(target.sprite.x, targetY - 18, beamDealt, 'crit');
             this.triggerSpecialCloseup(
               (m.sprite.x + target.sprite.x) * 0.5,
@@ -12721,11 +13698,19 @@ export class BaseScene extends Phaser.Scene {
             m.fireCooldownMs = Math.round(loadout.fireCooldownMs / pAtkSpeedDiv);
           } else if (loadout.attackMode === 'artillery_salvo') {
             // 遠程炮擊「重砲殲滅」：雙肩導彈齊射＋每第 2 發追加貫穿鐳射！
+            triggerProceduralRecoil(m.motion, dir, true);
             this.spawnMuzzleFlash(m.sprite.x + dir * 48, fireY, dir, 0.34);
             if (m.attackCount % 2 === 0 || m.id === 'giant_g04') {
               this.spawnLaserBeam(m.sprite.x + dir * 46, fireY, target.sprite.x, targetY);
               const salvoDmg = Math.max(36, Math.round(m.atk * 0.72));
-              const salvoDealt = this.applyHeroTechHitToEnemy(target, salvoDmg, true, m);
+              const salvoDealt = this.applyHeroTechHitToEnemy(
+                target,
+                salvoDmg,
+                true,
+                m,
+                ['artillery'],
+                true
+              );
               this.spawnDamageNumber(target.sprite.x, targetY - 18, salvoDealt, 'crit');
               const isStat = Boolean(target.isOutpost || target.isTurretDefender || target.isEnemyFacility);
               this.applyUnitHitFeedback(
@@ -12765,6 +13750,7 @@ export class BaseScene extends Phaser.Scene {
                   kind: 'missile',
                   smokeAccumMs: 0,
                   applyHeroTechEffects: true,
+                  attackWeaknessTypes: ['artillery'],
                 });
               }
               audioSystem.playSfx('special');
@@ -12772,6 +13758,7 @@ export class BaseScene extends Phaser.Scene {
             m.fireCooldownMs = Math.round(loadout.fireCooldownMs / pAtkSpeedDiv);
           } else {
             // 飛行高速「蒼穹疾翼」：高速雙聯電漿光彈連射
+            triggerProceduralRecoil(m.motion, dir, false);
             this.spawnMuzzleFlash(m.sprite.x + dir * 46, fireY, dir, 0.28);
             for (let b = 0; b < 2; b += 1) {
               const orb = this.createEnergyOrbSprite(
@@ -12792,6 +13779,7 @@ export class BaseScene extends Phaser.Scene {
                 lifeMs: 1800,
                 kind: 'orb',
                 applyHeroTechEffects: true,
+                attackWeaknessTypes: ['wind', 'firearms'],
               });
             }
             audioSystem.playSfx('special');
@@ -12799,17 +13787,26 @@ export class BaseScene extends Phaser.Scene {
           }
         }
       }
+      const mechBaseY = m.flying ? groundY - m.hoverOffsetY : groundY;
+      const mechOffscreen = m.sprite.x < viewLeft || m.sprite.x > viewRight;
       stepProceduralMotion(
         m.sprite,
         m.shadow,
         m.motion,
         delta,
-        groundY,
+        mechBaseY,
         mechMoving,
         mechDir,
         this.battleAuraGraphics,
-        this.battleParticlePool
+        this.battleParticlePool,
+        qualityTier,
+        mechOffscreen,
+        this.onHeavyFootstepThud
       );
+      if (m.motion.footstepTriggered) {
+        m.motion.footstepTriggered = false;
+        this.triggerSubtleShake('footstep');
+      }
     }
 
     // 2. 我方英雄與戰隊載具推進＋近戰揮爪／載具火砲光彈＋組合技能量累積（含自訂英雄必殺技）
@@ -12828,24 +13825,16 @@ export class BaseScene extends Phaser.Scene {
       if (def.energy < 100) {
         def.energy = Math.min(100, def.energy + 6.5 * dt);
       }
-      if (def.vehicleSpec) {
-        if (def.vehicleSpec.flying) {
-          def.sprite.y =
-            groundY -
-            def.vehicleSpec.cruiseOffsetY +
-            Math.sin(this.time.now * 0.007 + def.vehicleSpec.unitNumber) * 5;
-        }
-      } else if (def.isR1Hero && def.flying) {
-        def.sprite.y = groundY - 14 + Math.sin(this.time.now * 0.008) * 4;
-      }
       const target = this.liveEnemies[0];
       let defMoving = false;
       let defDir: 1 | -1 = def.sprite.flipX ? -1 : 1;
+      const defBaseY = def.vehicleSpec
+        ? groundY - def.vehicleSpec.cruiseOffsetY
+        : def.isR1Hero && def.flying
+          ? groundY - 14
+          : groundY;
+      const defOffscreen = def.sprite.x < viewLeft || def.sprite.x > viewRight;
       if (!target) {
-        if (def.vehicleLabel && def.vehicleLabel.active) {
-          def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - 40);
-        }
-        const defBaseY = def.isR1Hero && def.flying ? groundY - 14 : groundY;
         stepProceduralMotion(
           def.sprite,
           def.shadow,
@@ -12855,8 +13844,13 @@ export class BaseScene extends Phaser.Scene {
           defMoving,
           defDir,
           this.battleAuraGraphics,
-          this.battleParticlePool
+          this.battleParticlePool,
+          qualityTier,
+          defOffscreen
         );
+        if (def.vehicleLabel && def.vehicleLabel.active) {
+          def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - 40);
+        }
         continue;
       }
       const dist = target.sprite.x - def.sprite.x;
@@ -12870,18 +13864,11 @@ export class BaseScene extends Phaser.Scene {
             : def.isR1Hero
               ? 135
               : 110;
-      if (Math.abs(dist) > stopDist) {
+      if (Math.abs(dist) > stopDist && !isProceduralAttackLocked(def.motion)) {
         defMoving = true;
         def.sprite.x += defDir * def.speed * defSlowMult * dt;
-        def.sprite.setFlipX(defDir < 0);
-        if (!def.vehicleSpec && def.isR1Hero && !def.flying) {
-          def.sprite.y = groundY - Math.abs(Math.sin(this.time.now * 0.014)) * 3;
-        }
         def.shadow.setPosition(def.sprite.x, groundY + 1);
-      } else {
-        if (!def.vehicleSpec && def.isR1Hero && !def.flying) {
-          def.sprite.y = groundY;
-        }
+      } else if (Math.abs(dist) <= stopDist) {
         if (
           (def.isWolverine || def.isR1Hero) &&
           def.attackCooldownMs > 0 &&
@@ -12890,7 +13877,8 @@ export class BaseScene extends Phaser.Scene {
           startProceduralSpecialCharge(
             def.motion,
             240,
-            def.isMelee ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.CYBER_CYAN
+            def.isMelee ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.CYBER_CYAN,
+            defDir
           );
         }
         if (def.attackCooldownMs <= 0) {
@@ -12898,25 +13886,15 @@ export class BaseScene extends Phaser.Scene {
           if (def.isMelee) {
             if (def.isWolverine && this.textures.exists('wolverine-sheet')) {
               this.playOneShotAnim(def.sprite, 'wolv-attack', 'wolv-run');
-            } else if (def.isR1Hero) {
-              const lungeX = def.sprite.x;
-              this.tweens.add({
-                targets: def.sprite,
-                x: lungeX + defDir * 12,
-                duration: 90,
-                yoyo: true,
-                ease: 'Sine.easeOut',
-              });
             }
             const slashY = target.isEnemyFacility ? target.sprite.y - 24 : groundY - 26;
-            triggerProceduralRecoil(def.motion, -defDir, true);
-            triggerProceduralSpecialBurst(
-              def.motion,
+            triggerProceduralAttack(def.motion, defDir, 'melee', def.isR1Hero || def.isWolverine);
+            this.battleParticlePool.spawnSpecialBurst(
               target.sprite.x - defDir * 10,
               slashY,
               PALETTE_HEX.GOLD_BRIGHT,
               PALETTE_HEX.CYBER_CYAN,
-              this.battleParticlePool
+              false
             );
             const slash = this.acquirePooledFx('fx-claw-slash');
             if (slash) {
@@ -12934,7 +13912,13 @@ export class BaseScene extends Phaser.Scene {
               });
             }
             const defMeleeDmg = Math.max(12, Math.round(def.atk * 0.55));
-            const defMeleeDealt = this.applyHeroTechHitToEnemy(target, defMeleeDmg, true, def);
+            const defMeleeDealt = this.applyHeroTechHitToEnemy(
+              target,
+              defMeleeDmg,
+              true,
+              def,
+              def.weaknessTypes
+            );
             const isHeroSpecialHit = def.isWolverine || def.isR1Hero;
             this.spawnDamageNumber(
               target.sprite.x,
@@ -12985,7 +13969,7 @@ export class BaseScene extends Phaser.Scene {
                 ? def.sprite.y - 26
                 : groundY - 26;
             const muzzleX = def.sprite.x + defDir * (def.vehicleSpec ? 26 : 14);
-            triggerProceduralRecoil(def.motion, defDir, false);
+            triggerProceduralAttack(def.motion, defDir, 'ranged', Boolean(def.vehicleSpec));
             this.spawnMuzzleFlash(muzzleX, muzzleY, defDir, 0.16);
             if (def.isR1Hero) {
               triggerProceduralSpecialBurst(
@@ -12994,7 +13978,8 @@ export class BaseScene extends Phaser.Scene {
                 muzzleY,
                 PALETTE_HEX.CYBER_CYAN,
                 PALETTE_HEX.PURE_WHITE,
-                this.battleParticlePool
+                this.battleParticlePool,
+                defDir
               );
             }
             const orb = this.createEnergyOrbSprite(
@@ -13033,16 +14018,13 @@ export class BaseScene extends Phaser.Scene {
                 lifeMs: 1800,
                 kind: 'orb',
                 applyHeroTechEffects: true,
+                attackWeaknessTypes: def.weaknessTypes,
               });
             }
           }
           def.attackCooldownMs = Math.round((def.isMelee ? 680 : def.vehicleSpec ? 880 : 950) / pAtkSpeedDiv);
         }
       }
-      if (def.vehicleLabel && def.vehicleLabel.active) {
-        def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - 40);
-      }
-      const defBaseY = def.isR1Hero && def.flying ? groundY - 14 : groundY;
       stepProceduralMotion(
         def.sprite,
         def.shadow,
@@ -13052,8 +14034,13 @@ export class BaseScene extends Phaser.Scene {
         defMoving,
         defDir,
         this.battleAuraGraphics,
-        this.battleParticlePool
+        this.battleParticlePool,
+        qualityTier,
+        defOffscreen
       );
+      if (def.vehicleLabel && def.vehicleLabel.active) {
+        def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - 40);
+      }
     }
 
     // 3. 敵軍推進與反擊光彈（含巨大怪獸 Boss 攻擊防禦者／巨大機器人／基地）
@@ -13069,9 +14056,6 @@ export class BaseScene extends Phaser.Scene {
       if (enemy.freezeMs > 0) continue;
       const enemySlowMult = enemy.slowMs > 0 ? Math.max(0.35, 1 - enemy.slowPct) : 1;
       enemy.fireCooldownMs = Math.max(0, enemy.fireCooldownMs - delta * enemySlowMult);
-      if (enemy.isR1Villain && enemy.flying) {
-        enemy.sprite.y = groundY - 14 + Math.sin(this.time.now * 0.008) * 4;
-      }
       let nearestDef: BaseScene['liveDefenders'][number] | undefined;
       for (let di = 0; di < this.liveDefenders.length; di += 1) {
         const cand = this.liveDefenders[di]!;
@@ -13100,9 +14084,15 @@ export class BaseScene extends Phaser.Scene {
       );
       let enemyMoving = false;
       const enemyDir: 1 | -1 = dist >= 0 ? -1 : 1;
-      if (!isStationary && enemy.speed > 0 && dist > enemy.rangePx * 0.65) {
+      if (
+        !isStationary &&
+        enemy.speed > 0 &&
+        dist > enemy.rangePx * 0.65 &&
+        !isProceduralAttackLocked(enemy.motion)
+      ) {
         enemyMoving = true;
-        enemy.sprite.x -= enemy.speed * enemySlowMult * dt;
+        const turnMoveMult = enemy.isGiant && enemy.motion.turnTimerMs > 0 ? 0.2 : 1;
+        enemy.sprite.x -= enemy.speed * enemySlowMult * turnMoveMult * dt;
       }
       if (!isStationary && enemy.sprite.x <= entranceX + 12 && !hasPlayerTarget) {
         entranceBreached = true;
@@ -13120,7 +14110,8 @@ export class BaseScene extends Phaser.Scene {
         startProceduralSpecialCharge(
           enemy.motion,
           380,
-          enemy.isGiantMonster ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.CRIMSON_RED
+          enemy.isGiantMonster ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.CRIMSON_RED,
+          enemyDir
         );
       }
       if (
@@ -13184,7 +14175,8 @@ export class BaseScene extends Phaser.Scene {
             flashY,
             enemy.isGiantMonster ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.CRIMSON_RED,
             PALETTE_HEX.GOLD_BRIGHT,
-            this.battleParticlePool
+            this.battleParticlePool,
+            enemyDir
           );
         }
         const orbY = enemy.isOutpost
@@ -13256,6 +14248,7 @@ export class BaseScene extends Phaser.Scene {
         : enemy.isR1Villain && enemy.flying
           ? groundY - 14
           : groundY;
+      const enemyOffscreen = enemy.sprite.x < viewLeft || enemy.sprite.x > viewRight;
       stepProceduralMotion(
         enemy.sprite,
         enemy.shadow,
@@ -13265,9 +14258,19 @@ export class BaseScene extends Phaser.Scene {
         enemyMoving,
         enemyDir,
         this.battleAuraGraphics,
-        this.battleParticlePool
+        this.battleParticlePool,
+        qualityTier,
+        enemyOffscreen,
+        enemy.isGiant ? this.onHeavyFootstepThud : undefined
       );
+      if (enemy.motion.footstepTriggered) {
+        enemy.motion.footstepTriggered = false;
+        this.triggerSubtleShake('footstep');
+      }
     }
+
+    // 3.5 Boss 階段轉換、技能預警繪製與大招結算
+    this.updateBossAIInLiveBattle(delta, groundY, entranceX);
 
     // 4. 更新飛行子彈／光彈碰撞與爆炸
     for (let i = this.liveProjectiles.length - 1; i >= 0; i -= 1) {
@@ -13304,7 +14307,13 @@ export class BaseScene extends Phaser.Scene {
           const yMatched =
             !e.isEnemyFacility || Math.abs(p.sprite.y - (e.sprite.y - 24)) < 40;
           if (Math.abs(p.sprite.x - e.sprite.x) < hitRadius && yMatched) {
-            const dealt = this.applyHeroTechHitToEnemy(e, p.damage, Boolean(p.applyHeroTechEffects));
+            const dealt = this.applyHeroTechHitToEnemy(
+              e,
+              p.damage,
+              Boolean(p.applyHeroTechEffects),
+              null,
+              p.attackWeaknessTypes
+            );
             this.spawnDamageNumber(
               e.sprite.x,
               p.sprite.y - 12,
@@ -13326,15 +14335,19 @@ export class BaseScene extends Phaser.Scene {
                 : e.isGiant
                   ? 'enemy-mech-ai-walk'
                   : 'enemy-trooper-ai-walk';
-            this.applyUnitHitFeedback(
-              e.sprite,
-              e.shadow,
-              isStationary ? 0 : p.vx >= 0 ? 1 : -1,
-              e.isGiant,
-              hitAnim,
-              walkAnim,
-              e.motion
-            );
+            if (!isStationary && e.shield > 0) {
+              this.applyUnitBlockFeedback(e.sprite, p.vx >= 0 ? 1 : -1, e.motion);
+            } else {
+              this.applyUnitHitFeedback(
+                e.sprite,
+                e.shadow,
+                isStationary ? 0 : p.vx >= 0 ? 1 : -1,
+                e.isGiant,
+                hitAnim,
+                walkAnim,
+                e.motion
+              );
+            }
             this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive || e.isGiant);
             this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
             hit = true;
@@ -13359,18 +14372,35 @@ export class BaseScene extends Phaser.Scene {
             if (dealt > 0) {
               this.spawnDamageNumber(d.sprite.x, d.sprite.y - 42, dealt, 'enemy');
             }
-            this.applyUnitHitFeedback(
-              d.sprite,
-              d.shadow,
-              p.vx >= 0 ? 1 : -1,
-              false,
-              undefined,
-              undefined,
-              d.motion,
-              d.customColorHex
-            );
-            if (d.isWolverine && this.textures.exists('wolverine-sheet')) {
-              this.playOneShotAnim(d.sprite, 'wolv-guard', 'wolv-run');
+            const blockedHit =
+              d.hp > 0 &&
+              (d.shield > 0 ||
+                (d.shieldHp !== undefined && d.shieldHp > 0) ||
+                (hasShieldTurret && dealt < d.maxHp * 0.2) ||
+                ((d.id === 'hero_h05' || d.id === 'hero_h04' || d.isWolverine) &&
+                  dealt < d.maxHp * 0.14));
+            if (blockedHit) {
+              this.applyUnitBlockFeedback(
+                d.sprite,
+                p.vx >= 0 ? 1 : -1,
+                d.motion,
+                d.isWolverine && this.textures.exists('wolverine-sheet') ? 'wolv-guard' : undefined,
+                d.isWolverine && this.textures.exists('wolverine-sheet') ? 'wolv-run' : undefined
+              );
+            } else {
+              this.applyUnitHitFeedback(
+                d.sprite,
+                d.shadow,
+                p.vx >= 0 ? 1 : -1,
+                false,
+                undefined,
+                undefined,
+                d.motion,
+                d.customColorHex
+              );
+              if (d.isWolverine && this.textures.exists('wolverine-sheet')) {
+                this.playOneShotAnim(d.sprite, 'wolv-guard', 'wolv-run');
+              }
             }
             this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive);
             this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
@@ -13404,22 +14434,32 @@ export class BaseScene extends Phaser.Scene {
           const walkAnim = !m.isGiantSheet && this.textures.exists('hero-mech-sheet')
             ? 'hero-mech-ai-walk'
             : undefined;
-          this.applyUnitHitFeedback(
-            m.sprite,
-            m.shadow,
-            p.vx >= 0 ? 1 : -1,
-            true,
-            hitAnim,
-            walkAnim,
-            m.motion
-          );
+          if (m.hp > 0 && (m.shield > 0 || (hasShieldTurret && dealt < m.maxHp * 0.12))) {
+            this.applyUnitBlockFeedback(m.sprite, p.vx >= 0 ? 1 : -1, m.motion);
+          } else {
+            this.applyUnitHitFeedback(
+              m.sprite,
+              m.shadow,
+              p.vx >= 0 ? 1 : -1,
+              true,
+              hitAnim,
+              walkAnim,
+              m.motion
+            );
+          }
           this.spawnSparkBurst(p.sprite.x, p.sprite.y, true);
           this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
           if (m.hp <= 0) {
             this.spawnSurfaceExplosion(m.sprite.x, groundY - 48, true);
             audioSystem.playSfx('explosion');
-            m.sprite.destroy();
-            m.shadow.destroy();
+            this.enqueueDyingUnit(
+              m.sprite,
+              m.shadow,
+              m.motion,
+              m.flying ? groundY - m.hoverOffsetY : groundY,
+              m.sprite.flipX ? -1 : 1,
+              p.vx >= 0 ? 1 : -1
+            );
             this.liveHeroMech = null;
           }
           hit = true;
@@ -13438,6 +14478,14 @@ export class BaseScene extends Phaser.Scene {
       if (e.hp <= 0) {
         if (e.isGiantMonster) {
           this.recordAchievementProgress('defeat_boss', 1, 'add');
+        }
+        if (e.bossProfile) {
+          this.game.events.emit('cutscene:show', {
+            header: `🏆 BOSS 擊破 // ${e.bossProfile.name}`,
+            lines: [e.bossProfile.defeatLine],
+            durationMs: 2800,
+            speakerSide: 'enemy',
+          });
         }
         const boomY = e.isEnemyFacility
           ? e.sprite.y - 24
@@ -13486,9 +14534,18 @@ export class BaseScene extends Phaser.Scene {
             });
             this.emitHudState();
           }
+          e.sprite.destroy();
+          e.shadow.destroy();
+        } else {
+          this.enqueueDyingUnit(
+            e.sprite,
+            e.shadow,
+            e.motion,
+            e.isR1Villain && e.flying ? groundY - 14 : groundY,
+            -1,
+            1
+          );
         }
-        e.sprite.destroy();
-        e.shadow.destroy();
         this.liveEnemies.splice(i, 1);
       }
     }
@@ -13496,9 +14553,19 @@ export class BaseScene extends Phaser.Scene {
       const d = this.liveDefenders[i]!;
       if (d.hp <= 0) {
         this.spawnSurfaceExplosion(d.sprite.x, groundY - 16, false);
-        d.sprite.destroy();
-        d.shadow.destroy();
-        if (d.vehicleLabel) d.vehicleLabel.destroy();
+        this.enqueueDyingUnit(
+          d.sprite,
+          d.shadow,
+          d.motion,
+          d.vehicleSpec
+            ? groundY - d.vehicleSpec.cruiseOffsetY
+            : d.isR1Hero && d.flying
+              ? groundY - 14
+              : groundY,
+          d.sprite.flipX ? -1 : 1,
+          -1,
+          d.vehicleLabel
+        );
         this.liveDefenders.splice(i, 1);
       }
     }
@@ -13550,6 +14617,15 @@ export class BaseScene extends Phaser.Scene {
       onComplete: () => tag.destroy(),
     });
     audioSystem.playSfx('special');
+    triggerProceduralSpecialBurst(
+      def.motion,
+      def.sprite.x,
+      def.sprite.y - 26,
+      def.customColorHex ?? PALETTE_HEX.GOLD_BRIGHT,
+      PALETTE_HEX.PURE_WHITE,
+      this.battleParticlePool,
+      def.sprite.flipX ? -1 : 1
+    );
 
     if (specialId === 'beam_aoe') {
       const targets = this.liveEnemies.slice(0, 3);
@@ -13672,6 +14748,8 @@ export class BaseScene extends Phaser.Scene {
     this.cleanupUndergroundInvasion();
     this.battleAuraGraphics.clear();
     this.battleHpGraphics.clear();
+    this.bossTelegraphGraphics.clear();
+    this.bossTelegraphText.setVisible(false);
     this.liveJet = null;
     this.liveHeroMech = null;
     this.liveProjectiles = [];
@@ -14536,6 +15614,9 @@ export class BaseScene extends Phaser.Scene {
         this.emitHudState();
       },
     });
+    if (this.simulationPaused && this.moveTween) {
+      this.moveTween.pause();
+    }
   }
 
   private describeRoomStatus(room: RoomInstance): string {
@@ -14592,6 +15673,8 @@ export class BaseScene extends Phaser.Scene {
     const moraleBreakdown = this.getCurrentMoraleBreakdown();
     const manageTechBonuses = this.getManageTechBonuses();
     const personnelSummary = this.personnelSystem.getSummary(this.roomSystem.rooms);
+    // 敵方基地改由獨立場景呈現；我方基地主畫面不再疊加敵基即時建設進度條（保留里程碑警告通訊）
+    this.enemyMirrorHud.setVisible(false);
     this.updateEnemyMirrorHud();
 
     const sentaiSpec = SENTAI_FUSION_CONFIG[this.faction];
@@ -14892,8 +15975,14 @@ export class BaseScene extends Phaser.Scene {
         quitRisk: moraleFx.quitRisk,
         breakdown: moraleBreakdown,
         staffCap: this.getStaffCap(),
-        staffCount: personnelSummary.totalActive,
+        staffCount: this.staffHiringSystem.getTotalHired(),
       },
+      staffHiring: this.staffHiringSystem.getHudSnapshot(
+        this.roomSystem.rooms,
+        econ.funds,
+        econ.bankrupt,
+        manageTechBonuses.staffCapBonus + pHeroTechHud.staffCapBonus
+      ),
       techTree: {
         researchPoints: Math.floor(this.researchPoints),
         rpPerHour: this.getResearchPointsPerHour(),

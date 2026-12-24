@@ -317,6 +317,102 @@ export class PixelParticlePool {
     }
   }
 
+  /** 巨大機甲／怪獸重踏落腳地面塵土粒子（零配置，自動跟隨畫質 particleScale 降級） */
+  public spawnFootstepDust(
+    x: number,
+    y: number,
+    facingDir: number,
+    isGiant = true
+  ): void {
+    const count = this.scaleCount(isGiant ? 6 : 3);
+    if (count <= 0) return;
+    const footSpread = isGiant ? 20 : 8;
+    for (let i = 0; i < count; i += 1) {
+      const s = this.acquireSlot();
+      if (!s) break;
+      const side = i % 2 === 0 ? -1 : 1;
+      const speedX = (isGiant ? 28 : 16) + this.nextRand() * (isGiant ? 48 : 24);
+      s.shape = i === 0 && isGiant ? 'streak' : 'pixel';
+      s.x = x + side * (footSpread * (0.35 + this.nextRand() * 0.65)) - facingDir * 4;
+      s.y = y - 1 - this.nextRand() * 3;
+      s.vx = side * speedX - facingDir * 10;
+      s.vy = -(isGiant ? 18 : 10) - this.nextRand() * (isGiant ? 26 : 14);
+      s.gravity = isGiant ? 95 : 70;
+      s.drag = 0.91;
+      s.lifeMs = (isGiant ? 260 : 180) + this.nextRand() * (isGiant ? 180 : 110);
+      s.maxLifeMs = s.lifeMs;
+      s.size = isGiant ? 3.5 + this.nextRand() * 2 : 2;
+      s.endSize = isGiant ? 1.5 : 1;
+      s.color =
+        i % 3 === 0
+          ? PALETTE_HEX.SILVER_MIST
+          : i % 2 === 0
+            ? PALETTE_HEX.EARTH_LIGHT
+            : PALETTE_HEX.EARTH_MID;
+      s.secondaryColor = PALETTE_HEX.EARTH_DARK;
+      s.alpha = isGiant ? 0.78 : 0.6;
+      s.wobblePhase = 0;
+      s.wobbleAmp = 0;
+      s.pullStrength = 0;
+    }
+  }
+
+  /** 受擊格擋閃光與防禦火花（青白護盾波紋＋彈反火星） */
+  public spawnBlockFlash(
+    x: number,
+    y: number,
+    facingDir: number,
+    isGiant = false
+  ): void {
+    const dir = facingDir >= 0 ? 1 : -1;
+    const shieldX = x + dir * (isGiant ? 22 : 11);
+    const ring = this.acquireSlot();
+    if (ring) {
+      ring.shape = 'ring';
+      ring.x = shieldX;
+      ring.y = y;
+      ring.vx = 0;
+      ring.vy = 0;
+      ring.gravity = 0;
+      ring.drag = 1;
+      ring.lifeMs = isGiant ? 220 : 180;
+      ring.maxLifeMs = ring.lifeMs;
+      ring.size = isGiant ? 8 : 5;
+      ring.endSize = isGiant ? 28 : 18;
+      ring.color = PALETTE_HEX.CYBER_CYAN;
+      ring.secondaryColor = PALETTE_HEX.PURE_WHITE;
+      ring.alpha = 0.95;
+      ring.wobblePhase = 0;
+      ring.wobbleAmp = 0;
+      ring.pullStrength = 0;
+    }
+
+    const sparkCount = this.scaleCount(isGiant ? 6 : 4);
+    for (let i = 0; i < sparkCount; i += 1) {
+      const s = this.acquireSlot();
+      if (!s) break;
+      const spread = (this.nextRand() - 0.5) * 2.4;
+      const speed = (isGiant ? 95 : 70) + this.nextRand() * 85;
+      s.shape = i % 2 === 0 ? 'streak' : 'diamond';
+      s.x = shieldX;
+      s.y = y + (this.nextRand() - 0.5) * 8;
+      s.vx = Math.cos(spread) * speed * dir;
+      s.vy = Math.sin(spread) * speed - 20;
+      s.gravity = 180;
+      s.drag = 0.92;
+      s.lifeMs = 130 + this.nextRand() * 110;
+      s.maxLifeMs = s.lifeMs;
+      s.size = isGiant ? 3 : 2;
+      s.endSize = 1;
+      s.color = i === 0 ? PALETTE_HEX.PURE_WHITE : PALETTE_HEX.CYBER_CYAN;
+      s.secondaryColor = PALETTE_HEX.GOLD_BRIGHT;
+      s.alpha = 0.95;
+      s.wobblePhase = 0;
+      s.wobbleAmp = 0;
+      s.pullStrength = 0;
+    }
+  }
+
   /** 工場偶發焊接火花（帶重力與暖橘亮色） */
   public spawnFactorySparks(x: number, y: number, count = 4): void {
     const scaledCount = this.scaleCount(count);

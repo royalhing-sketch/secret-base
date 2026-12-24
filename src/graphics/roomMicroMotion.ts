@@ -18,12 +18,16 @@ interface RoomMotionNode {
 
 /**
  * 地下設施房間微動態渲染器（單一 Graphics 批次繪製、熱迴圈零配置）：
- * - 司令室／保安室：雷達掃描旋轉（警報時加速並轉紅橘警戒色）
- * - 動力室／輔助動力室：發電機脈衝光暈＋旋轉核心線圈
- * - 保健室／研究室：培養槽上升氣泡（透過對象池粒子）
- * - 司令室／研究室：監控螢幕微閃與掃描線捲動
- * - 格納庫：雙側工業警示燈交替閃爍（警報時加快）
- * - 工場：偶發焊接火花與電弧閃光
+ * - 司令室：雷達掃描旋轉＋雙監控螢幕掃描線＋中央全息指揮桌光暈脈衝
+ * - 保安室：雷達掃描旋轉＋警戒狀態指示燈＋監控牆微閃
+ * - 動力室：發電機脈衝光暈＋旋轉核心線圈
+ * - 輔助動力室：旋轉核心線圈＋蓄電池組間偶發高壓電弧
+ * - 保健室／研究室：培養槽上升氣泡（透過對象池粒子）＋紅十字燈箱微光
+ * - 倉庫／保養所／糧倉：暖色工業燈／檯燈柔和呼吸光暈
+ * - 尋問室：單盞懸吊燈光錐微幅搖曳與偶發閃爍
+ * - 格納庫：雙側工業警示燈交替閃爍＋底層暖色投射燈呼吸
+ * - 工場：熔爐餘溫脈衝＋偶發焊接火花與電弧閃光
+ * - 全室警報狀態（underAlert）：頂部猩紅警戒燈帶脈衝
  */
 export class RoomMicroMotionRenderer {
   private readonly graphics: Phaser.GameObjects.Graphics;
@@ -60,18 +64,6 @@ export class RoomMicroMotionRenderer {
     for (let i = 0; i < rooms.length; i += 1) {
       const room = rooms[i];
       if (!room || room.status !== 'operational') continue;
-      if (
-        room.type !== 'command' &&
-        room.type !== 'security' &&
-        room.type !== 'power' &&
-        room.type !== 'aux_power' &&
-        room.type !== 'medical' &&
-        room.type !== 'research' &&
-        room.type !== 'hangar' &&
-        room.type !== 'factory'
-      ) {
-        continue;
-      }
 
       const x = mapOriginX + room.tx * tw;
       const y = baseOy + room.ty * th;
@@ -176,6 +168,14 @@ export class RoomMicroMotionRenderer {
             PALETTE_HEX.EMERALD_GREEN,
             underAlert
           );
+          // 中央全息指揮桌光暈與掃描環微動態
+          const holoPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.004 + n.phase);
+          const holoX = n.x + n.w * 0.5;
+          const holoY = n.y + n.h - 28;
+          g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.1 + holoPulse * 0.12);
+          g.fillEllipse(holoX, holoY, 26 + holoPulse * 4, 8);
+          g.lineStyle(1, PALETTE_HEX.CYBER_CYAN, 0.35 + holoPulse * 0.35);
+          g.strokeEllipse(holoX, holoY - holoPulse * 3, 22, 6);
           break;
         }
         case 'security': {
@@ -196,6 +196,13 @@ export class RoomMicroMotionRenderer {
             blink ? 0.92 : 0.28
           );
           g.fillRect(n.x + 8, n.y + 8, 4, 4);
+          // 監控牆微弱掃描線
+          const cctvScanY = n.y + 15 + (((nowMs * 0.018 + n.phase * 10) % 20) + 20) % 20;
+          g.fillStyle(
+            underAlert ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.EMERALD_GREEN,
+            0.22
+          );
+          g.fillRect(n.x + 13, cctvScanY, n.w * 0.44, 1.5);
           break;
         }
         case 'power':
@@ -210,6 +217,27 @@ export class RoomMicroMotionRenderer {
             n.phase,
             isAux
           );
+          if (isAux) {
+            // 輔助動力室：左右高壓蓄電池組間偶發放電電弧
+            n.sparkTimerMs -= stepDelta;
+            if (n.sparkTimerMs <= 0) {
+              n.sparkTimerMs = 1100 + this.nextRand() * 1400;
+              n.arcFlashMs = 140;
+            }
+            if (n.arcFlashMs > 0) {
+              n.arcFlashMs = Math.max(0, n.arcFlashMs - stepDelta);
+              const ratio = n.arcFlashMs / 140;
+              const cy = n.y + n.h * 0.47;
+              const j1 = Math.sin(nowMs * 0.07 + n.phase) * 5;
+              const j2 = Math.cos(nowMs * 0.09 + n.phase) * 5;
+              g.lineStyle(1.8, PALETTE_HEX.CYBER_CYAN, 0.75 * ratio);
+              g.lineBetween(n.x + 22, cy - 3, n.x + n.w * 0.38, cy + j1);
+              g.lineBetween(n.x + n.w * 0.38, cy + j1, n.x + n.w * 0.62, cy + j2);
+              g.lineBetween(n.x + n.w * 0.62, cy + j2, n.x + n.w - 22, cy - 2);
+              g.lineStyle(1, PALETTE_HEX.PURE_WHITE, 0.9 * ratio);
+              g.lineBetween(n.x + n.w * 0.38, cy + j1, n.x + n.w * 0.62, cy + j2);
+            }
+          }
           break;
         }
         case 'medical': {
@@ -217,6 +245,10 @@ export class RoomMicroMotionRenderer {
           const tankTop = n.y + n.h * 0.22;
           const tankH = n.h * 0.5;
           this.drawCultureTankGlow(g, tankX, tankTop, 16, tankH, nowMs, n.phase, PALETTE_HEX.EMERALD_GREEN);
+          // 紅十字燈箱柔和心跳微光
+          const crossPulse = 0.08 + 0.08 * Math.sin(nowMs * 0.0032 + n.phase);
+          g.fillStyle(PALETTE_HEX.CRIMSON_RED, crossPulse);
+          g.fillCircle(n.x + n.w * 0.26, n.y + n.h * 0.28, 13);
           n.bubbleTimerMs -= stepDelta;
           if (n.bubbleTimerMs <= 0) {
             n.bubbleTimerMs = 420 + this.nextRand() * 340;
@@ -259,6 +291,10 @@ export class RoomMicroMotionRenderer {
         }
         case 'hangar': {
           this.drawHangarWarningLights(g, n.x, n.y, n.w, n.h, nowMs, n.phase, underAlert);
+          // 格納庫底層仰角暖光微幅呼吸
+          const uplight = 0.07 + 0.06 * Math.sin(nowMs * 0.0028 + n.phase);
+          g.fillStyle(PALETTE_HEX.AMBER_ORANGE, uplight);
+          g.fillCircle(n.x + n.w * 0.5, n.y + n.h - 14, 24);
           break;
         }
         case 'factory': {
@@ -267,7 +303,7 @@ export class RoomMicroMotionRenderer {
           // 微弱爐火餘溫脈衝
           const furnacePulse = 0.14 + 0.09 * Math.sin(nowMs * 0.0055 + n.phase);
           g.fillStyle(PALETTE_HEX.AMBER_ORANGE, furnacePulse);
-          g.fillCircle(n.x + n.w * 0.28, n.y + n.h * 0.62, 9);
+          g.fillCircle(n.x + n.w * 0.28, n.y + n.h * 0.62, 11);
 
           n.sparkTimerMs -= stepDelta;
           if (n.sparkTimerMs <= 0) {
@@ -285,8 +321,48 @@ export class RoomMicroMotionRenderer {
           }
           break;
         }
+        case 'warehouse': {
+          const hum = 0.06 + 0.04 * Math.sin(nowMs * 0.0024 + n.phase);
+          g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, hum);
+          g.fillCircle(n.x + n.w * 0.28, n.y + 13, 14);
+          g.fillCircle(n.x + n.w * 0.74, n.y + 13, 13);
+          break;
+        }
+        case 'rest': {
+          const warmBreath = 0.09 + 0.06 * Math.sin(nowMs * 0.0022 + n.phase);
+          g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, warmBreath);
+          g.fillCircle(n.x + n.w * 0.58, n.y + n.h * 0.5, 18);
+          break;
+        }
+        case 'granary': {
+          const warmGlow = 0.07 + 0.04 * Math.sin(nowMs * 0.0021 + n.phase);
+          g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, warmGlow);
+          g.fillCircle(n.x + n.w * 0.5, n.y + 13, 13);
+          break;
+        }
+        case 'interrogation': {
+          // 單盞懸吊燈微幅搖曳與戲劇性光錐微閃
+          const sway = Math.sin(nowMs * 0.0018 + n.phase) * 3.5;
+          const flicker =
+            Math.sin(nowMs * 0.029 + n.phase * 4.1) * Math.sin(nowMs * 0.008 + n.phase) > 0.82
+              ? 0.05
+              : 0.13;
+          const topX = n.x + n.w * 0.5;
+          const topY = n.y + 19;
+          const botY = n.y + n.h - 9;
+          g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, flicker);
+          g.fillTriangle(topX, topY, topX - 30 + sway, botY, topX + 30 + sway, botY);
+          break;
+        }
         default:
           break;
+      }
+
+      // 警報狀態：運作中房間頂部微弱猩紅警戒脈衝條（不遮擋道具）
+      if (underAlert) {
+        const alertPulse = 0.14 + 0.16 * (0.5 + 0.5 * Math.sin(nowMs * 0.011 + n.phase));
+        g.fillStyle(PALETTE_HEX.CRIMSON_RED, alertPulse);
+        g.fillRect(n.x + 5, n.y + 6, n.w - 10, 3);
       }
     }
   }

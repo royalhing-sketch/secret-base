@@ -3,6 +3,7 @@ import { PALETTE } from './config';
 import { BootScene } from './scenes/BootScene';
 import { BaseScene } from './scenes/BaseScene';
 import { BattleScene } from './scenes/BattleScene';
+import { EnemyBaseScene } from './scenes/EnemyBaseScene';
 import { UIScene } from './scenes/UIScene';
 
 const config: Phaser.Types.Core.GameConfig = {
@@ -18,7 +19,7 @@ const config: Phaser.Types.Core.GameConfig = {
     mode: Phaser.Scale.RESIZE,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [BootScene, BaseScene, BattleScene, UIScene],
+  scene: [BootScene, BaseScene, BattleScene, EnemyBaseScene, UIScene],
 };
 
 export const game = new Phaser.Game(config);

@@ -23,6 +23,14 @@ import {
   ONBOARDING_STEPS,
   type OnboardingStepId,
 } from '../data/missions';
+import {
+  BossPhaseBannerPayload,
+  BossTelegraphPayload,
+  CHAPTER_BOSS_PROFILES,
+  formatBossWeaknesses,
+  getChapterBossProfile,
+  getMonsterBossProfile,
+} from '../data/bossAI';
 // 管理研究科技樹（techTree.ts：12 項，研究抽屜內）——與英雄天賦星盤並存
 import {
   getTechNodeById as getManageTechNodeById,
@@ -115,6 +123,13 @@ import type {
 } from './BaseScene';
 import type { GeologyType, StructureType } from '../systems/mapSystem';
 import type { SurfaceFacilityId, TurretId } from '../data/rooms';
+import {
+  HIRING_ROLE_DEFS,
+  HIRING_ROLE_ORDER,
+  type HiringRoleId,
+  MAX_HIRED_STAFF_CAP,
+  STAFF_CAP_PER_ROOM,
+} from '../systems/staffHiring';
 
 const GEOLOGY_LABELS: Record<GeologyType, string> = {
   soft: '軟土（可挖）',
@@ -134,6 +149,7 @@ const STRUCTURE_LABELS: Record<StructureType, string> = {
 type RightTabId = 'build' | 'surface' | 'research' | 'giants' | 'strategy' | 'manage';
 type BuildSubTabId = 'rooms' | 'defense';
 type ResearchSubTabId = 'tree' | 'legacy';
+type ManageSubTabId = 'hiring' | 'overview';
 type UiFontPreset = 'S' | 'M' | 'L';
 type TopBarTier = 'wide' | 'medium' | 'narrow';
 type SaveOverlayMode = 'save' | 'load';
@@ -216,27 +232,29 @@ const UI_FONT_LABEL_SHORT: Record<UiFontPreset, string> = {
   L: '大',
 };
 const UI_FONT_SCALE: Record<UiFontPreset, number> = {
-  S: 0.95,
-  M: 1.07,
+  S: 0.92,
+  M: 1.0,
   L: 1.18,
 };
 const UI_PANEL_SCALE: Record<UiFontPreset, number> = {
-  S: 0.94,
-  M: 1.04,
-  L: 1.14,
+  S: 0.92,
+  M: 1.0,
+  L: 1.15,
 };
 const UI_OVERLAY_SCALE: Record<UiFontPreset, number> = {
-  S: 0.94,
-  M: 1.02,
-  L: 1.1,
+  S: 0.92,
+  M: 1.0,
+  L: 1.12,
 };
 
 const TOP_BAR_H = 56;
-const BOTTOM_DOCK_H = 46;
-const DRAWER_W = 368;
-const DRAWER_H = 660;
-const CUTSCENE_W = 620;
-const CUTSCENE_H = 112;
+const BOTTOM_DOCK_H = 54;
+const DRAWER_W = 440;
+const DRAWER_H = 780;
+const DRAWER_VIEW_Y = 60;
+const DRAWER_VIEW_H = 708;
+const CUTSCENE_W = 720;
+const CUTSCENE_H = 132;
 
 const BASE_TOOLS: Array<{
   tool: BaseToolMode;
@@ -462,6 +480,7 @@ export class UIScene extends Phaser.Scene {
   private invasionAlarmCommandState = false;
 
   private researchSummaryText!: Phaser.GameObjects.Text;
+  private researchSubTab: ResearchSubTabId = 'tree';
   private researchSubTreeBtn!: Phaser.GameObjects.Rectangle;
   private researchSubTreeTxt!: Phaser.GameObjects.Text;
   private researchSubLegacyBtn!: Phaser.GameObjects.Rectangle;
@@ -476,6 +495,27 @@ export class UIScene extends Phaser.Scene {
   private manageTechUnlockBtnRect!: Phaser.GameObjects.Rectangle;
   private manageTechUnlockBtnText!: Phaser.GameObjects.Text;
   private manageTechBonusesText!: Phaser.GameObjects.Text;
+
+  private manageSubTab: ManageSubTabId = 'hiring';
+  private manageSubHiringBtn!: Phaser.GameObjects.Rectangle;
+  private manageSubHiringTxt!: Phaser.GameObjects.Text;
+  private manageSubOverviewBtn!: Phaser.GameObjects.Rectangle;
+  private manageSubOverviewTxt!: Phaser.GameObjects.Text;
+  private manageHiringContainer!: Phaser.GameObjects.Container;
+  private manageOverviewContainer!: Phaser.GameObjects.Container;
+  private hiringSummaryText!: Phaser.GameObjects.Text;
+  private hiringShortageText!: Phaser.GameObjects.Text;
+  private hiringRoleRows = new Map<
+    HiringRoleId,
+    {
+      titleText: Phaser.GameObjects.Text;
+      costText: Phaser.GameObjects.Text;
+      purposeText: Phaser.GameObjects.Text;
+      hireBtn: Phaser.GameObjects.Rectangle;
+      hireBtnText: Phaser.GameObjects.Text;
+      canHire: boolean;
+    }
+  >();
 
   private moraleSummaryText!: Phaser.GameObjects.Text;
   private moraleBreakdownText!: Phaser.GameObjects.Text;
@@ -492,6 +532,10 @@ export class UIScene extends Phaser.Scene {
   private evilOpsGroup!: Phaser.GameObjects.Container;
 
   private rightPanel!: Phaser.GameObjects.Container;
+  private drawerViewportContainer!: Phaser.GameObjects.Container;
+  private drawerMaskGfx!: Phaser.GameObjects.Graphics;
+  private drawerScrollbarGfx!: Phaser.GameObjects.Graphics;
+  private tabScrollOffsets = new Map<RightTabId, number>();
   private tabContainers = new Map<RightTabId, Phaser.GameObjects.Container>();
   private tabRects = new Map<RightTabId, Phaser.GameObjects.Rectangle>();
   private tabTexts = new Map<RightTabId, Phaser.GameObjects.Text>();
@@ -885,9 +929,25 @@ export class UIScene extends Phaser.Scene {
     const onStinger = (payload: StingerPayload): void => {
       this.playStingerSequence(payload);
     };
+    const onBossPhaseChange = (payload: BossPhaseBannerPayload): void => {
+      this.playWaveWarningBanner({
+        title: `🔥 ${payload.bossName} — ${payload.phaseTitle}`,
+        subtitle: `弱點：${payload.weaknessSummary}（速度與火力強化！）`,
+        level: 'critical',
+      });
+    };
+    const onBossTelegraph = (payload: BossTelegraphPayload): void => {
+      this.playWaveWarningBanner({
+        title: `⚠ ${payload.bossName} 蓄力：【${payload.skillName}】`,
+        subtitle: '弱點連擊／[C]合體／[Y]組合技可立即破招！',
+        level: payload.phase >= 2 ? 'critical' : 'warning',
+      });
+    };
     this.game.events.on('transition:chapter', onChapterTransition);
     this.game.events.on('transition:waveWarning', onWaveWarning);
     this.game.events.on('transition:stinger', onStinger);
+    this.game.events.on('boss:phaseChange', onBossPhaseChange);
+    this.game.events.on('boss:telegraph', onBossTelegraph);
 
     const onKeyDownEsc = (): void => {
       if (this.settingsOverlay?.visible) {
@@ -929,6 +989,8 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('transition:chapter', onChapterTransition);
       this.game.events.off('transition:waveWarning', onWaveWarning);
       this.game.events.off('transition:stinger', onStinger);
+      this.game.events.off('boss:phaseChange', onBossPhaseChange);
+      this.game.events.off('boss:telegraph', onBossTelegraph);
       this.input.keyboard?.off('keydown-ESC', onKeyDownEsc);
       this.clearSpecialTimer();
       this.clearCutsceneQueue();
@@ -1231,8 +1293,11 @@ export class UIScene extends Phaser.Scene {
           obj.setData('baseLetterSpacing', letterSp);
         }
         // 抽屜／對話／彈窗由 container 等比縮放並自適應視窗；頂欄／底欄 1:1 渲染，直接依字體預設縮放字號
-        const nextPx = insideScaledPanel ? Math.round(basePx) : Math.round(basePx * scale);
-        obj.setResolution(1);
+        const minPx = this.fontPreset === 'S' ? 12 : 13;
+        const rawPx = insideScaledPanel ? Math.round(basePx) : Math.round(basePx * scale);
+        const nextPx = Math.max(minPx, rawPx);
+        const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+        obj.setResolution(dpr);
         obj.setFontFamily(UI_FONT_FAMILY);
         obj.setFontStyle(UI_FONT_WEIGHT);
         obj.setFontSize(nextPx);
@@ -1264,7 +1329,7 @@ export class UIScene extends Phaser.Scene {
           obj === this.photoModeBar ||
           obj === this.photoTooltip ||
           obj === this.heroTechTreeOverlay ||
-          obj === this.settingsOverlay ||
+          obj === this.replayOverlay ||
           obj === this.chapterTransContainer ||
           obj === this.waveWarningContainer ||
           obj === this.stingerContainer;
@@ -1293,6 +1358,7 @@ export class UIScene extends Phaser.Scene {
       this.drawerOpen = true;
       this.rightPanel.setVisible(true);
       this.switchRightTab(tab);
+      this.updateDrawerMask();
       if (this.lastHudPayload) {
         this.renderDrawerState(this.lastHudPayload);
       }
@@ -1858,42 +1924,42 @@ export class UIScene extends Phaser.Scene {
     this.applyOperatorPortrait(this.portraitImg, this.currentFaction, 38, 40);
     this.topBarLeftGroup.add(this.portraitImg);
 
-    this.titleText = this.add.text(64, 16, '', {
+    this.titleText = this.add.text(64, 15, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '13.5px',
+      fontSize: '15.5px',
       color: PALETTE.GOLD_BRIGHT,
-      letterSpacing: 0.4,
+      letterSpacing: 0.5,
     }).setOrigin(0, 0.5);
-    this.statusText = this.add.text(64, 38, '', {
+    this.statusText = this.add.text(64, 39, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '13.5px',
+      fontSize: '15px',
       color: PALETTE.PURE_WHITE,
-      letterSpacing: 0.4,
+      letterSpacing: 0.5,
     }).setOrigin(0, 0.5);
     this.topBarLeftGroup.add([this.titleText, this.statusText]);
 
     this.cashflowText = this.add.text(-999, -999, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '13px',
+      fontSize: '14px',
       color: PALETTE.AMBER_ORANGE,
     });
 
-    // 速度按鈕＋快轉 +1 日（立體金屬斜面＋放大點擊區）
+    // 速度按鈕＋快轉 +1 日（立體金屬斜面＋放大點擊區 >=40px）
     SPEED_BUTTONS.forEach((sp, idx) => {
-      const bx = 528 + idx * 31;
-      const rect = this.add.rectangle(bx, 10, 28, 36, PALETTE_HEX.DEEP_NAVY, 1);
+      const bx = 528 + idx * 42;
+      const rect = this.add.rectangle(bx, 8, 38, 40, PALETTE_HEX.DEEP_NAVY, 1);
       rect.setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.game.events.emit('speed:select', sp.mode));
 
-      const txt = this.add.text(bx + 14, 28, sp.label, {
+      const txt = this.add.text(bx + 19, 28, sp.label, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '15.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0.5, 0.5);
@@ -1904,15 +1970,15 @@ export class UIScene extends Phaser.Scene {
       this.speedTexts.set(sp.mode, txt);
     });
 
-    this.skipDayRect = this.add.rectangle(652, 10, 48, 36, PALETTE_HEX.AMBER_ORANGE, 1);
+    this.skipDayRect = this.add.rectangle(696, 8, 60, 40, PALETTE_HEX.AMBER_ORANGE, 1);
     this.skipDayRect.setOrigin(0, 0);
     this.skipDayRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.skipDayRect);
     this.skipDayRect.on('pointerdown', () => this.game.events.emit('time:skipDay'));
-    this.skipDayText = this.add.text(676, 28, '+1日', {
+    this.skipDayText = this.add.text(726, 28, '+1日', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '14px',
+      fontSize: '15.5px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.4,
     }).setOrigin(0.5, 0.5);
@@ -1929,15 +1995,15 @@ export class UIScene extends Phaser.Scene {
     this.topBarRightGroup = this.add.container(0, 0);
     let rx = 0;
     this.topDrawerTabsMeta.forEach((t) => {
-      const r = this.add.rectangle(rx, 10, 50, 36, PALETTE_HEX.SLATE_BLUE, 1);
+      const r = this.add.rectangle(rx, 8, 64, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.toggleDrawerTab(t.id));
-      const txt = this.add.text(rx + 25, 28, t.label, {
+      const txt = this.add.text(rx + 32, 28, t.label, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '15.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.5,
       }).setOrigin(0.5, 0.5);
@@ -1946,17 +2012,17 @@ export class UIScene extends Phaser.Scene {
       this.topBarRightGroup.add(txt);
       this.topDrawerBtnRects.set(t.id, r);
       this.topDrawerBtnTexts.set(t.id, txt);
-      rx += 53;
+      rx += 68;
     });
 
     // 窄螢幕「更多」按鈕（展開常用工具 2×4 大按鈕浮動面板）
-    this.moreBtnContainer = this.add.container(rx, 10);
+    this.moreBtnContainer = this.add.container(rx, 8);
     const moreBtn = this.createDynamicButton(
-      56,
-      38,
+      64,
+      40,
       PALETTE_HEX.DEEP_NAVY,
       '更多',
-      '14px',
+      '15px',
       () => {
         audioSystem.playSfx('click');
         this.moreMenuOpen = !this.moreMenuOpen;
@@ -2223,7 +2289,7 @@ export class UIScene extends Phaser.Scene {
       },
     ];
     utilDefs.forEach((u) => {
-      const r = this.add.rectangle(rx, 10, u.wideW, 36, PALETTE_HEX.DEEP_NAVY, 1);
+      const r = this.add.rectangle(rx, 8, u.wideW, 40, PALETTE_HEX.DEEP_NAVY, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -2243,7 +2309,7 @@ export class UIScene extends Phaser.Scene {
       const t = this.add.text(rx + u.wideW / 2, 28, u.wideLabel, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13.5px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0.5, 0.5);
@@ -2265,25 +2331,25 @@ export class UIScene extends Phaser.Scene {
         wideLabel: u.wideLabel,
         medLabel: u.medLabel,
         narrowLabel: u.narrowLabel,
-        wideW: u.wideW,
-        medW: u.medW,
-        narrowW: u.narrowW,
+        wideW: Math.round(u.wideW * 1.24),
+        medW: Math.round(u.medW * 1.12),
+        narrowW: Math.round(u.narrowW * 1.15),
       });
-      rx += u.wideW + 3;
+      rx += u.wideW + 4;
     });
 
     // 拍照按鈕懸停提示標籤（繁體中文）
-    this.photoTooltip = this.add.container(0, 54).setDepth(9950).setVisible(false);
+    this.photoTooltip = this.add.container(0, 58).setDepth(9950).setVisible(false);
     const tipBg = this.add.graphics();
-    this.drawMetalPanel(tipBg, -155, 0, 310, 26, {
+    this.drawMetalPanel(tipBg, -200, 0, 400, 32, {
       baseColor: PALETTE_HEX.VOID_BLACK,
       alpha: 0.94,
       accentBorder: PALETTE_HEX.ROYAL_PURPLE,
     });
     const tipTxt = this.add
-      .text(0, 13, '📷 拍照模式 [P]：隱藏介面並拍攝基地 PNG 截圖', {
+      .text(0, 16, '📷 拍照模式 [P]：隱藏介面並拍攝基地 PNG 截圖', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '13.5px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
       })
@@ -2292,7 +2358,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * 底部工業金屬工具列＋內凹 LCD 訊息欄（46px 大字；觸控／小螢幕加大按鈕、2×4 拇指網格）
+   * 底部工業金屬工具列＋內凹 LCD 訊息欄（54px 大字高按鈕；觸控／小螢幕加大按鈕、2×4 拇指網格）
    */
   private createBottomToolAndLogDock(): void {
     this.bottomDockBg = this.add.rectangle(
@@ -2312,8 +2378,8 @@ export class UIScene extends Phaser.Scene {
     this.bottomToolGroup = this.add.container(0, 0);
     let tx = 12;
     BASE_TOOLS.forEach((btn) => {
-      const bw = btn.label.length <= 4 ? 68 : 86;
-      const rect = this.add.rectangle(tx, 6, bw, 34, PALETTE_HEX.SLATE_BLUE, 1);
+      const bw = btn.label.length <= 4 ? 76 : 96;
+      const rect = this.add.rectangle(tx, 6, bw, 42, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
@@ -2322,7 +2388,7 @@ export class UIScene extends Phaser.Scene {
       const txt = this.add.text(tx + bw / 2, BOTTOM_DOCK_H / 2, btn.label, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0.5, 0.5);
@@ -2331,7 +2397,7 @@ export class UIScene extends Phaser.Scene {
       this.bottomToolGroup.add(txt);
       this.toolRects.set(btn.tool, rect);
       this.toolTexts.set(btn.tool, txt);
-      tx += bw + 5;
+      tx += bw + 6;
     });
 
     this.bottomLogWellX = tx + 4;
@@ -2342,7 +2408,7 @@ export class UIScene extends Phaser.Scene {
     this.logText = this.add.text(this.bottomLogWellX + 24, BOTTOM_DOCK_H / 2, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '14px',
+      fontSize: '15px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -2351,7 +2417,7 @@ export class UIScene extends Phaser.Scene {
     this.tileInfoText = this.add.text(0, BOTTOM_DOCK_H / 2, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '13.5px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(1, 0.5);
@@ -2379,11 +2445,11 @@ export class UIScene extends Phaser.Scene {
     });
     // 分頁槽分隔凹槽線＋右下角狀態指示燈
     drawerChrome.fillStyle(PALETTE_HEX.VOID_BLACK, 0.85);
-    drawerChrome.fillRect(8, 43, panelW - 16, 2);
+    drawerChrome.fillRect(8, 55, panelW - 16, 2);
     drawerChrome.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.5);
-    drawerChrome.fillRect(8, 45, panelW - 16, 1);
-    this.drawIndicatorLight(drawerChrome, panelW - 28, panelH - 11, PALETTE_HEX.EMERALD_GREEN, true);
-    this.drawIndicatorLight(drawerChrome, panelW - 16, panelH - 11, PALETTE_HEX.CYBER_CYAN, true);
+    drawerChrome.fillRect(8, 57, panelW - 16, 1);
+    this.drawIndicatorLight(drawerChrome, panelW - 28, panelH - 8, PALETTE_HEX.EMERALD_GREEN, true);
+    this.drawIndicatorLight(drawerChrome, panelW - 16, panelH - 8, PALETTE_HEX.CYBER_CYAN, true);
     this.rightPanel.add(drawerChrome);
 
     const tabs: Array<{ id: RightTabId; label: string }> = [
@@ -2396,16 +2462,16 @@ export class UIScene extends Phaser.Scene {
     ];
 
     tabs.forEach((t, idx) => {
-      const bx = 10 + idx * 51;
-      const rect = this.add.rectangle(bx, 11, 47, 28, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 10 + idx * 62;
+      const rect = this.add.rectangle(bx, 12, 58, 40, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => this.switchRightTab(t.id));
 
-      const txt = this.add.text(bx + 24, 25, t.label, {
+      const txt = this.add.text(bx + 29, 32, t.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.5,
       });
@@ -2419,7 +2485,7 @@ export class UIScene extends Phaser.Scene {
     });
 
     // 右上角收合抽屜按鈕
-    const closeDrawer = this.add.rectangle(324, 11, 34, 28, PALETTE_HEX.CRIMSON_RED, 1);
+    const closeDrawer = this.add.rectangle(panelW - 50, 12, 40, 40, PALETTE_HEX.CRIMSON_RED, 1);
     closeDrawer.setOrigin(0, 0);
     closeDrawer.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeDrawer);
@@ -2429,14 +2495,41 @@ export class UIScene extends Phaser.Scene {
       this.registry.set('pointerOverUI', false);
       this.syncTopDrawerButtons();
     });
-    const closeDrawerTxt = this.add.text(341, 25, '✕', {
+    const closeDrawerTxt = this.add.text(panelW - 30, 32, '✕', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14px',
+      fontSize: '16px',
       color: PALETTE.PURE_WHITE,
     }).setOrigin(0.5, 0.5);
     this.rightPanel.add(closeDrawer);
     this.attachButtonBevel(closeDrawer, closeDrawerTxt, this.rightPanel);
     this.rightPanel.add(closeDrawerTxt);
+
+    // 可捲動內容視窗（搭配幾何遮罩與右側捲軸，確保大字體絕不爆版或截斷）
+    this.drawerViewportContainer = this.add.container(0, DRAWER_VIEW_Y);
+    this.rightPanel.add(this.drawerViewportContainer);
+    this.drawerMaskGfx = this.add.graphics().setVisible(false);
+    this.drawerViewportContainer.setMask(this.drawerMaskGfx.createGeometryMask());
+
+    this.drawerScrollbarGfx = this.add.graphics();
+    this.rightPanel.add(this.drawerScrollbarGfx);
+
+    this.input.on(
+      'wheel',
+      (pointer: Phaser.Input.Pointer, _o: Phaser.GameObjects.GameObject[], _dx: number, deltaY: number) => {
+        if (!this.drawerOpen || !this.rightPanel.visible || this.heroTechTreeOverlay?.visible) {
+          return;
+        }
+        const sx = this.rightPanel.scaleX || 1;
+        const sy = this.rightPanel.scaleY || 1;
+        const rx = this.rightPanel.x;
+        const ry = this.rightPanel.y;
+        const rw = DRAWER_W * sx;
+        const rh = DRAWER_H * sy;
+        if (pointer.x >= rx && pointer.x <= rx + rw && pointer.y >= ry && pointer.y <= ry + rh) {
+          this.scrollActiveDrawerBy(deltaY > 0 ? 48 : -48);
+        }
+      }
+    );
 
     this.buildTabBuild();
     this.buildTabSurface();
@@ -2444,6 +2537,73 @@ export class UIScene extends Phaser.Scene {
     this.buildTabManage();
     this.buildTabGiants();
     this.buildTabStrategy();
+  }
+
+  private getActiveDrawerContentHeight(): number {
+    switch (this.activeTab) {
+      case 'build':
+        return this.buildSubTab === 'rooms' ? 776 : 820;
+      case 'surface':
+        return 708;
+      case 'research':
+        return this.researchSubTab === 'tree' ? 758 : 708;
+      case 'manage':
+        return this.manageSubTab === 'hiring' ? 736 : 786;
+      case 'giants':
+        return 734;
+      case 'strategy':
+        return this.evilOpsGroup?.visible ? 836 : 660;
+      default:
+        return DRAWER_VIEW_H;
+    }
+  }
+
+  private updateDrawerMask(): void {
+    if (!this.drawerMaskGfx || !this.rightPanel) return;
+    const sx = this.rightPanel.scaleX || 1;
+    const sy = this.rightPanel.scaleY || 1;
+    const mx = this.rightPanel.x + 4 * sx;
+    const my = this.rightPanel.y + DRAWER_VIEW_Y * sy;
+    const mw = (DRAWER_W - 8) * sx;
+    const mh = DRAWER_VIEW_H * sy;
+    this.drawerMaskGfx.clear();
+    this.drawerMaskGfx.fillStyle(0xffffff, 1);
+    this.drawerMaskGfx.fillRect(mx, my, mw, mh);
+  }
+
+  private applyActiveDrawerScroll(): void {
+    const contentH = this.getActiveDrawerContentHeight();
+    const maxScroll = Math.max(0, contentH - DRAWER_VIEW_H);
+    const prev = this.tabScrollOffsets.get(this.activeTab) ?? 0;
+    const clamped = Phaser.Math.Clamp(prev, 0, maxScroll);
+    this.tabScrollOffsets.set(this.activeTab, clamped);
+
+    const activeContainer = this.tabContainers.get(this.activeTab);
+    if (activeContainer) {
+      activeContainer.setY(-clamped);
+    }
+
+    if (this.drawerScrollbarGfx) {
+      const g = this.drawerScrollbarGfx;
+      g.clear();
+      if (maxScroll > 0) {
+        const trackX = DRAWER_W - 7;
+        const trackY = DRAWER_VIEW_Y + 4;
+        const trackH = DRAWER_VIEW_H - 8;
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.7);
+        g.fillRect(trackX, trackY, 4, trackH);
+        const thumbH = Math.max(36, Math.round((DRAWER_VIEW_H / contentH) * trackH));
+        const thumbY = trackY + Math.round((clamped / maxScroll) * (trackH - thumbH));
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.85);
+        g.fillRect(trackX, thumbY, 4, thumbH);
+      }
+    }
+  }
+
+  private scrollActiveDrawerBy(deltaY: number): void {
+    const cur = this.tabScrollOffsets.get(this.activeTab) ?? 0;
+    this.tabScrollOffsets.set(this.activeTab, cur + deltaY);
+    this.applyActiveDrawerScroll();
   }
 
   private switchRightTab(tab: RightTabId): void {
@@ -2457,6 +2617,7 @@ export class UIScene extends Phaser.Scene {
         this.setCrispTextColor(txt, active ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
       }
     });
+    this.applyActiveDrawerScroll();
     this.syncTopDrawerButtons();
   }
 
@@ -2482,16 +2643,18 @@ export class UIScene extends Phaser.Scene {
         sub === 'defense' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
       );
     }
+    this.tabScrollOffsets.set('build', 0);
+    this.applyActiveDrawerScroll();
     if (sub === 'defense' && this.lastHudState?.defenseSummary) {
       this.renderDefenseTabUI(this.lastHudState.defenseSummary);
     }
   }
 
   private buildTabBuild(): void {
-    const c = this.add.container(0, 48);
+    const c = this.add.container(0, 0);
 
     // 子分頁切換：建造設施 vs 陷阱與保安巡邏管理
-    this.buildSubRoomsBtn = this.add.rectangle(12, 4, 168, 26, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.buildSubRoomsBtn = this.add.rectangle(12, 2, 202, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.buildSubRoomsBtn.setOrigin(0, 0);
     this.buildSubRoomsBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.buildSubRoomsBtn);
@@ -2500,9 +2663,9 @@ export class UIScene extends Phaser.Scene {
       this.switchBuildSubTab('rooms');
     });
     this.buildSubRoomsTxt = this.add
-      .text(96, 17, '🏗 房間與陷阱', {
+      .text(113, 22, '🏗 房間與陷阱', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12.5px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -2510,7 +2673,7 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(this.buildSubRoomsBtn, this.buildSubRoomsTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(this.buildSubRoomsTxt);
 
-    this.buildSubDefenseBtn = this.add.rectangle(188, 4, 168, 26, PALETTE_HEX.SLATE_BLUE, 1);
+    this.buildSubDefenseBtn = this.add.rectangle(222, 2, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
     this.buildSubDefenseBtn.setOrigin(0, 0);
     this.buildSubDefenseBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.buildSubDefenseBtn);
@@ -2519,9 +2682,9 @@ export class UIScene extends Phaser.Scene {
       this.switchBuildSubTab('defense');
     });
     this.buildSubDefenseTxt = this.add
-      .text(272, 17, '🛡 陷阱／巡邏', {
+      .text(323, 22, '🛡 陷阱／巡邏', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12.5px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -2529,12 +2692,12 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(this.buildSubDefenseBtn, this.buildSubDefenseTxt, c, PALETTE_HEX.CRIMSON_RED);
     c.add(this.buildSubDefenseTxt);
 
-    // ===== 子頁 1：12 種地下房間 ＋ 3 種陷阱建造清單 =====
-    this.buildRoomsContainer = this.add.container(0, 34);
+    // ===== 子頁 1：12 種地下房間 ＋ 3 種陷阱建造清單（可捲動） =====
+    this.buildRoomsContainer = this.add.container(0, 48);
     ALL_ROOM_TOOLS.forEach((btn, idx) => {
-      const y = idx * 35;
+      const y = idx * 48;
       const isTrap = btn.tool.startsWith('trap:');
-      const rect = this.add.rectangle(12, y, 344, 31, PALETTE_HEX.SLATE_BLUE, 1);
+      const rect = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
@@ -2546,9 +2709,9 @@ export class UIScene extends Phaser.Scene {
           this.syncTopDrawerButtons();
         }
       });
-      const txt = this.add.text(22, y + 15.5, btn.label, {
+      const txt = this.add.text(24, y + 21, btn.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
@@ -2566,22 +2729,23 @@ export class UIScene extends Phaser.Scene {
     c.add(this.buildRoomsContainer);
 
     // ===== 子頁 2：陷阱補裝／升級 ＋ 保安巡邏路線配置 =====
-    this.buildDefenseContainer = this.add.container(0, 36);
+    this.buildDefenseContainer = this.add.container(0, 48);
     this.buildDefenseContainer.setVisible(false);
 
     const trapHeaderWell = this.add.graphics();
-    this.drawRecessedWell(trapHeaderWell, 12, 0, 344, 42, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(trapHeaderWell, 12, 0, 412, 62, PALETTE_HEX.VOID_BLACK, 0.92, true);
     this.buildDefenseContainer.add(trapHeaderWell);
 
-    this.trapSummaryText = this.add.text(18, 6, '陷阱：0/20｜耗盡：0｜總補裝費：0 萬', {
+    this.trapSummaryText = this.add.text(20, 8, '陷阱：0/20｜耗盡：0｜總補裝費：0 萬', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '11.5px',
+      fontSize: '14px',
       color: PALETTE.GOLD_BRIGHT,
-      lineSpacing: 4,
+      lineSpacing: 6,
+      wordWrap: { width: 396 },
     });
     this.buildDefenseContainer.add(this.trapSummaryText);
 
-    this.rearmAllTrapsBtn = this.add.rectangle(12, 46, 224, 28, PALETTE_HEX.EMERALD_GREEN, 1);
+    this.rearmAllTrapsBtn = this.add.rectangle(12, 68, 266, 40, PALETTE_HEX.EMERALD_GREEN, 1);
     this.rearmAllTrapsBtn.setOrigin(0, 0);
     this.rearmAllTrapsBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.rearmAllTrapsBtn);
@@ -2589,9 +2753,9 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('trap:rearmAll');
     });
     this.rearmAllTrapsTxt = this.add
-      .text(124, 60, '🔧 一鍵補裝全部陷阱', {
+      .text(145, 88, '🔧 一鍵補裝全部陷阱', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -2605,7 +2769,7 @@ export class UIScene extends Phaser.Scene {
     this.buildDefenseContainer.add(this.rearmAllTrapsTxt);
 
     // 陷阱分頁切換（◀ 1/1 ▶）
-    const prevPageBtn = this.add.rectangle(242, 46, 30, 28, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
+    const prevPageBtn = this.add.rectangle(284, 68, 40, 40, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
     prevPageBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(prevPageBtn);
     prevPageBtn.on('pointerdown', () => {
@@ -2618,14 +2782,14 @@ export class UIScene extends Phaser.Scene {
       }
     });
     const prevPageTxt = this.add
-      .text(257, 60, '◀', { fontFamily: UI_FONT_FAMILY, fontSize: '11px', color: PALETTE.PURE_WHITE })
+      .text(304, 88, '◀', { fontFamily: UI_FONT_FAMILY, fontSize: '14px', color: PALETTE.PURE_WHITE })
       .setOrigin(0.5, 0.5);
 
     this.trapPageText = this.add
-      .text(299, 60, '1/1', { fontFamily: UI_FONT_FAMILY, fontSize: '11px', color: PALETTE.SILVER_MIST })
+      .text(354, 88, '1/1', { fontFamily: UI_FONT_FAMILY, fontSize: '14px', color: PALETTE.SILVER_MIST })
       .setOrigin(0.5, 0.5);
 
-    const nextPageBtn = this.add.rectangle(326, 46, 30, 28, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
+    const nextPageBtn = this.add.rectangle(384, 68, 40, 40, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
     nextPageBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(nextPageBtn);
     nextPageBtn.on('pointerdown', () => {
@@ -2640,62 +2804,62 @@ export class UIScene extends Phaser.Scene {
       }
     });
     const nextPageTxt = this.add
-      .text(341, 60, '▶', { fontFamily: UI_FONT_FAMILY, fontSize: '11px', color: PALETTE.PURE_WHITE })
+      .text(404, 88, '▶', { fontFamily: UI_FONT_FAMILY, fontSize: '14px', color: PALETTE.PURE_WHITE })
       .setOrigin(0.5, 0.5);
     this.buildDefenseContainer.add([prevPageBtn, prevPageTxt, this.trapPageText, nextPageBtn, nextPageTxt]);
 
     this.trapEmptyText = this.add.text(
-      18,
-      86,
+      20,
+      124,
       '尚未部署陷阱。\n請切回「房間與陷阱」於地下走廊放置陷阱。\n（提示：亦可用 [R] 修理工具直接點擊陷阱補裝）',
       {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11.5px',
+        fontSize: '14px',
         color: PALETTE.SILVER_MIST,
-        lineSpacing: 6,
-        wordWrap: { width: 332 },
+        lineSpacing: 7,
+        wordWrap: { width: 396 },
       }
     );
     this.buildDefenseContainer.add(this.trapEmptyText);
 
     this.trapRowUis = [];
     for (let i = 0; i < 5; i += 1) {
-      const ry = 80 + i * 38;
+      const ry = 116 + i * 52;
       const rowC = this.add.container(12, ry).setVisible(false);
       const rowBg = this.add
-        .rectangle(0, 0, 344, 34, PALETTE_HEX.DEEP_NAVY, 0.92)
+        .rectangle(0, 0, 412, 46, PALETTE_HEX.DEEP_NAVY, 0.92)
         .setOrigin(0, 0)
         .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.8);
       const infoText = this.add
-        .text(8, 17, '', {
+        .text(10, 23, '', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '11px',
+          fontSize: '13.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0, 0.5);
 
       const rearmBtn = this.add
-        .rectangle(206, 4, 64, 26, PALETTE_HEX.AMBER_ORANGE, 1)
+        .rectangle(244, 3, 78, 40, PALETTE_HEX.AMBER_ORANGE, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(rearmBtn);
       const rearmTxt = this.add
-        .text(238, 17, '補裝', {
+        .text(283, 23, '補裝', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10.5px',
+          fontSize: '13px',
           color: PALETTE.VOID_BLACK,
         })
         .setOrigin(0.5, 0.5);
 
       const upgradeBtn = this.add
-        .rectangle(274, 4, 66, 26, PALETTE_HEX.CYBER_CYAN, 1)
+        .rectangle(328, 3, 78, 40, PALETTE_HEX.CYBER_CYAN, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(upgradeBtn);
       const upgradeTxt = this.add
-        .text(307, 17, '升級', {
+        .text(367, 23, '升級', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10.5px',
+          fontSize: '13px',
           color: PALETTE.VOID_BLACK,
         })
         .setOrigin(0.5, 0.5);
@@ -2723,13 +2887,13 @@ export class UIScene extends Phaser.Scene {
 
     // ===== 下半部：保安巡邏路線設定區 =====
     const patrolHeaderWell = this.add.graphics();
-    this.drawRecessedWell(patrolHeaderWell, 12, 276, 344, 34, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(patrolHeaderWell, 12, 384, 412, 42, PALETTE_HEX.VOID_BLACK, 0.92, true);
     this.buildDefenseContainer.add(patrolHeaderWell);
 
     this.patrolSummaryText = this.add
-      .text(18, 293, '🛡 保安巡邏路線（點擊樓層可自訂跨層巡防）', {
+      .text(20, 405, '🛡 保安巡邏路線（點擊樓層可自訂跨層巡防）', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11.5px',
+        fontSize: '14px',
         color: PALETTE.CYBER_CYAN,
       })
       .setOrigin(0, 0.5);
@@ -2737,31 +2901,31 @@ export class UIScene extends Phaser.Scene {
 
     this.patrolRowUis = [];
     for (let i = 0; i < 3; i += 1) {
-      const py = 316 + i * 82;
+      const py = 434 + i * 110;
       const pC = this.add.container(12, py).setVisible(false);
       const pBg = this.add
-        .rectangle(0, 0, 344, 76, PALETTE_HEX.DEEP_NAVY, 0.92)
+        .rectangle(0, 0, 412, 102, PALETTE_HEX.DEEP_NAVY, 0.92)
         .setOrigin(0, 0)
         .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
-      const titleText = this.add.text(8, 6, '', {
+      const titleText = this.add.text(10, 8, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11.5px',
+        fontSize: '14.5px',
         color: PALETTE.GOLD_BRIGHT,
       });
-      const routeText = this.add.text(8, 24, '', {
+      const routeText = this.add.text(10, 32, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '10.5px',
+        fontSize: '13px',
         color: PALETTE.SILVER_MIST,
       });
       const presetBtn = this.add
-        .rectangle(244, 6, 94, 24, PALETTE_HEX.SLATE_BLUE, 1)
+        .rectangle(296, 8, 108, 36, PALETTE_HEX.SLATE_BLUE, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(presetBtn);
       const presetTxt = this.add
-        .text(291, 18, '切換路線', {
+        .text(350, 26, '切換路線', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10.5px',
+          fontSize: '13.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -2788,16 +2952,16 @@ export class UIScene extends Phaser.Scene {
       pC.add([pBg, titleText, routeText, presetBtn, presetTxt]);
 
       for (let f = 1; f <= 6; f += 1) {
-        const fx = 8 + (f - 1) * 55;
+        const fx = 10 + (f - 1) * 66;
         const fRect = this.add
-          .rectangle(fx, 46, 50, 24, PALETTE_HEX.SLATE_BLUE, 1)
+          .rectangle(fx, 56, 60, 40, PALETTE_HEX.SLATE_BLUE, 1)
           .setOrigin(0, 0)
           .setInteractive({ useHandCursor: true });
         this.bindUiHover(fRect);
         const fTxt = this.add
-          .text(fx + 25, 58, `B${f}`, {
+          .text(fx + 30, 76, `B${f}`, {
             fontFamily: UI_FONT_FAMILY,
-            fontSize: '11px',
+            fontSize: '14px',
             color: PALETTE.PURE_WHITE,
           })
           .setOrigin(0.5, 0.5);
@@ -2818,7 +2982,7 @@ export class UIScene extends Phaser.Scene {
 
     c.add(this.buildDefenseContainer);
 
-    this.rightPanel.add(c);
+    this.drawerViewportContainer.add(c);
     this.tabContainers.set('build', c);
   }
 
@@ -2948,7 +3112,7 @@ export class UIScene extends Phaser.Scene {
    * 地下侵入警報橫幅（紅警閃爍燈＋入侵人數／警戒樓層＋鏡頭定位按鈕）
    */
   private createInvasionAlarmBanner(): void {
-    const w = 540;
+    const w = 640;
     this.invasionAlarmBanner = this.add.container(0, 0);
     this.invasionAlarmBanner.setDepth(9850);
     this.invasionAlarmBanner.setVisible(false);
@@ -2956,31 +3120,31 @@ export class UIScene extends Phaser.Scene {
     this.invasionAlarmBg = this.add.graphics();
     this.redrawInvasionAlarmBg(false);
 
-    this.invasionAlarmLedL = this.add.circle(-w / 2 + 18, 0, 6, PALETTE_HEX.CRIMSON_RED, 1);
-    this.invasionAlarmLedR = this.add.circle(w / 2 - 18, 0, 6, PALETTE_HEX.CRIMSON_RED, 1);
+    this.invasionAlarmLedL = this.add.circle(-w / 2 + 20, 0, 7, PALETTE_HEX.CRIMSON_RED, 1);
+    this.invasionAlarmLedR = this.add.circle(w / 2 - 20, 0, 7, PALETTE_HEX.CRIMSON_RED, 1);
 
     this.invasionAlarmTitleText = this.add
-      .text(-w / 2 + 34, -10, '🚨 地下侵入警報！', {
+      .text(-w / 2 + 38, -13, '🚨 地下侵入警報！', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '16.5px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.5,
       })
       .setOrigin(0, 0.5);
 
     this.invasionAlarmDetailText = this.add
-      .text(-w / 2 + 34, 11, '入侵者：0 名 ｜ 警戒樓層：B1', {
+      .text(-w / 2 + 38, 14, '入侵者：0 名 ｜ 警戒樓層：B1', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '12px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.3,
       })
       .setOrigin(0, 0.5);
 
     this.invasionAlarmCamBtn = this.add
-      .rectangle(w / 2 - 96, 0, 126, 32, PALETTE_HEX.GOLD_BRIGHT, 1)
+      .rectangle(w / 2 - 112, 0, 152, 42, PALETTE_HEX.GOLD_BRIGHT, 1)
       .setOrigin(0.5, 0.5)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.invasionAlarmCamBtn);
@@ -2988,10 +3152,10 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('camera:focusUndergroundInvasion');
     });
     this.invasionAlarmCamTxt = this.add
-      .text(w / 2 - 96, 0, '🎥 定位至 B1', {
+      .text(w / 2 - 112, 0, '🎥 定位至 B1', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '12px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -3015,8 +3179,8 @@ export class UIScene extends Phaser.Scene {
 
   private redrawInvasionAlarmBg(commandBreached: boolean): void {
     if (!this.invasionAlarmBg) return;
-    const w = 540;
-    const h = 54;
+    const w = 640;
+    const h = 68;
     const g = this.invasionAlarmBg;
     g.clear();
     this.drawMetalPanel(g, -w / 2, -h / 2, w, h, {
@@ -3058,17 +3222,17 @@ export class UIScene extends Phaser.Scene {
   }
 
   private buildTabSurface(): void {
-    const c = this.add.container(0, 48);
+    const c = this.add.container(0, 0);
     const summaryWell = this.add.graphics();
-    this.drawRecessedWell(summaryWell, 12, 2, 344, 58, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(summaryWell, 12, 2, 412, 76, PALETTE_HEX.VOID_BLACK, 0.92, true);
     c.add(summaryWell);
     this.surfaceSummaryText = this.add.text(20, 10, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.EMERALD_GREEN,
-      lineSpacing: 8,
+      lineSpacing: 7,
       letterSpacing: 0.4,
-      wordWrap: { width: 328 },
+      wordWrap: { width: 396 },
     });
     c.add(this.surfaceSummaryText);
 
@@ -3080,15 +3244,15 @@ export class UIScene extends Phaser.Scene {
       { id: 'onsen', label: '建 溫泉   (10萬萬｜第3關解鎖)' },
     ];
     surfaceBtns.forEach((b, idx) => {
-      const y = 68 + idx * 36;
-      const r = this.add.rectangle(12, y, 344, 32, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = 86 + idx * 48;
+      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('facility:buildSurface', b.id));
-      const txt = this.add.text(22, y + 16, b.label, {
+      const txt = this.add.text(24, y + 21, b.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
@@ -3097,14 +3261,14 @@ export class UIScene extends Phaser.Scene {
       c.add(txt);
     });
 
-    const delSurf = this.add.rectangle(12, 252, 344, 32, PALETTE_HEX.ROCK_DARK, 1);
+    const delSurf = this.add.rectangle(12, 330, 412, 42, PALETTE_HEX.ROCK_DARK, 1);
     delSurf.setOrigin(0, 0);
     delSurf.setInteractive({ useHandCursor: true });
     this.bindUiHover(delSurf);
     delSurf.on('pointerdown', () => this.game.events.emit('facility:demolishSurface'));
-    const delSurfTxt = this.add.text(22, 268, '拆除最後一座地上偽裝設施', {
+    const delSurfTxt = this.add.text(24, 351, '拆除最後一座地上偽裝設施', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -3113,9 +3277,9 @@ export class UIScene extends Phaser.Scene {
     c.add(delSurfTxt);
 
     c.add(
-      this.add.text(14, 296, '防禦砲台（上限 10 座）', {
+      this.add.text(14, 384, '防禦砲台（上限 10 座）', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15.5px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.5,
       })
@@ -3129,15 +3293,15 @@ export class UIScene extends Phaser.Scene {
       { id: 'shield', label: '建 防護場   (4000萬｜減傷)' },
     ];
     turretBtns.forEach((b, idx) => {
-      const y = 320 + idx * 36;
-      const r = this.add.rectangle(12, y, 344, 32, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = 412 + idx * 48;
+      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('facility:buildTurret', b.id));
-      const txt = this.add.text(22, y + 16, b.label, {
+      const txt = this.add.text(24, y + 21, b.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
@@ -3146,14 +3310,14 @@ export class UIScene extends Phaser.Scene {
       c.add(txt);
     });
 
-    const delTur = this.add.rectangle(12, 504, 344, 32, PALETTE_HEX.ROCK_DARK, 1);
+    const delTur = this.add.rectangle(12, 656, 412, 42, PALETTE_HEX.ROCK_DARK, 1);
     delTur.setOrigin(0, 0);
     delTur.setInteractive({ useHandCursor: true });
     this.bindUiHover(delTur);
     delTur.on('pointerdown', () => this.game.events.emit('facility:demolishTurret'));
-    const delTurTxt = this.add.text(22, 520, '拆除最後一座砲台', {
+    const delTurTxt = this.add.text(24, 677, '拆除最後一座砲台', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -3161,11 +3325,12 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(delTur, delTurTxt, c, PALETTE_HEX.CRIMSON_RED);
     c.add(delTurTxt);
 
-    this.rightPanel.add(c);
+    this.drawerViewportContainer.add(c);
     this.tabContainers.set('surface', c);
   }
 
   private switchResearchSubTab(sub: ResearchSubTabId): void {
+    this.researchSubTab = sub;
     if (this.manageTechTreeContainer) this.manageTechTreeContainer.setVisible(sub === 'tree');
     if (this.legacyResearchContainer) this.legacyResearchContainer.setVisible(sub === 'legacy');
     if (this.researchSubTreeBtn && this.researchSubLegacyBtn) {
@@ -3173,32 +3338,40 @@ export class UIScene extends Phaser.Scene {
         sub === 'tree' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
         1
       );
-      this.researchSubTreeTxt.setColor(sub === 'tree' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+      this.setCrispTextColor(
+        this.researchSubTreeTxt,
+        sub === 'tree' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
       this.researchSubLegacyBtn.setFillStyle(
         sub === 'legacy' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
         1
       );
-      this.researchSubLegacyTxt.setColor(sub === 'legacy' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+      this.setCrispTextColor(
+        this.researchSubLegacyTxt,
+        sub === 'legacy' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
     }
+    this.tabScrollOffsets.set('research', 0);
+    this.applyActiveDrawerScroll();
   }
 
   private buildTabResearch(): void {
-    const c = this.add.container(0, 48);
+    const c = this.add.container(0, 0);
     const summaryWell = this.add.graphics();
-    this.drawRecessedWell(summaryWell, 12, 2, 344, 98, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(summaryWell, 12, 2, 412, 124, PALETTE_HEX.VOID_BLACK, 0.92, true);
     c.add(summaryWell);
     this.researchSummaryText = this.add.text(20, 10, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '13.5px',
       color: PALETTE.CYBER_CYAN,
-      lineSpacing: 7,
+      lineSpacing: 6,
       letterSpacing: 0.3,
-      wordWrap: { width: 328 },
+      wordWrap: { width: 396 },
     });
     c.add(this.researchSummaryText);
 
     // 子分頁切換：科技樹 vs 傳統項目與工場生產
-    this.researchSubTreeBtn = this.add.rectangle(12, 104, 168, 24, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.researchSubTreeBtn = this.add.rectangle(12, 134, 202, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.researchSubTreeBtn.setOrigin(0, 0);
     this.researchSubTreeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.researchSubTreeBtn);
@@ -3207,9 +3380,9 @@ export class UIScene extends Phaser.Scene {
       this.switchResearchSubTab('tree');
     });
     this.researchSubTreeTxt = this.add
-      .text(96, 116, '🌳 研究科技樹', {
+      .text(113, 154, '🌳 研究科技樹', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12.5px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -3217,7 +3390,7 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(this.researchSubTreeBtn, this.researchSubTreeTxt, c, PALETTE_HEX.CYBER_CYAN);
     c.add(this.researchSubTreeTxt);
 
-    this.researchSubLegacyBtn = this.add.rectangle(188, 104, 168, 24, PALETTE_HEX.SLATE_BLUE, 1);
+    this.researchSubLegacyBtn = this.add.rectangle(222, 134, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
     this.researchSubLegacyBtn.setOrigin(0, 0);
     this.researchSubLegacyBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.researchSubLegacyBtn);
@@ -3226,9 +3399,9 @@ export class UIScene extends Phaser.Scene {
       this.switchResearchSubTab('legacy');
     });
     this.researchSubLegacyTxt = this.add
-      .text(272, 116, '🔬 專項研究／生產', {
+      .text(323, 154, '🔬 專項研究／生產', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12.5px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -3237,16 +3410,16 @@ export class UIScene extends Phaser.Scene {
     c.add(this.researchSubLegacyTxt);
 
     // ===== 子頁 1：可視化科技樹（兵器／防禦／經營 × 4 階） =====
-    this.manageTechTreeContainer = this.add.container(0, 132);
-    const colXs = [10, 109, 208];
-    const colW = 92;
+    this.manageTechTreeContainer = this.add.container(0, 182);
+    const colXs = [12, 153, 294];
+    const colW = 130;
 
     MANAGE_TECH_BRANCHES.forEach((branch, colIdx) => {
-      const cx = colXs[colIdx] ?? 10;
+      const cx = colXs[colIdx] ?? 12;
       const hdr = this.add
-        .text(cx + colW / 2, 7, branch.name, {
-          fontFamily: 'monospace',
-          fontSize: '10px',
+        .text(cx + colW / 2, 10, branch.name, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
           color: branch.accentCss,
         })
         .setOrigin(0.5, 0.5);
@@ -3258,9 +3431,9 @@ export class UIScene extends Phaser.Scene {
 
     MANAGE_TECH_TREE_NODES.forEach((node) => {
       const colIdx = MANAGE_TECH_BRANCHES.findIndex((b) => b.id === node.branch);
-      const x = colXs[colIdx] ?? 10;
-      const y = 18 + (node.tier - 1) * 48;
-      const rect = this.add.rectangle(x, y, colW, 38, PALETTE_HEX.DEEP_NAVY, 1);
+      const x = colXs[colIdx] ?? 12;
+      const y = 26 + (node.tier - 1) * 64;
+      const rect = this.add.rectangle(x, y, colW, 52, PALETTE_HEX.DEEP_NAVY, 1);
       rect.setOrigin(0, 0);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.9);
       rect.setInteractive({ useHandCursor: true });
@@ -3278,12 +3451,12 @@ export class UIScene extends Phaser.Scene {
       });
 
       const txt = this.add
-        .text(x + colW / 2, y + 19, `🔒 ${node.shortName}\n${node.rpCost}RP/${node.fundsCost}萬`, {
-          fontFamily: 'monospace',
-          fontSize: '9px',
+        .text(x + colW / 2, y + 26, `🔒 ${node.shortName}\n${node.rpCost}RP/${node.fundsCost}萬`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '13px',
           color: PALETTE.SILVER_MIST,
           align: 'center',
-          lineSpacing: 2,
+          lineSpacing: 4,
         })
         .setOrigin(0.5, 0.5);
 
@@ -3293,19 +3466,19 @@ export class UIScene extends Phaser.Scene {
     });
 
     const detailWell = this.add.graphics();
-    this.drawRecessedWell(detailWell, 10, 210, 292, 126, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.drawRecessedWell(detailWell, 12, 284, 412, 146, PALETTE_HEX.VOID_BLACK, 0.94, true);
     this.manageTechTreeContainer.add(detailWell);
 
-    this.manageTechDetailText = this.add.text(16, 215, '', {
-      fontFamily: 'monospace',
-      fontSize: '10px',
+    this.manageTechDetailText = this.add.text(20, 292, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
       color: PALETTE.PURE_WHITE,
-      wordWrap: { width: 280 },
-      lineSpacing: 4,
+      wordWrap: { width: 396 },
+      lineSpacing: 5,
     });
     this.manageTechTreeContainer.add(this.manageTechDetailText);
 
-    this.manageTechUnlockBtnRect = this.add.rectangle(10, 342, 292, 26, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.manageTechUnlockBtnRect = this.add.rectangle(12, 438, 412, 42, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.manageTechUnlockBtnRect.setOrigin(0, 0);
     this.manageTechUnlockBtnRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.manageTechUnlockBtnRect);
@@ -3313,9 +3486,9 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('manage-tech:unlock', this.selectedManageTechNodeId);
     });
     this.manageTechUnlockBtnText = this.add
-      .text(156, 355, '解鎖選定科技', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(218, 459, '解鎖選定科技', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -3329,23 +3502,23 @@ export class UIScene extends Phaser.Scene {
     this.manageTechTreeContainer.add(this.manageTechUnlockBtnText);
 
     const bonusWell = this.add.graphics();
-    this.drawRecessedWell(bonusWell, 10, 374, 292, 50, PALETTE_HEX.VOID_BLACK, 0.9, false);
+    this.drawRecessedWell(bonusWell, 12, 488, 412, 80, PALETTE_HEX.VOID_BLACK, 0.9, false);
     this.manageTechTreeContainer.add(bonusWell);
-    this.manageTechBonusesText = this.add.text(16, 378, '', {
-      fontFamily: 'monospace',
-      fontSize: '9px',
+    this.manageTechBonusesText = this.add.text(20, 496, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13px',
       color: PALETTE.EMERALD_GREEN,
-      lineSpacing: 4,
-      wordWrap: { width: 280 },
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
     });
     this.manageTechTreeContainer.add(this.manageTechBonusesText);
     c.add(this.manageTechTreeContainer);
 
     // ===== 子頁 2：傳統專項研究與工場生產排程（保留原有功能） =====
-    this.legacyResearchContainer = this.add.container(0, 132);
+    this.legacyResearchContainer = this.add.container(0, 182);
     RESEARCH_CATALOG.forEach((p, idx) => {
-      const y = idx * 34;
-      const r = this.add.rectangle(12, y, 344, 30, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = idx * 48;
+      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -3353,9 +3526,9 @@ export class UIScene extends Phaser.Scene {
       if (idx === 0) {
         this.firstResearchBtnRect = r;
       }
-      const txt = this.add.text(20, y + 15, `研發 ${p.name} (${p.requiredDoctors}博/${p.cost}萬)`, {
+      const txt = this.add.text(22, y + 21, `研發 ${p.name} (${p.requiredDoctors}博/${p.cost}萬)`, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12.5px',
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.3,
       }).setOrigin(0, 0.5);
@@ -3364,11 +3537,11 @@ export class UIScene extends Phaser.Scene {
       this.legacyResearchContainer.add(txt);
     });
 
-    const prodHeaderY = RESEARCH_CATALOG.length * 34 + 8;
+    const prodHeaderY = RESEARCH_CATALOG.length * 48 + 10;
     this.legacyResearchContainer.add(
       this.add.text(14, prodHeaderY, '工場生產排程（每間輔助動力室 -2h）', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.4,
       })
@@ -3380,15 +3553,15 @@ export class UIScene extends Phaser.Scene {
       { id: 'merch_auto', label: '排程 陣營原創商品 (補貨至倉庫)' },
     ];
     prodBtns.forEach((b, idx) => {
-      const y = prodHeaderY + 24 + idx * 36;
-      const r = this.add.rectangle(12, y, 344, 32, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = prodHeaderY + 28 + idx * 48;
+      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('production:enqueue', b.id));
-      const txt = this.add.text(22, y + 16, b.label, {
+      const txt = this.add.text(22, y + 21, b.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
@@ -3399,80 +3572,273 @@ export class UIScene extends Phaser.Scene {
     c.add(this.legacyResearchContainer);
 
     this.switchResearchSubTab('tree');
-    this.rightPanel.add(c);
+    this.drawerViewportContainer.add(c);
     this.tabContainers.set('research', c);
   }
 
+  private switchManageSubTab(sub: ManageSubTabId): void {
+    this.manageSubTab = sub;
+    if (this.manageHiringContainer) this.manageHiringContainer.setVisible(sub === 'hiring');
+    if (this.manageOverviewContainer) this.manageOverviewContainer.setVisible(sub === 'overview');
+    if (this.manageSubHiringBtn && this.manageSubOverviewBtn) {
+      this.manageSubHiringBtn.setFillStyle(
+        sub === 'hiring' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      this.setCrispTextColor(
+        this.manageSubHiringTxt,
+        sub === 'hiring' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
+      this.manageSubOverviewBtn.setFillStyle(
+        sub === 'overview' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      this.setCrispTextColor(
+        this.manageSubOverviewTxt,
+        sub === 'overview' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
+    }
+    this.tabScrollOffsets.set('manage', 0);
+    this.applyActiveDrawerScroll();
+  }
+
   private buildTabManage(): void {
-    const c = this.add.container(0, 40);
+    const c = this.add.container(0, 0);
 
-    // ===== 1. 人員士氣儀表與因素拆解 =====
+    // 管理子分頁切換：人員聘用 vs 士氣與帳簿
+    this.manageSubHiringBtn = this.add.rectangle(12, 2, 202, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.manageSubHiringBtn.setOrigin(0, 0);
+    this.manageSubHiringBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.manageSubHiringBtn);
+    this.manageSubHiringBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.switchManageSubTab('hiring');
+    });
+    this.manageSubHiringTxt = this.add
+      .text(113, 22, '👥 人員聘用', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '15px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add(this.manageSubHiringBtn);
+    this.attachButtonBevel(
+      this.manageSubHiringBtn,
+      this.manageSubHiringTxt,
+      c,
+      PALETTE_HEX.CYBER_CYAN
+    );
+    c.add(this.manageSubHiringTxt);
+
+    this.manageSubOverviewBtn = this.add.rectangle(222, 2, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    this.manageSubOverviewBtn.setOrigin(0, 0);
+    this.manageSubOverviewBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.manageSubOverviewBtn);
+    this.manageSubOverviewBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.switchManageSubTab('overview');
+    });
+    this.manageSubOverviewTxt = this.add
+      .text(323, 22, '📊 士氣與帳簿', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '15px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add(this.manageSubOverviewBtn);
+    this.attachButtonBevel(
+      this.manageSubOverviewBtn,
+      this.manageSubOverviewTxt,
+      c,
+      PALETTE_HEX.GOLD_BRIGHT
+    );
+    c.add(this.manageSubOverviewTxt);
+
+    // ===== 子頁 1：人員聘用介面（全繁體中文・香港用語，沿用 uifix 大字體尺寸） =====
+    this.manageHiringContainer = this.add.container(0, 48);
+    const hireSummaryWell = this.add.graphics();
+    this.drawRecessedWell(hireSummaryWell, 12, 0, 412, 98, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageHiringContainer.add(hireSummaryWell);
+
+    this.hiringSummaryText = this.add.text(20, 8, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontStyle: UI_FONT_WEIGHT,
+      fontSize: '13.5px',
+      color: PALETTE.GOLD_BRIGHT,
+      lineSpacing: 6,
+      wordWrap: { width: 396 },
+    });
+    this.manageHiringContainer.add(this.hiringSummaryText);
+
+    this.hiringRoleRows.clear();
+    HIRING_ROLE_ORDER.forEach((roleId, idx) => {
+      const def = HIRING_ROLE_DEFS[roleId];
+      const ry = 106 + idx * 82;
+      const rowC = this.add.container(12, ry);
+      const rowBg = this.add
+        .rectangle(0, 0, 412, 76, PALETTE_HEX.DEEP_NAVY, 0.94)
+        .setOrigin(0, 0)
+        .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
+
+      const titleText = this.add.text(10, 8, `${def.name}  現有 0 人（需求 0）`, {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.PURE_WHITE,
+      });
+
+      const costText = this.add.text(
+        10,
+        31,
+        `聘用費 ${def.hireCost.toLocaleString()}萬 ｜ 日薪 ${def.dailySalary}萬`,
+        {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '13.5px',
+          color: PALETTE.CYBER_CYAN,
+        }
+      );
+
+      const purposeText = this.add.text(10, 52, def.purpose, {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '13px',
+        color: PALETTE.SILVER_MIST,
+        wordWrap: { width: 278 },
+      });
+
+      const hireBtn = this.add
+        .rectangle(296, 18, 108, 40, PALETTE_HEX.GOLD_BRIGHT, 1)
+        .setOrigin(0, 0)
+        .setInteractive({ useHandCursor: true });
+      this.bindUiHover(hireBtn);
+
+      const hireBtnText = this.add
+        .text(350, 38, `聘用 ${def.hireCost}萬`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '13.5px',
+          color: PALETTE.VOID_BLACK,
+          align: 'center',
+        })
+        .setOrigin(0.5, 0.5);
+
+      const rowEntry = {
+        titleText,
+        costText,
+        purposeText,
+        hireBtn,
+        hireBtnText,
+        canHire: true,
+      };
+      hireBtn.on('pointerdown', () => {
+        if (!rowEntry.canHire) return;
+        this.game.events.emit('staff:hire', roleId);
+      });
+
+      rowC.add([rowBg, titleText, costText, purposeText, hireBtn]);
+      this.attachButtonBevel(hireBtn, hireBtnText, rowC, PALETTE_HEX.CYBER_CYAN);
+      rowC.add(hireBtnText);
+      this.manageHiringContainer.add(rowC);
+      this.hiringRoleRows.set(roleId, rowEntry);
+    });
+
+    const shortageWell = this.add.graphics();
+    this.drawRecessedWell(shortageWell, 12, 602, 412, 74, PALETTE_HEX.VOID_BLACK, 0.92, false);
+    this.manageHiringContainer.add(shortageWell);
+
+    this.hiringShortageText = this.add.text(20, 610, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13px',
+      color: PALETTE.EMERALD_GREEN,
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
+    });
+    this.manageHiringContainer.add(this.hiringShortageText);
+    c.add(this.manageHiringContainer);
+
+    // ===== 子頁 2：士氣儀表、商品經濟與每日收支總帳 =====
+    this.manageOverviewContainer = this.add.container(0, 48);
+
+    // 1. 人員士氣儀表與因素拆解
     const moraleWell = this.add.graphics();
-    this.drawRecessedWell(moraleWell, 10, 1, 292, 138, PALETTE_HEX.VOID_BLACK, 0.94, true);
-    c.add(moraleWell);
+    this.drawRecessedWell(moraleWell, 12, 2, 412, 188, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageOverviewContainer.add(moraleWell);
 
-    this.moraleSummaryText = this.add.text(16, 5, '', {
-      fontFamily: 'monospace',
-      fontSize: '10px',
+    this.moraleSummaryText = this.add.text(20, 8, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '15px',
       color: PALETTE.GOLD_BRIGHT,
     });
-    c.add(this.moraleSummaryText);
+    this.manageOverviewContainer.add(this.moraleSummaryText);
 
     this.moraleBarGraphics = this.add.graphics();
-    c.add(this.moraleBarGraphics);
+    this.manageOverviewContainer.add(this.moraleBarGraphics);
 
-    this.moraleBreakdownText = this.add.text(16, 36, '', {
-      fontFamily: 'monospace',
-      fontSize: '10px',
+    this.moraleBreakdownText = this.add.text(20, 48, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
       color: PALETTE.PURE_WHITE,
-      lineSpacing: 3,
+      lineSpacing: 6,
+      wordWrap: { width: 396 },
     });
-    c.add(this.moraleBreakdownText);
+    this.manageOverviewContainer.add(this.moraleBreakdownText);
 
-    const restQuickBtn = this.add.rectangle(10, 143, 142, 22, PALETTE_HEX.SLATE_BLUE, 1);
+    const restQuickBtn = this.add.rectangle(12, 198, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
     restQuickBtn.setOrigin(0, 0);
     restQuickBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(restQuickBtn);
     restQuickBtn.on('pointerdown', () => this.game.events.emit('personnel:rest'));
     const restQuickTxt = this.add
-      .text(81, 154, '休整降反逆 (+8士氣)', {
-        fontFamily: 'monospace',
-        fontSize: '10px',
+      .text(113, 218, '休整降反逆 (+8士氣)', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
-    c.add(restQuickBtn);
-    this.attachButtonBevel(restQuickBtn, restQuickTxt, c, PALETTE_HEX.CYBER_CYAN);
-    c.add(restQuickTxt);
+    this.manageOverviewContainer.add(restQuickBtn);
+    this.attachButtonBevel(
+      restQuickBtn,
+      restQuickTxt,
+      this.manageOverviewContainer,
+      PALETTE_HEX.CYBER_CYAN
+    );
+    this.manageOverviewContainer.add(restQuickTxt);
 
-    const bonusBtn = this.add.rectangle(158, 143, 144, 22, PALETTE_HEX.EMERALD_GREEN, 1);
+    const bonusBtn = this.add.rectangle(222, 198, 202, 40, PALETTE_HEX.EMERALD_GREEN, 1);
     bonusBtn.setOrigin(0, 0);
     bonusBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(bonusBtn);
     bonusBtn.on('pointerdown', () => this.game.events.emit('morale:bonus'));
     const bonusTxt = this.add
-      .text(230, 154, '發放獎金 +15 (-500萬)', {
-        fontFamily: 'monospace',
-        fontSize: '10px',
+      .text(323, 218, '發放獎金 +15 (-500萬)', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
-    c.add(bonusBtn);
-    this.attachButtonBevel(bonusBtn, bonusTxt, c, PALETTE_HEX.GOLD_BRIGHT);
-    c.add(bonusTxt);
+    this.manageOverviewContainer.add(bonusBtn);
+    this.attachButtonBevel(
+      bonusBtn,
+      bonusTxt,
+      this.manageOverviewContainer,
+      PALETTE_HEX.GOLD_BRIGHT
+    );
+    this.manageOverviewContainer.add(bonusTxt);
 
-    // ===== 2. 商品經濟、定價策略與地上設施升級 =====
+    // 2. 商品經濟、定價策略與地上設施升級
     const econWell = this.add.graphics();
-    this.drawRecessedWell(econWell, 10, 171, 292, 52, PALETTE_HEX.VOID_BLACK, 0.92, true);
-    c.add(econWell);
+    this.drawRecessedWell(econWell, 12, 246, 412, 88, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.manageOverviewContainer.add(econWell);
 
-    this.economyMarketText = this.add.text(16, 175, '', {
-      fontFamily: 'monospace',
-      fontSize: '10px',
+    this.economyMarketText = this.add.text(20, 254, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
       color: PALETTE.EMERALD_GREEN,
-      lineSpacing: 3,
+      lineSpacing: 6,
+      wordWrap: { width: 396 },
     });
-    c.add(this.economyMarketText);
+    this.manageOverviewContainer.add(this.economyMarketText);
 
     const pricingModes: Array<{ mode: PricingMode; label: string }> = [
       { mode: 'discount', label: '薄利多銷' },
@@ -3480,30 +3846,30 @@ export class UIScene extends Phaser.Scene {
       { mode: 'premium', label: '高價精品' },
     ];
     pricingModes.forEach((pm, idx) => {
-      const bx = 10 + idx * 99;
-      const r = this.add.rectangle(bx, 227, 94, 22, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 12 + idx * 140;
+      const r = this.add.rectangle(bx, 342, 132, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('economy:setPricing', pm.mode));
       const t = this.add
-        .text(bx + 47, 238, pm.label, {
-          fontFamily: 'monospace',
-          fontSize: '10px',
+        .text(bx + 66, 362, pm.label, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
-      c.add(r);
-      this.attachButtonBevel(r, t, c, PALETTE_HEX.GOLD_BRIGHT);
-      c.add(t);
+      this.manageOverviewContainer.add(r);
+      this.attachButtonBevel(r, t, this.manageOverviewContainer, PALETTE_HEX.GOLD_BRIGHT);
+      this.manageOverviewContainer.add(t);
       this.pricingBtnRects.set(pm.mode, r);
       this.pricingBtnTexts.set(pm.mode, t);
     });
 
-    c.add(
-      this.add.text(12, 254, '地上偽裝設施升級（每級收益與帶貨 +35%）', {
-        fontFamily: 'monospace',
-        fontSize: '9px',
+    this.manageOverviewContainer.add(
+      this.add.text(14, 392, '地上偽裝設施升級（每級收益與帶貨 +35%）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
         color: PALETTE.GOLD_BRIGHT,
       })
     );
@@ -3516,56 +3882,58 @@ export class UIScene extends Phaser.Scene {
       { id: 'broadcast', label: '廣播' },
     ];
     upgradeSpecs.forEach((sp, idx) => {
-      const bx = 10 + idx * 59;
-      const r = this.add.rectangle(bx, 269, 56, 34, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 12 + idx * 84;
+      const r = this.add.rectangle(bx, 418, 76, 52, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('economy:upgradeSurface', sp.id));
       const t = this.add
-        .text(bx + 28, 286, `${sp.label}\nLv1`, {
-          fontFamily: 'monospace',
-          fontSize: '9px',
+        .text(bx + 38, 444, `${sp.label}\nLv1`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '13px',
           color: PALETTE.PURE_WHITE,
           align: 'center',
-          lineSpacing: 2,
+          lineSpacing: 4,
         })
         .setOrigin(0.5, 0.5);
-      c.add(r);
-      this.attachButtonBevel(r, t, c, PALETTE_HEX.EMERALD_GREEN);
-      c.add(t);
+      this.manageOverviewContainer.add(r);
+      this.attachButtonBevel(r, t, this.manageOverviewContainer, PALETTE_HEX.EMERALD_GREEN);
+      this.manageOverviewContainer.add(t);
       this.surfaceUpgradeTexts.set(sp.id, t);
     });
 
     // ===== 3. 每日收支總帳（Daily Ledger） =====
-    c.add(
-      this.add.text(12, 309, '📒 每日收支總帳（單位：萬元）', {
-        fontFamily: 'monospace',
-        fontSize: '10px',
+    this.manageOverviewContainer.add(
+      this.add.text(14, 480, '📒 每日收支總帳（單位：萬元）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
       })
     );
     const ledgerWell = this.add.graphics();
-    this.drawRecessedWell(ledgerWell, 10, 325, 292, 192, PALETTE_HEX.VOID_BLACK, 0.94, true);
-    c.add(ledgerWell);
+    this.drawRecessedWell(ledgerWell, 12, 506, 412, 220, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageOverviewContainer.add(ledgerWell);
 
-    this.ledgerText = this.add.text(16, 330, '', {
-      fontFamily: 'monospace',
-      fontSize: '9px',
+    this.ledgerText = this.add.text(20, 514, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13px',
       color: PALETTE.PURE_WHITE,
-      lineSpacing: 4,
-      wordWrap: { width: 280 },
+      lineSpacing: 6,
+      wordWrap: { width: 396 },
     });
-    c.add(this.ledgerText);
+    this.manageOverviewContainer.add(this.ledgerText);
+    c.add(this.manageOverviewContainer);
 
-    this.rightPanel.add(c);
+    this.switchManageSubTab(this.manageSubTab);
+    this.drawerViewportContainer.add(c);
     this.tabContainers.set('manage', c);
   }
 
   private renderManageTechTreeUI(state: HudStatePayload): void {
     const unlockedSet = new Set(state.techTree.unlockedIds);
-    const colXs = [10, 109, 208];
-    const colW = 92;
+    const colXs = [12, 153, 294];
+    const colW = 130;
 
     if (this.manageTechTreeLinesGraphics) {
       const g = this.manageTechTreeLinesGraphics;
@@ -3573,9 +3941,9 @@ export class UIScene extends Phaser.Scene {
       MANAGE_TECH_TREE_NODES.forEach((node) => {
         if (node.prerequisites.length === 0) return;
         const colIdx = MANAGE_TECH_BRANCHES.findIndex((b) => b.id === node.branch);
-        const cx = (colXs[colIdx] ?? 10) + colW / 2;
-        const yBottomPrev = 18 + (node.tier - 2) * 48 + 38;
-        const yTopCurr = 18 + (node.tier - 1) * 48;
+        const cx = (colXs[colIdx] ?? 12) + colW / 2;
+        const yBottomPrev = 26 + (node.tier - 2) * 64 + 52;
+        const yTopCurr = 26 + (node.tier - 1) * 64;
         const prereqDone = node.prerequisites.every((pid) => unlockedSet.has(pid));
         g.lineStyle(2, prereqDone ? PALETTE_HEX.EMERALD_GREEN : PALETTE_HEX.STEEL_GRAY, prereqDone ? 0.95 : 0.55);
         g.beginPath();
@@ -3666,7 +4034,81 @@ export class UIScene extends Phaser.Scene {
     );
   }
 
+  private renderHiringUI(state: HudStatePayload): void {
+    const sh = state.staffHiring;
+    if (!sh || !this.hiringSummaryText) return;
+
+    const eff = sh.efficiency;
+    const arrearsTag =
+      sh.unpaidSalaryDays > 0 ? `  ⚠欠薪第${sh.unpaidSalaryDays}日` : '';
+    const capHint =
+      sh.staffCap >= MAX_HIRED_STAFF_CAP
+        ? `已達最高編制封頂 ${MAX_HIRED_STAFF_CAP} 人`
+        : `建造地下設施每間 +${STAFF_CAP_PER_ROOM} 名額（或解鎖科技擴充）`;
+    this.setCrispText(
+      this.hiringSummaryText,
+      `總人手：${sh.totalHired} / ${sh.staffCap} 人（封頂 ${MAX_HIRED_STAFF_CAP}）｜日薪：${sh.dailyHiringSalary.toLocaleString()} 萬/日${arrearsTag}\n` +
+        `上限擴充：${capHint}\n` +
+        `設施效率：電${Math.round(eff.power * 100)}% 研${Math.round(eff.research * 100)}% 工${Math.round(eff.factory * 100)}% 醫${Math.round(eff.medical * 100)}% 糧${Math.round(eff.granary * 100)}%`
+    );
+    this.setCrispTextColor(
+      this.hiringSummaryText,
+      sh.unpaidSalaryDays > 0 ? PALETTE.CRIMSON_RED : PALETTE.GOLD_BRIGHT
+    );
+
+    for (const item of sh.roles) {
+      const row = this.hiringRoleRows.get(item.id);
+      if (!row) continue;
+      row.canHire = item.canHire;
+
+      const needTag =
+        item.demand > 0
+          ? item.count < item.demand
+            ? `（需求 ${item.demand}・缺${item.demand - item.count}）`
+            : `（需求 ${item.demand}・充足）`
+          : '（目前無設施需求）';
+      this.setCrispText(row.titleText, `${item.name}  現有 ${item.count} 人 ${needTag}`);
+      this.setCrispTextColor(
+        row.titleText,
+        item.count < item.demand ? PALETTE.AMBER_ORANGE : PALETTE.PURE_WHITE
+      );
+
+      this.setCrispText(
+        row.costText,
+        `聘用費 ${item.hireCost.toLocaleString()}萬 ｜ 日薪 ${item.dailySalary}萬`
+      );
+      this.setCrispText(row.purposeText, item.purpose);
+
+      if (item.canHire) {
+        row.hireBtn.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        row.hireBtn.setAlpha(1);
+        if (!row.hireBtn.input?.enabled) {
+          row.hireBtn.setInteractive({ useHandCursor: true });
+        }
+        this.setCrispText(row.hireBtnText, `聘用 ${item.hireCost}萬`);
+        this.setCrispTextColor(row.hireBtnText, PALETTE.VOID_BLACK);
+      } else {
+        row.hireBtn.setFillStyle(PALETTE_HEX.ROCK_DARK, 1);
+        row.hireBtn.setAlpha(0.75);
+        row.hireBtn.disableInteractive();
+        this.setCrispText(row.hireBtnText, item.disableReason ?? '無法聘用');
+        this.setCrispTextColor(row.hireBtnText, PALETTE.SILVER_MIST);
+      }
+    }
+
+    const hasShortage = sh.shortageSummary.startsWith('⚠');
+    this.setCrispText(
+      this.hiringShortageText,
+      `${sh.shortageSummary}\n提示：設施人手不足時效率按比例降至最低 25%，滿編可達 100%。`
+    );
+    this.setCrispTextColor(
+      this.hiringShortageText,
+      hasShortage ? PALETTE.AMBER_ORANGE : PALETTE.EMERALD_GREEN
+    );
+  }
+
   private renderManageUI(state: HudStatePayload): void {
+    this.renderHiringUI(state);
     const m = state.morale;
     const mFx = getMoraleEffect(m.value);
     this.moraleSummaryText.setColor(mFx.colorCss);
@@ -3677,10 +4119,10 @@ export class UIScene extends Phaser.Scene {
     if (this.moraleBarGraphics) {
       const g = this.moraleBarGraphics;
       g.clear();
-      const bx = 16;
-      const by = 22;
-      const bw = 280;
-      const bh = 9;
+      const bx = 20;
+      const by = 32;
+      const bw = 396;
+      const bh = 11;
       g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
       g.fillRect(bx, by, bw, bh);
       g.fillStyle(mFx.colorHex, 1);
@@ -3761,66 +4203,57 @@ export class UIScene extends Phaser.Scene {
   }
 
   private buildTabGiants(): void {
-    const c = this.add.container(0, 48);
+    const c = this.add.container(0, 0);
     const summaryWell = this.add.graphics();
-    this.drawRecessedWell(summaryWell, 12, 2, 344, 62, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(summaryWell, 12, 2, 412, 74, PALETTE_HEX.VOID_BLACK, 0.92, true);
     c.add(summaryWell);
     this.giantsSummaryText = this.add.text(20, 10, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.GOLD_BRIGHT,
-      lineSpacing: 8,
+      lineSpacing: 7,
       letterSpacing: 0.4,
-      wordWrap: { width: 328 },
+      wordWrap: { width: 396 },
     });
     c.add(this.giantsSummaryText);
 
-    GIANT_WEAPONS.forEach((gw, idx) => {
-      const y = 74 + idx * 38;
-      const r = this.add.rectangle(12, y, 344, 34, PALETTE_HEX.SLATE_BLUE, 1);
+    // 1. 巨大兵器整備列表（動態遞增 Y 座標，絕不與下方換裝／說明重疊）
+    let curY = 84;
+    GIANT_WEAPONS.forEach((gw) => {
+      const r = this.add.rectangle(12, curY, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('giant:acquire', gw.id));
       const tag = gw.flying ? '飛行' : '地面';
-      const txt = this.add.text(22, y + 17, `整備 ${gw.name} [${tag}/${gw.cost}萬]`, {
+      const txt = this.add.text(24, curY + 21, `整備 ${gw.name} [${tag}/${gw.cost}萬]`, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
       c.add(r);
       this.attachButtonBevel(r, txt, c, PALETTE_HEX.ROYAL_PURPLE);
       c.add(txt);
+      curY += 48;
     });
 
-    const drillBtn = this.add.rectangle(12, 310, 344, 36, PALETTE_HEX.CRIMSON_RED, 1);
-    drillBtn.setOrigin(0, 0);
-    drillBtn.setInteractive({ useHandCursor: true });
-    this.bindUiHover(drillBtn);
-    drillBtn.on('pointerdown', () => this.game.events.emit('giant:drillBombTest'));
-    const drillTxt = this.add.text(22, 328, '💥 模擬敵方鑽地彈擊中格納庫（T11）', {
-      fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
-      color: PALETTE.PURE_WHITE,
-      letterSpacing: 0.4,
-    }).setOrigin(0, 0.5);
-    c.add(drillBtn);
-    this.attachButtonBevel(drillBtn, drillTxt, c, PALETTE_HEX.GOLD_BRIGHT);
-    c.add(drillTxt);
-
+    // 2. 巨機換裝形態區（緊接巨大兵器列表之下）
+    curY += 6;
     c.add(
-      this.add.text(12, 280, '⚙ 巨機換裝形態（快捷鍵 [N]｜戰中即時換裝）', {
-        fontFamily: 'monospace',
-        fontSize: '10px',
+      this.add.text(14, curY, '⚙ 巨機換裝形態（快捷鍵 [N]｜戰中即時換裝）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
         color: PALETTE.GOLD_BRIGHT,
+        letterSpacing: 0.4,
       })
     );
+    curY += 26;
 
     GIANT_MECH_LOADOUTS.forEach((lo, idx) => {
-      const bx = 10 + idx * 98;
-      const r = this.add.rectangle(bx, 298, 95, 24, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 12 + idx * 140;
+      const r = this.add.rectangle(bx, curY, 132, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -3829,9 +4262,9 @@ export class UIScene extends Phaser.Scene {
         this.game.events.emit('giant:setLoadout', lo.id);
       });
       const txt = this.add
-        .text(bx + 47.5, 310, lo.shortLabel, {
-          fontFamily: 'monospace',
-          fontSize: '10px',
+        .text(bx + 66, curY + 20, lo.shortLabel, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -3841,54 +4274,74 @@ export class UIScene extends Phaser.Scene {
       this.drawerLoadoutRects.set(lo.id, r);
       this.drawerLoadoutTexts.set(lo.id, txt);
     });
+    curY += 48;
 
     const loadoutWell = this.add.graphics();
-    this.drawRecessedWell(loadoutWell, 10, 326, 292, 42, PALETTE_HEX.VOID_BLACK, 0.9, false);
+    this.drawRecessedWell(loadoutWell, 12, curY, 412, 68, PALETTE_HEX.VOID_BLACK, 0.9, false);
     c.add(loadoutWell);
-    this.drawerLoadoutStatusText = this.add.text(16, 331, '', {
-      fontFamily: 'monospace',
-      fontSize: '10px',
+    this.drawerLoadoutStatusText = this.add.text(20, curY + 8, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
       color: PALETTE.CYBER_CYAN,
-      lineSpacing: 3,
-      wordWrap: { width: 280 },
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
     });
     c.add(this.drawerLoadoutStatusText);
+    curY += 76;
 
+    // 3. 鑽地彈實測按鈕
+    const drillBtn = this.add.rectangle(12, curY, 412, 42, PALETTE_HEX.CRIMSON_RED, 1);
+    drillBtn.setOrigin(0, 0);
+    drillBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(drillBtn);
+    drillBtn.on('pointerdown', () => this.game.events.emit('giant:drillBombTest'));
+    const drillTxt = this.add.text(24, curY + 21, '💥 模擬敵方鑽地彈擊中格納庫（T11）', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '14.5px',
+      color: PALETTE.PURE_WHITE,
+      letterSpacing: 0.4,
+    }).setOrigin(0, 0.5);
+    c.add(drillBtn);
+    this.attachButtonBevel(drillBtn, drillTxt, c, PALETTE_HEX.GOLD_BRIGHT);
+    c.add(drillTxt);
+    curY += 50;
+
+    // 4. 巨大兵器說明區
     const noteWell = this.add.graphics();
-    this.drawRecessedWell(noteWell, 12, 358, 344, 130, PALETTE_HEX.VOID_BLACK, 0.88, false);
+    this.drawRecessedWell(noteWell, 12, curY, 412, 138, PALETTE_HEX.VOID_BLACK, 0.88, false);
     c.add(noteWell);
     c.add(
       this.add.text(
         20,
-        368,
+        curY + 10,
         '說明（設計文件 §5.3、§7.2）：\n• 出擊上限 4 架巨大兵器，會自動聯同小隊出戰。\n• 格納庫通電時每日自動回血 +60 HP。\n• 格納庫被鑽地彈命中即全毀，庫內兵器全死！',
         {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '12px',
+          fontSize: '13.5px',
           color: PALETTE.PURE_WHITE,
-          lineSpacing: 7,
+          lineSpacing: 6,
           letterSpacing: 0.3,
-          wordWrap: { width: 326 },
+          wordWrap: { width: 394 },
         }
       )
     );
 
-    this.rightPanel.add(c);
+    this.drawerViewportContainer.add(c);
     this.tabContainers.set('giants', c);
   }
 
   private buildTabStrategy(): void {
-    const c = this.add.container(0, 48);
+    const c = this.add.container(0, 0);
 
-    const jBtn = this.add.rectangle(12, 4, 168, 32, PALETTE_HEX.CYBER_CYAN, 1);
+    const jBtn = this.add.rectangle(12, 4, 202, 40, PALETTE_HEX.CYBER_CYAN, 1);
     jBtn.setOrigin(0, 0);
     jBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(jBtn);
     jBtn.on('pointerdown', () => this.game.events.emit('faction:switch', 'justice'));
-    const jTxt = this.add.text(96, 20, '正義方（英雄）', {
+    const jTxt = this.add.text(113, 24, '正義方（英雄）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.4,
     }).setOrigin(0.5, 0.5);
@@ -3896,14 +4349,14 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(jBtn, jTxt, c);
     c.add(jTxt);
 
-    const eBtn = this.add.rectangle(188, 4, 168, 32, PALETTE_HEX.ROYAL_PURPLE, 1);
+    const eBtn = this.add.rectangle(222, 4, 202, 40, PALETTE_HEX.ROYAL_PURPLE, 1);
     eBtn.setOrigin(0, 0);
     eBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(eBtn);
     eBtn.on('pointerdown', () => this.game.events.emit('faction:switch', 'evil'));
-    const eTxt = this.add.text(272, 20, '惡方（怪人）', {
+    const eTxt = this.add.text(323, 24, '惡方（怪人）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0.5, 0.5);
@@ -3911,20 +4364,20 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(eBtn, eTxt, c);
     c.add(eTxt);
 
-    // 8 章關卡選擇（4 欄 × 2 列，Noto Sans TC 大字體＋344px 抽屜寬度）
+    // 8 章關卡選擇（4 欄 × 2 列，大字體＋40px 高度）
     MISSIONS.forEach((mission, idx) => {
       const col = idx % 4;
       const row = Math.floor(idx / 4);
-      const bx = 12 + col * 87;
-      const by = 42 + row * 30;
-      const r = this.add.rectangle(bx, by, 82, 26, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = 12 + col * 105;
+      const by = 52 + row * 46;
+      const r = this.add.rectangle(bx, by, 98, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('mission:select', mission.id));
-      const txt = this.add.text(bx + 41, by + 13, `第${mission.id}關`, {
+      const txt = this.add.text(bx + 49, by + 20, `第${mission.id}關`, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0.5, 0.5);
@@ -3933,12 +4386,12 @@ export class UIScene extends Phaser.Scene {
       c.add(txt);
     });
 
-    // 難度選擇（輕鬆／正常／地獄）— HEAD 大字抽屜：8 章任務格下方一列
+    // 難度選擇（輕鬆／正常／地獄）
     c.add(
       this.add
-        .text(12, 115, '難度：', {
+        .text(12, 166, '難度：', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '13px',
+          fontSize: '15px',
           color: PALETTE.GOLD_BRIGHT,
           letterSpacing: 0.4,
         })
@@ -3946,22 +4399,22 @@ export class UIScene extends Phaser.Scene {
     );
     DIFFICULTY_ORDER.forEach((diffId, idx) => {
       const cfg = getDifficultyConfig(diffId);
-      const bx = 60 + idx * 98;
+      const bx = 68 + idx * 120;
       const accent =
         diffId === 'hell'
           ? PALETTE_HEX.CRIMSON_RED
           : diffId === 'easy'
             ? PALETTE_HEX.EMERALD_GREEN
             : PALETTE_HEX.CYBER_CYAN;
-      const r = this.add.rectangle(bx, 102, 94, 26, PALETTE_HEX.SLATE_BLUE, 1);
+      const r = this.add.rectangle(bx, 146, 114, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('difficulty:select', diffId));
       const txt = this.add
-        .text(bx + 47, 115, cfg.label, {
+        .text(bx + 57, 166, cfg.label, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '13px',
+          fontSize: '14.5px',
           color: PALETTE.PURE_WHITE,
           letterSpacing: 0.4,
         })
@@ -3973,47 +4426,47 @@ export class UIScene extends Phaser.Scene {
     });
 
     const intelWell = this.add.graphics();
-    this.drawRecessedWell(intelWell, 12, 134, 344, 102, PALETTE_HEX.VOID_BLACK, 0.92, true);
-    // 敵方情報立繪內凹槽＋紅色警戒燈（常態顯示敵對陣營指揮／通訊員立繪）
-    this.drawRecessedWell(intelWell, 304, 140, 46, 48, PALETTE_HEX.DEEP_NAVY, 0.95, true);
-    this.drawIndicatorLight(intelWell, 344, 146, PALETTE_HEX.CRIMSON_RED, true);
+    this.drawRecessedWell(intelWell, 12, 194, 412, 126, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    // 敵方情報立繪內凹槽＋紅色警戒燈
+    this.drawRecessedWell(intelWell, 360, 202, 56, 58, PALETTE_HEX.DEEP_NAVY, 0.95, true);
+    this.drawIndicatorLight(intelWell, 410, 208, PALETTE_HEX.CRIMSON_RED, true);
     c.add(intelWell);
 
-    this.enemyIntelPortrait = this.add.image(327, 164, 'portrait-evil');
-    this.applyOperatorPortrait(this.enemyIntelPortrait, 'evil', 40, 42);
+    this.enemyIntelPortrait = this.add.image(388, 231, 'portrait-evil');
+    this.applyOperatorPortrait(this.enemyIntelPortrait, 'evil', 48, 50);
     c.add(this.enemyIntelPortrait);
 
-    this.strategySummaryText = this.add.text(20, 140, '', {
+    this.strategySummaryText = this.add.text(20, 202, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14px',
       color: PALETTE.PURE_WHITE,
-      lineSpacing: 7,
+      lineSpacing: 6,
       letterSpacing: 0.3,
-      wordWrap: { width: 278 },
+      wordWrap: { width: 332 },
     });
     c.add(this.strategySummaryText);
 
     const comboWell = this.add.graphics();
-    this.drawRecessedWell(comboWell, 12, 242, 344, 50, PALETTE_HEX.VOID_BLACK, 0.9, false);
+    this.drawRecessedWell(comboWell, 12, 328, 412, 74, PALETTE_HEX.VOID_BLACK, 0.9, false);
     c.add(comboWell);
-    this.comboTransformText = this.add.text(20, 248, '', {
+    this.comboTransformText = this.add.text(20, 336, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '13.5px',
       color: PALETTE.GOLD_BRIGHT,
-      lineSpacing: 7,
+      lineSpacing: 6,
       letterSpacing: 0.3,
-      wordWrap: { width: 328 },
+      wordWrap: { width: 396 },
     });
     c.add(this.comboTransformText);
 
-    const assignBtn = this.add.rectangle(12, 298, 168, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const assignBtn = this.add.rectangle(12, 410, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
     assignBtn.setOrigin(0, 0);
     assignBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(assignBtn);
     assignBtn.on('pointerdown', () => this.game.events.emit('personnel:assignSecurity'));
-    const assignTxt = this.add.text(96, 313, '[O] 派駐保安室', {
+    const assignTxt = this.add.text(113, 430, '[O] 派駐保安室', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0.5, 0.5);
@@ -4021,14 +4474,14 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(assignBtn, assignTxt, c, PALETTE_HEX.EMERALD_GREEN);
     c.add(assignTxt);
 
-    const restBtn = this.add.rectangle(188, 298, 168, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const restBtn = this.add.rectangle(222, 410, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
     restBtn.setOrigin(0, 0);
     restBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(restBtn);
     restBtn.on('pointerdown', () => this.game.events.emit('personnel:rest'));
-    const restTxt = this.add.text(272, 313, '[M] 休整降反逆', {
+    const restTxt = this.add.text(323, 430, '[M] 休整降反逆', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0.5, 0.5);
@@ -4036,14 +4489,14 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(restBtn, restTxt, c, PALETTE_HEX.CYBER_CYAN);
     c.add(restTxt);
 
-    const tfBtn = this.add.rectangle(12, 334, 344, 32, PALETTE_HEX.ROYAL_PURPLE, 1);
+    const tfBtn = this.add.rectangle(12, 458, 412, 40, PALETTE_HEX.ROYAL_PURPLE, 1);
     tfBtn.setOrigin(0, 0);
     tfBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(tfBtn);
     tfBtn.on('pointerdown', () => this.game.events.emit('personnel:transform'));
-    const tfTxt = this.add.text(24, 350, '[U] 觸發英雄變身 ／ 怪人再改造', {
+    const tfTxt = this.add.text(24, 478, '[U] 觸發英雄變身 ／ 怪人再改造', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -4051,15 +4504,15 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(tfBtn, tfTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(tfTxt);
 
-    const waveBtn = this.add.rectangle(12, 372, 344, 32, PALETTE_HEX.AMBER_ORANGE, 1);
+    const waveBtn = this.add.rectangle(12, 506, 412, 42, PALETTE_HEX.AMBER_ORANGE, 1);
     waveBtn.setOrigin(0, 0);
     waveBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(waveBtn);
     waveBtn.on('pointerdown', () => this.game.events.emit('battle:startWave'));
     this.waveBtnRect = waveBtn;
-    const waveTxt = this.add.text(24, 388, '[K] 迎擊來襲小隊 ／ 中Boss 親征', {
+    const waveTxt = this.add.text(24, 527, '[K] 迎擊來襲小隊 ／ 中Boss 親征', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -4067,22 +4520,37 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(waveBtn, waveTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(waveTxt);
 
-    const assaultBtn = this.add.rectangle(12, 410, 344, 34, PALETTE_HEX.CRIMSON_RED, 1);
+    const raidBtn = this.add.rectangle(12, 556, 202, 44, PALETTE_HEX.ROYAL_PURPLE, 1);
+    raidBtn.setOrigin(0, 0);
+    raidBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(raidBtn);
+    raidBtn.on('pointerdown', () => this.game.events.emit('battle:raidEnemyBase'));
+    const raidTxt = this.add.text(113, 578, '⚔ 突襲敵基（毀設施）', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '14.5px',
+      color: PALETTE.PURE_WHITE,
+      letterSpacing: 0.4,
+    }).setOrigin(0.5, 0.5);
+    c.add(raidBtn);
+    this.attachButtonBevel(raidBtn, raidTxt, c, PALETTE_HEX.GOLD_BRIGHT);
+    c.add(raidTxt);
+
+    const assaultBtn = this.add.rectangle(222, 556, 202, 44, PALETTE_HEX.CRIMSON_RED, 1);
     assaultBtn.setOrigin(0, 0);
     assaultBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(assaultBtn);
     assaultBtn.on('pointerdown', () => this.game.events.emit('battle:assaultBase'));
-    const assaultTxt = this.add.text(24, 427, '[L] 總攻敵方主基地（斬首過關）', {
+    const assaultTxt = this.add.text(323, 578, '[L] 總攻斬首（過關）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
-      letterSpacing: 0.5,
-    }).setOrigin(0, 0.5);
+      letterSpacing: 0.4,
+    }).setOrigin(0.5, 0.5);
     c.add(assaultBtn);
     this.attachButtonBevel(assaultBtn, assaultTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(assaultTxt);
 
-    const storyBtn = this.add.rectangle(12, 450, 344, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const storyBtn = this.add.rectangle(12, 608, 412, 40, PALETTE_HEX.SLATE_BLUE, 1);
     storyBtn.setOrigin(0, 0);
     storyBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(storyBtn);
@@ -4090,9 +4558,9 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playSfx('click');
       this.playChapterStoryRecap();
     });
-    const storyTxt = this.add.text(24, 465, '📖 播放本章劇情通訊與英雄對話', {
+    const storyTxt = this.add.text(24, 628, '📖 播放本章劇情通訊與英雄對話', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -4100,12 +4568,12 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(storyBtn, storyTxt, c, PALETTE_HEX.CYBER_CYAN);
     c.add(storyTxt);
 
-    this.evilOpsGroup = this.add.container(0, 488);
+    this.evilOpsGroup = this.add.container(0, 658);
     this.evilOpsGroup.add(
       this.add.text(14, 0, '😈 惡方專屬作戰計劃（T9）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.4,
       })
@@ -4116,15 +4584,15 @@ export class UIScene extends Phaser.Scene {
       { id: 'sabotage', label: '作戰：潛入爆破 (弱化敵軍)' },
     ];
     ops.forEach((op, idx) => {
-      const y = 22 + idx * 32;
-      const r = this.add.rectangle(12, y, 344, 28, PALETTE_HEX.ROCK_DARK, 1);
+      const y = 26 + idx * 46;
+      const r = this.add.rectangle(12, y, 412, 40, PALETTE_HEX.ROCK_DARK, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('evil:operation', op.id));
-      const txt = this.add.text(22, y + 14, op.label, {
+      const txt = this.add.text(24, y + 20, op.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
@@ -4134,7 +4602,7 @@ export class UIScene extends Phaser.Scene {
     });
     c.add(this.evilOpsGroup);
 
-    this.rightPanel.add(c);
+    this.drawerViewportContainer.add(c);
     this.tabContainers.set('strategy', c);
   }
 
@@ -4151,7 +4619,7 @@ export class UIScene extends Phaser.Scene {
     // 半透明工業金屬通訊對話框（不遮死地面主戰場，同時透出底層基地輪廓）
     this.drawMetalPanel(g, x, y, w, h, {
       baseColor: isCrisis ? PALETTE_HEX.DEEP_NAVY : PALETTE_HEX.SLATE_BLUE,
-      alpha: 0.9,
+      alpha: 0.92,
       rivets: true,
       hazardTop: true,
       hazardColor: isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.GOLD_BRIGHT,
@@ -4169,30 +4637,30 @@ export class UIScene extends Phaser.Scene {
     );
 
     // 左側立繪內凹監控窗
-    this.drawRecessedWell(g, x + 12, y + 12, 84, 84, PALETTE_HEX.DEEP_NAVY, 0.92, true);
+    this.drawRecessedWell(g, x + 14, y + 14, 98, 98, PALETTE_HEX.DEEP_NAVY, 0.92, true);
     g.fillStyle(
       isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.CYBER_CYAN,
       0.92
     );
-    g.fillRect(x + 14, y + 93, 80, 2);
+    g.fillRect(x + 16, y + 109, 94, 2);
 
     // 右側通訊頻道標題列＋內凹深黑 LCD 警告訊息槽
     this.drawIndicatorLight(
       g,
-      x + 112,
-      y + 23,
+      x + 128,
+      y + 26,
       isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.EMERALD_GREEN,
       true
     );
-    this.drawRecessedWell(g, x + 104, y + 36, w - 116, 62, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(g, x + 120, y + 40, w - 134, 74, PALETTE_HEX.VOID_BLACK, 0.92, true);
   }
 
   /**
-   * 精簡工業金屬新手目標清單 HUD（固定於左上角 238×172px，僅佔畫面 ~4%，保留 90%+ 秘密基地視野）
+   * 精簡工業金屬新手目標清單 HUD（清晰大字版 316×252px）
    */
   private createOnboardingChecklistHud(): void {
-    const panelW = 238;
-    const panelH = 172;
+    const panelW = 316;
+    const panelH = 252;
 
     this.onboardingPanel = this.add.container(10, 114);
     this.onboardingPanel.setDepth(9800);
@@ -4207,27 +4675,27 @@ export class UIScene extends Phaser.Scene {
     const chrome = this.add.graphics();
     this.drawMetalPanel(chrome, 0, 0, panelW, panelH, {
       baseColor: PALETTE_HEX.DEEP_NAVY,
-      alpha: 0.92,
+      alpha: 0.94,
       rivets: true,
       hazardTop: true,
       hazardColor: PALETTE_HEX.GOLD_BRIGHT,
       accentBorder: PALETTE_HEX.CYBER_CYAN,
     });
-    this.drawIndicatorLight(chrome, 14, 19, PALETTE_HEX.CYBER_CYAN, true);
+    this.drawIndicatorLight(chrome, 16, 25, PALETTE_HEX.CYBER_CYAN, true);
     // 清單區與下方即時提示槽
-    this.drawRecessedWell(chrome, 8, 31, panelW - 16, 86, PALETTE_HEX.VOID_BLACK, 0.9, true);
-    this.drawRecessedWell(chrome, 8, 121, panelW - 16, 43, PALETTE_HEX.VOID_BLACK, 0.92, false);
+    this.drawRecessedWell(chrome, 10, 44, panelW - 20, 118, PALETTE_HEX.VOID_BLACK, 0.9, true);
+    this.drawRecessedWell(chrome, 10, 168, panelW - 20, 74, PALETTE_HEX.VOID_BLACK, 0.92, false);
     this.onboardingPanel.add(chrome);
 
-    this.onboardingHeaderText = this.add.text(23, 12, '新手目標 (0/4)', {
+    this.onboardingHeaderText = this.add.text(28, 25, '新手目標 (0/4)', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '11px',
+      fontSize: '15px',
       color: PALETTE.GOLD_BRIGHT,
-    });
+    }).setOrigin(0, 0.5);
     this.onboardingPanel.add(this.onboardingHeaderText);
 
-    const skipBtn = this.add.rectangle(panelW - 66, 10, 58, 18, PALETTE_HEX.SLATE_BLUE, 1);
+    const skipBtn = this.add.rectangle(panelW - 96, 11, 86, 28, PALETTE_HEX.SLATE_BLUE, 1);
     skipBtn.setOrigin(0, 0);
     skipBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(skipBtn);
@@ -4236,10 +4704,10 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('onboarding:skip');
     });
     const skipTxt = this.add
-      .text(panelW - 37, 19, '跳過引導', {
+      .text(panelW - 53, 25, '跳過引導', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '10px',
+        fontSize: '13.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -4249,23 +4717,23 @@ export class UIScene extends Phaser.Scene {
 
     this.onboardingRowTexts.clear();
     ONBOARDING_STEPS.forEach((step, idx) => {
-      const rowTxt = this.add.text(15, 36 + idx * 20, `[ ] ${idx + 1}. ${step.checklistLabel}`, {
+      const rowTxt = this.add.text(18, 52 + idx * 27, `[ ] ${idx + 1}. ${step.checklistLabel}`, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '11px',
+        fontSize: '14.5px',
         color: PALETTE.SILVER_MIST,
       });
       this.onboardingPanel.add(rowTxt);
       this.onboardingRowTexts.set(step.id, rowTxt);
     });
 
-    this.onboardingPromptText = this.add.text(14, 126, '', {
+    this.onboardingPromptText = this.add.text(18, 176, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '10px',
+      fontSize: '13.5px',
       color: PALETTE.GOLD_BRIGHT,
-      wordWrap: { width: panelW - 28 },
-      lineSpacing: 3,
+      wordWrap: { width: panelW - 36 },
+      lineSpacing: 5,
     });
     this.onboardingPanel.add(this.onboardingPromptText);
   }
@@ -4347,12 +4815,12 @@ export class UIScene extends Phaser.Scene {
    * 地面即時戰專屬：戰隊五人合體 [C] ＋ 英雄配對組合技 [Y] ＋ 巨機三形態換裝 [N] 控制列
    */
   private createCombatComboBar(): void {
-    this.combatComboBar = this.add.container(12, 56);
+    this.combatComboBar = this.add.container(12, 112);
     this.combatComboBar.setDepth(9700);
     this.combatComboBar.setVisible(false);
 
-    const barW = 720;
-    const barH = 40;
+    const barW = 860;
+    const barH = 52;
     const hitBg = this.add.rectangle(0, 0, barW, barH, PALETTE_HEX.DEEP_NAVY, 0.001).setOrigin(0, 0);
     hitBg.setInteractive();
     this.bindUiHover(hitBg);
@@ -4368,7 +4836,7 @@ export class UIScene extends Phaser.Scene {
 
     // 1. 五機合體按鈕 [C]
     this.sentaiBtnRect = this.add
-      .rectangle(8, 6, 210, 28, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(8, 6, 248, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.sentaiBtnRect);
@@ -4376,9 +4844,9 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('combo:sentaiTrigger');
     });
     this.sentaiBtnText = this.add
-      .text(113, 20, '[C] 五機合體', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(132, 26, '[C] 五機合體', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -4393,7 +4861,7 @@ export class UIScene extends Phaser.Scene {
 
     // 2. 英雄配對組合技按鈕 [Y]
     this.pairComboBtnRect = this.add
-      .rectangle(224, 6, 224, 28, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(264, 6, 266, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.pairComboBtnRect);
@@ -4401,9 +4869,9 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('combo:pairTrigger', this.activeReadyPairId);
     });
     this.pairComboBtnText = this.add
-      .text(336, 20, '[Y] 英雄組合技', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(397, 26, '[Y] 英雄組合技', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -4418,9 +4886,9 @@ export class UIScene extends Phaser.Scene {
 
     // 3. 巨機換裝 3 形態切換 [N]
     GIANT_MECH_LOADOUTS.forEach((lo, idx) => {
-      const bx = 456 + idx * 86;
+      const bx = 538 + idx * 106;
       const r = this.add
-        .rectangle(bx, 6, 82, 28, PALETTE_HEX.SLATE_BLUE, 1)
+        .rectangle(bx, 6, 100, 40, PALETTE_HEX.SLATE_BLUE, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -4428,9 +4896,9 @@ export class UIScene extends Phaser.Scene {
         this.game.events.emit('giant:setLoadout', lo.id);
       });
       const txt = this.add
-        .text(bx + 41, 20, lo.shortLabel, {
-          fontFamily: 'monospace',
-          fontSize: '10px',
+        .text(bx + 50, 26, lo.shortLabel, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -4461,18 +4929,18 @@ export class UIScene extends Phaser.Scene {
       .setVisible(false);
 
     this.comboCutinTitle = this.add
-      .text(0, -10, '', {
-        fontFamily: 'monospace',
-        fontSize: '20px',
+      .text(0, -12, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '22px',
         color: PALETTE.GOLD_BRIGHT,
         stroke: PALETTE.VOID_BLACK,
         strokeThickness: 4,
       })
       .setOrigin(0.5, 0.5);
     this.comboCutinSub = this.add
-      .text(0, 18, '', {
-        fontFamily: 'monospace',
-        fontSize: '12px',
+      .text(0, 19, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         stroke: PALETTE.VOID_BLACK,
         strokeThickness: 3,
@@ -4587,7 +5055,7 @@ export class UIScene extends Phaser.Scene {
     this.cutsceneBanner.setDepth(10020);
     this.cutsceneBanner.setVisible(false);
 
-    const hitArea = this.add.rectangle(0, 0, 540, 86, PALETTE_HEX.VOID_BLACK, 0.001);
+    const hitArea = this.add.rectangle(0, 0, CUTSCENE_W, CUTSCENE_H, PALETTE_HEX.VOID_BLACK, 0.001);
     hitArea.setInteractive({ useHandCursor: true });
     this.bindUiHover(hitArea);
     hitArea.on('pointerdown', () => {
@@ -4597,23 +5065,23 @@ export class UIScene extends Phaser.Scene {
     this.cutsceneChrome = this.add.graphics();
     this.redrawCutsceneChrome(false);
 
-    this.cutscenePortrait = this.add.image(-CUTSCENE_W / 2 + 54, -2, 'portrait-justice');
-    this.applyOperatorPortrait(this.cutscenePortrait, this.currentFaction, 74, 74);
+    this.cutscenePortrait = this.add.image(-CUTSCENE_W / 2 + 63, -3, 'portrait-justice');
+    this.applyOperatorPortrait(this.cutscenePortrait, this.currentFaction, 86, 86);
 
-    this.cutsceneHeaderText = this.add.text(-CUTSCENE_W / 2 + 124, -CUTSCENE_H / 2 + 23, '', {
+    this.cutsceneHeaderText = this.add.text(-CUTSCENE_W / 2 + 140, -CUTSCENE_H / 2 + 26, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.CYBER_CYAN,
       letterSpacing: 0.6,
     });
     this.cutsceneHeaderText.setOrigin(0, 0.5);
 
-    this.cutsceneText = this.add.text(-CUTSCENE_W / 2 + 116, 11, '', {
+    this.cutsceneText = this.add.text(-CUTSCENE_W / 2 + 132, 12, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16.5px',
       color: PALETTE.GOLD_BRIGHT,
-      wordWrap: { width: CUTSCENE_W - 140 },
-      lineSpacing: 6,
+      wordWrap: { width: CUTSCENE_W - 154 },
+      lineSpacing: 7,
       letterSpacing: 0.5,
     });
     this.cutsceneText.setOrigin(0, 0.5);
@@ -4743,7 +5211,7 @@ export class UIScene extends Phaser.Scene {
       : this.currentFaction;
 
     this.redrawCutsceneChrome(isCrisis);
-    this.applyOperatorPortrait(this.cutscenePortrait, portraitFaction, 74, 74);
+    this.applyOperatorPortrait(this.cutscenePortrait, portraitFaction, 86, 86);
     const clickHint = keepOpenForNext ? ' ▶' : '';
     const resolvedHeader = customHeader
       ? `${customHeader}${speaker && !customHeader.includes(speaker) ? ` // ${speaker}` : ''}${clickHint}`
@@ -4818,9 +5286,9 @@ export class UIScene extends Phaser.Scene {
     this.specialBanner = this.add.container(w * 0.5, 96).setDepth(9945).setVisible(false);
     this.specialBannerBg = this.add.graphics();
     this.specialUnitText = this.add
-      .text(0, -16, '', {
+      .text(0, -18, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '15px',
         fontStyle: 'bold',
         color: PALETTE.CYBER_CYAN,
         stroke: PALETTE.VOID_BLACK,
@@ -4828,9 +5296,9 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0.5);
     this.specialMoveText = this.add
-      .text(0, 10, '', {
+      .text(0, 12, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '22px',
+        fontSize: '24px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
         stroke: PALETTE.VOID_BLACK,
@@ -5169,20 +5637,20 @@ export class UIScene extends Phaser.Scene {
     bg.setInteractive();
     this.bindUiHover(bg);
 
-    const card = this.add.rectangle(0, 0, 660, 440, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 760, 520, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setStrokeStyle(3, PALETTE_HEX.CYBER_CYAN, 1);
 
-    const title = this.add.text(0, -184, '📘 新手教學 — 第一關快速通關指南', {
+    const title = this.add.text(0, -222, '📘 新手教學 — 第一關快速通關指南', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '19px',
+      fontSize: '21px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.8,
     });
     title.setOrigin(0.5, 0.5);
 
     const body = this.add.text(
-      -296,
-      -150,
+      -348,
+      -186,
       '1. 挖掘尋寶：選用 [2] 挖地工具點擊地下軟土，開闢基地空間並尋找「特殊裝置」解鎖硬土。\n' +
         '2. 觸控操作：手機／平板可單指點選挖地與建造、單指拖曳移動鏡頭、雙指捏合縮放畫面。\n' +
         '3. 建造供電：開啟上方「建造」分頁，優先興建【動力室】，再相鄰建造研究室／保安室（斷動力即停運！）。\n' +
@@ -5191,15 +5659,15 @@ export class UIScene extends Phaser.Scene {
         '6. 迎擊與反攻：按 [K] 迎擊來襲敵軍（擊退後有機會自動發動反攻敵方據點！），按 [L] 總攻敵司令通關！',
       {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '14px',
+        fontSize: '15.5px',
         color: PALETTE.PURE_WHITE,
-        wordWrap: { width: 592 },
-        lineSpacing: 7,
+        wordWrap: { width: 696 },
+        lineSpacing: 8,
         letterSpacing: 0.4,
       }
     );
 
-    const replayBtn = this.add.rectangle(-108, 178, 184, 40, PALETTE_HEX.CYBER_CYAN, 1);
+    const replayBtn = this.add.rectangle(-124, 214, 212, 44, PALETTE_HEX.CYBER_CYAN, 1);
     replayBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(replayBtn);
     replayBtn.on('pointerdown', () => {
@@ -5207,18 +5675,18 @@ export class UIScene extends Phaser.Scene {
       this.registry.set('pointerOverUI', false);
       this.game.events.emit('onboarding:replay');
     });
-    const replayTxt = this.add.text(-108, 178, '▶ 重播新手引導', {
+    const replayTxt = this.add.text(-124, 214, '▶ 重播新手引導', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.5,
     });
     replayTxt.setOrigin(0.5, 0.5);
 
     const diffLabel = this.add
-      .text(-269, 128, '遊戲難度：', {
+      .text(-336, 152, '遊戲難度：', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.4,
       })
@@ -5227,17 +5695,17 @@ export class UIScene extends Phaser.Scene {
     const tutDiffNodes: Phaser.GameObjects.GameObject[] = [diffLabel];
     DIFFICULTY_ORDER.forEach((diffId, idx) => {
       const cfg = getDifficultyConfig(diffId);
-      const bx = -116 + idx * 156;
-      const r = this.add.rectangle(bx, 128, 146, 30, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = -134 + idx * 176;
+      const r = this.add.rectangle(bx, 152, 162, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0.5, 0.5);
       r.setStrokeStyle(1, PALETTE_HEX.SILVER_MIST, 0.85);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('difficulty:select', diffId));
       const t = this.add
-        .text(bx, 128, cfg.label, {
+        .text(bx, 152, cfg.label, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '13px',
+          fontSize: '15px',
           color: PALETTE.PURE_WHITE,
           letterSpacing: 0.4,
         })
@@ -5246,17 +5714,16 @@ export class UIScene extends Phaser.Scene {
       this.difficultyButtons.push({ id: diffId, rect: r, text: t });
     });
 
-
-    const closeBtn = this.add.rectangle(108, 178, 184, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
+    const closeBtn = this.add.rectangle(124, 214, 212, 44, PALETTE_HEX.GOLD_BRIGHT, 1);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     closeBtn.on('pointerdown', () => {
       this.tutorialOverlay.setVisible(false);
       this.registry.set('pointerOverUI', false);
     });
-    const closeTxt = this.add.text(108, 178, '明白，開始遊戲！', {
+    const closeTxt = this.add.text(124, 214, '明白，開始遊戲！', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.5,
     });
@@ -5276,12 +5743,12 @@ export class UIScene extends Phaser.Scene {
     bg.setInteractive();
     this.bindUiHover(bg);
 
-    const card = this.add.rectangle(0, 0, 860, 580, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 980, 680, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setStrokeStyle(3, PALETTE_HEX.GOLD_BRIGHT, 1);
 
-    const title = this.add.text(-404, -260, '📖 單位圖鑑（基礎＋R1＋R2＋巨大機＆怪獸＋自訂）', {
+    const title = this.add.text(-464, -304, '📖 單位圖鑑', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '20px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.6,
     });
@@ -5297,50 +5764,50 @@ export class UIScene extends Phaser.Scene {
     giantPage.setVisible(false);
     this.codexCustomHeroPage.setVisible(false);
 
-    const tabRosterRect = this.add.rectangle(76, -260, 96, 30, PALETTE_HEX.GOLD_BRIGHT, 1);
+    const tabRosterRect = this.add.rectangle(30, -304, 114, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
     tabRosterRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(tabRosterRect);
     const tabRosterTxt = this.add
-      .text(76, -260, '基礎＆R1', {
+      .text(30, -304, '基礎＆R1', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
         letterSpacing: 0.4,
       })
       .setOrigin(0.5, 0.5);
 
-    const tabR2Rect = this.add.rectangle(180, -260, 96, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const tabR2Rect = this.add.rectangle(152, -304, 114, 40, PALETTE_HEX.SLATE_BLUE, 1);
     tabR2Rect.setInteractive({ useHandCursor: true });
     this.bindUiHover(tabR2Rect);
     const tabR2Txt = this.add
-      .text(180, -260, 'R2新角', {
+      .text(152, -304, 'R2新角', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       })
       .setOrigin(0.5, 0.5);
 
-    const tabGiantRect = this.add.rectangle(290, -260, 116, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const tabGiantRect = this.add.rectangle(286, -304, 138, 40, PALETTE_HEX.SLATE_BLUE, 1);
     tabGiantRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(tabGiantRect);
     const tabGiantTxt = this.add
-      .text(290, -260, '巨大機＆怪獸', {
+      .text(286, -304, '巨大機＆怪獸', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       })
       .setOrigin(0.5, 0.5);
 
-    const tabCustomRect = this.add.rectangle(388, -260, 72, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const tabCustomRect = this.add.rectangle(414, -304, 102, 40, PALETTE_HEX.SLATE_BLUE, 1);
     tabCustomRect.setInteractive({ useHandCursor: true });
     this.bindUiHover(tabCustomRect);
     const tabCustomTxt = this.add
-      .text(388, -260, '自訂英雄', {
+      .text(414, -304, '自訂英雄', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -5382,8 +5849,8 @@ export class UIScene extends Phaser.Scene {
     ).join('  ');
 
     const body = this.add.text(
-      -404,
-      -234,
+      -464,
+      -274,
       `【初始英雄】${jHeroes}\n` +
         `【初始怪人】${eHeroes}\n` +
         `【巨大兵器】${giants}\n` +
@@ -5391,17 +5858,17 @@ export class UIScene extends Phaser.Scene {
       {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '11.5px',
+        fontSize: '13.5px',
         color: PALETTE.PURE_WHITE,
-        wordWrap: { width: 808 },
-        lineSpacing: 4,
+        wordWrap: { width: 928 },
+        lineSpacing: 5,
         letterSpacing: 0.3,
       }
     );
 
-    const r1Header = this.add.text(-404, -134, '★ R1 新增正派英雄（H01–H05）                  ★ R1 新增邪派反派（V01–V05）', {
+    const r1Header = this.add.text(-464, -148, '★ R1 新增正派英雄（H01–H05）                        ★ R1 新增邪派反派（V01–V05）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.CYBER_CYAN,
       letterSpacing: 0.4,
     });
@@ -5419,12 +5886,12 @@ export class UIScene extends Phaser.Scene {
       list: typeof R1_HERO_UNITS,
       startX: number,
       target: Phaser.GameObjects.GameObject[],
-      startY = -100,
-      rowStep = 64
+      startY = -114,
+      rowStep = 76
     ): void => {
       list.forEach((u, idx) => {
         const y = startY + idx * rowStep;
-        const rowBg = this.add.rectangle(startX + 198, y + 20, 396, 56, PALETTE_HEX.SLATE_BLUE, 0.55);
+        const rowBg = this.add.rectangle(startX + 228, y + 26, 456, 68, PALETTE_HEX.SLATE_BLUE, 0.55);
         rowBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.8);
 
         const heroFrame = getR1HeroSheetFrame(u.id);
@@ -5441,18 +5908,18 @@ export class UIScene extends Phaser.Scene {
           this.textures.exists('sprite-wolverine-art');
         const portrait = r1Sheet
           ? this.add
-              .image(startX + 22, y + 20, r1Sheet.key, r1Sheet.frame)
-              .setDisplaySize(38, 38)
+              .image(startX + 24, y + 26, r1Sheet.key, r1Sheet.frame)
+              .setDisplaySize(42, 42)
           : this.add
-              .image(startX + 22, y + 20, useWolvArt ? 'sprite-wolverine-art' : `portrait-${u.id}`)
-              .setDisplaySize(34, 34);
+              .image(startX + 24, y + 26, useWolvArt ? 'sprite-wolverine-art' : `portrait-${u.id}`)
+              .setDisplaySize(38, 38);
         const animSpr = r1Sheet
           ? this.add
-              .sprite(startX + 58, y + 20, r1Sheet.key, r1Sheet.frame)
-              .setDisplaySize(34, 34)
+              .sprite(startX + 64, y + 26, r1Sheet.key, r1Sheet.frame)
+              .setDisplaySize(38, 38)
           : this.add
-              .sprite(startX + 58, y + 20, useWolvArt ? 'sprite-wolverine-art' : `sprite-${u.id}-walk-0`)
-              .setDisplaySize(30, 30);
+              .sprite(startX + 64, y + 26, useWolvArt ? 'sprite-wolverine-art' : `sprite-${u.id}-walk-0`)
+              .setDisplaySize(34, 34);
         if (!r1Sheet && !useWolvArt && this.anims.exists(`${u.id}-walk`)) {
           animSpr.play(`${u.id}-walk`);
         }
@@ -5460,49 +5927,49 @@ export class UIScene extends Phaser.Scene {
         const method = methodLabel[u.acquireMethod ?? 'event'] ?? '事件';
         const gate = u.unlockMission && u.unlockMission > 1 ? `・關${u.unlockMission}` : '';
         const info = this.add.text(
-          startX + 80,
-          y + 20,
+          startX + 90,
+          y + 26,
           `${u.name} [${u.flying ? '飛行' : '地面'}]  取得:${method}${gate}\n` +
             `HP${u.maxHp} 攻${u.atk} 防${u.def} 必殺${u.special}「${u.specialName ?? ''}」`,
           {
             fontFamily: UI_FONT_FAMILY,
-            fontSize: '12px',
+            fontSize: '13.5px',
             color: PALETTE.PURE_WHITE,
             lineSpacing: 5,
             letterSpacing: 0.3,
-            wordWrap: { width: 312 },
+            wordWrap: { width: 358 },
           }
         ).setOrigin(0, 0.5);
         target.push(rowBg, portrait, animSpr, info);
       });
     };
 
-    renderColumn(R1_HERO_UNITS, -404, r1Items);
+    renderColumn(R1_HERO_UNITS, -464, r1Items);
     renderColumn(R1_VILLAIN_UNITS, 8, r1Items);
     rosterPage.add([body, r1Header, ...r1Items]);
 
     const r2Header = this.add.text(
-      -404,
-      -228,
-      '★ R2 最終擴充正派英雄（H06–H10）                ★ R2 最終擴充邪派反派（V06–V10）',
+      -464,
+      -268,
+      '★ R2 最終擴充正派英雄（H06–H10）                    ★ R2 最終擴充邪派反派（V06–V10）',
       {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.CYBER_CYAN,
         letterSpacing: 0.4,
       }
     );
-    renderColumn(R2_HERO_UNITS, -404, r2Items, -188, 74);
-    renderColumn(R2_VILLAIN_UNITS, 8, r2Items, -188, 74);
+    renderColumn(R2_HERO_UNITS, -464, r2Items, -226, 94);
+    renderColumn(R2_VILLAIN_UNITS, 8, r2Items, -226, 94);
     r2Page.add([r2Header, ...r2Items]);
 
     const giantHeader = this.add.text(
-      -404,
-      -228,
-      '★ 我方巨大機器人（G01–G04）                      ★ 敵方巨大怪獸 Boss（M01–M04）',
+      -464,
+      -268,
+      '★ 我方巨大機器人（G01–G04）                          ★ 敵方巨大怪獸 Boss（M01–M04）',
       {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.CYBER_CYAN,
         letterSpacing: 0.4,
       }
@@ -5514,12 +5981,12 @@ export class UIScene extends Phaser.Scene {
       isMonster: boolean
     ): void => {
       list.forEach((u, idx) => {
-        const y = -194 + idx * 100;
+        const y = -226 + idx * 116;
         const rowBg = this.add.rectangle(
-          startX + 198,
-          y + 38,
-          396,
-          88,
+          startX + 228,
+          y + 46,
+          456,
+          104,
           isMonster ? PALETTE_HEX.DEEP_NAVY : PALETTE_HEX.SLATE_BLUE,
           0.65
         );
@@ -5542,42 +6009,65 @@ export class UIScene extends Phaser.Scene {
             : 'hero-mech-0';
         const icon =
           frame !== undefined && this.textures.exists(sheetKey)
-            ? this.add.image(startX + 40, y + 38, sheetKey, frame).setDisplaySize(68, 68)
-            : this.add.image(startX + 40, y + 38, fallbackKey, 0).setDisplaySize(58, 62);
+            ? this.add.image(startX + 46, y + 46, sheetKey, frame).setDisplaySize(76, 76)
+            : this.add.image(startX + 46, y + 46, fallbackKey, 0).setDisplaySize(66, 70);
 
         const roleTag = isMonster ? '怪獸Boss' : u.id === 'giant_g03' ? '五機合體' : '巨大英雄';
+        const monsterBoss = isMonster ? getMonsterBossProfile(u.id) : undefined;
+        const extraLine = monsterBoss
+          ? `弱點：${formatBossWeaknesses(monsterBoss.weaknesses)} (+35%)`
+          : `絕招：「${u.specialName ?? ''}」  ${u.flying ? '空戰可' : '陸戰型'}`;
         const info = this.add.text(
-          startX + 84,
-          y + 38,
+          startX + 94,
+          y + 46,
           `${u.name} [${roleTag}]\n` +
             `HP ${u.maxHp}  攻 ${u.atk}  防 ${u.def}  必殺 ${u.special}\n` +
-            `絕招：「${u.specialName ?? ''}」  ${u.flying ? '空戰可' : '陸戰型'}`,
+            extraLine,
           {
             fontFamily: UI_FONT_FAMILY,
-            fontSize: '12px',
+            fontSize: '14px',
             color: PALETTE.PURE_WHITE,
             lineSpacing: 6,
             letterSpacing: 0.3,
-            wordWrap: { width: 306 },
+            wordWrap: { width: 352 },
           }
         ).setOrigin(0, 0.5);
         giantItems.push(rowBg, icon, info);
       });
     };
-    renderGiantColumn(GIANT_HERO_UNITS, -404, false);
+    renderGiantColumn(GIANT_HERO_UNITS, -464, false);
     renderGiantColumn(GIANT_MONSTER_UNITS, 8, true);
+
+    const chapterWeakEntries = Object.values(CHAPTER_BOSS_PROFILES).map(
+      (bp) => `第${bp.missionId}章 ${bp.name.split('・')[1] ?? bp.name}：${formatBossWeaknesses(bp.weaknesses)}`
+    );
+    const chapterWeakStrip = this.add.text(
+      -404,
+      206,
+      `🔍 8 章司令 Boss 弱點情報（命中 +35% 並可打斷蓄力大招）：\n` +
+        `${chapterWeakEntries.slice(0, 4).join(' ｜ ')}\n` +
+        `${chapterWeakEntries.slice(4, 8).join(' ｜ ')}`,
+      {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '10.5px',
+        color: PALETTE.GOLD_BRIGHT,
+        lineSpacing: 4,
+        wordWrap: { width: 808 },
+      }
+    );
+    giantItems.push(chapterWeakStrip);
     giantPage.add(giantItems);
 
-    const closeBtn = this.add.rectangle(0, 256, 168, 38, PALETTE_HEX.CYBER_CYAN, 1);
+    const closeBtn = this.add.rectangle(0, 304, 196, 44, PALETTE_HEX.CYBER_CYAN, 1);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     closeBtn.on('pointerdown', () => {
       this.codexOverlay.setVisible(false);
       this.registry.set('pointerOverUI', false);
     });
-    const closeTxt = this.add.text(0, 256, '關閉圖鑑', {
+    const closeTxt = this.add.text(0, 304, '關閉圖鑑', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14px',
+      fontSize: '16px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.5,
     });
@@ -5628,12 +6118,12 @@ export class UIScene extends Phaser.Scene {
     this.bindUiHover(bg);
     this.heroTechTreeOverlay.add(bg);
 
-    const cardW = 1040;
-    const cardH = 600;
-    const vpX = -504;
-    const vpY = -242;
-    const vpW = 704;
-    const vpH = 488;
+    const cardW = 1180;
+    const cardH = 700;
+    const vpX = -572;
+    const vpY = -280;
+    const vpW = 776;
+    const vpH = 562;
     const vpCx = vpX + vpW / 2;
     const vpCy = vpY + vpH / 2;
 
@@ -5649,28 +6139,28 @@ export class UIScene extends Phaser.Scene {
     // 左側節點網格內凹視窗（支援縮放與平移）
     this.drawRecessedWell(panelGfx, vpX, vpY, vpW, vpH, PALETTE_HEX.VOID_BLACK, 0.96, false);
     // 右側節點詳情與敵方情報內凹視窗
-    this.drawRecessedWell(panelGfx, 212, -242, 292, 280, PALETTE_HEX.VOID_BLACK, 0.94, true);
-    this.drawRecessedWell(panelGfx, 212, 46, 292, 134, PALETTE_HEX.VOID_BLACK, 0.94, true);
-    this.drawRecessedWell(panelGfx, 212, 188, 292, 58, PALETTE_HEX.VOID_BLACK, 0.9, false);
+    this.drawRecessedWell(panelGfx, 216, -280, 356, 330, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.drawRecessedWell(panelGfx, 216, 58, 356, 148, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.drawRecessedWell(panelGfx, 216, 214, 356, 68, PALETTE_HEX.VOID_BLACK, 0.9, false);
     // 底部總加成條
-    this.drawRecessedWell(panelGfx, -504, 254, 1008, 34, PALETTE_HEX.VOID_BLACK, 0.95, true);
+    this.drawRecessedWell(panelGfx, -572, 290, 1144, 44, PALETTE_HEX.VOID_BLACK, 0.95, true);
     this.heroTechTreeOverlay.add(panelGfx);
 
-    const title = this.add.text(-502, -276, '⚡ 全基地科技天賦星盤（10 大分支・流亡黯道式網格）', {
+    const title = this.add.text(-570, -318, '⚡ 全基地科技天賦星盤（10 分支）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '18px',
       color: PALETTE.GOLD_BRIGHT,
-    });
-    this.heroTechTreeHeaderPointsText = this.add.text(-88, -275, '', {
+    }).setOrigin(0, 0.5);
+    this.heroTechTreeHeaderPointsText = this.add.text(-252, -318, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '11px',
+      fontSize: '14px',
       color: PALETTE.CYBER_CYAN,
-    });
+    }).setOrigin(0, 0.5);
     this.heroTechTreeOverlay.add([title, this.heroTechTreeHeaderPointsText]);
 
     // 切換檢視我方／邪派 AI 科技樹
     this.heroTechTreeViewToggleRect = this.add
-      .rectangle(262, -267, 114, 24, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(290, -316, 134, 38, PALETTE_HEX.SLATE_BLUE, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.heroTechTreeViewToggleRect);
     this.heroTechTreeViewToggleRect.on('pointerdown', () => {
@@ -5679,9 +6169,9 @@ export class UIScene extends Phaser.Scene {
       this.renderHeroTechTreeOverlay();
     });
     this.heroTechTreeViewToggleText = this.add
-      .text(262, -267, '檢視：我方', {
+      .text(290, -316, '檢視：我方', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -5696,16 +6186,16 @@ export class UIScene extends Phaser.Scene {
 
     // 重置退點按鈕
     this.heroTechTreeResetBtnRect = this.add
-      .rectangle(376, -267, 94, 24, PALETTE_HEX.AMBER_ORANGE, 1)
+      .rectangle(418, -316, 108, 38, PALETTE_HEX.AMBER_ORANGE, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.heroTechTreeResetBtnRect);
     this.heroTechTreeResetBtnRect.on('pointerdown', () => {
       this.game.events.emit('hero-tech:reset');
     });
     const resetTxt = this.add
-      .text(376, -267, '重置退點', {
+      .text(418, -316, '重置退點', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '14px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -5720,7 +6210,7 @@ export class UIScene extends Phaser.Scene {
 
     // 關閉按鈕
     const closeRect = this.add
-      .rectangle(466, -267, 70, 24, PALETTE_HEX.CRIMSON_RED, 1)
+      .rectangle(526, -316, 90, 38, PALETTE_HEX.CRIMSON_RED, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(closeRect);
     closeRect.on('pointerdown', () => {
@@ -5730,9 +6220,9 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playSfx('click');
     });
     const closeTxt = this.add
-      .text(466, -267, '✕ 關閉', {
+      .text(526, -316, '✕ 關閉', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -5764,7 +6254,7 @@ export class UIScene extends Phaser.Scene {
     const coreTxt = this.add
       .text(0, 0, '基地核心', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
       })
       .setOrigin(0.5, 0.5);
@@ -5779,10 +6269,10 @@ export class UIScene extends Phaser.Scene {
       const lbl = this.add
         .text(bx, by, `${elMeta.icon} ${elMeta.name}`, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '14px',
+          fontSize: '16px',
           color: elMeta.color,
           backgroundColor: PALETTE.VOID_BLACK,
-          padding: { x: 4, y: 2 },
+          padding: { x: 6, y: 3 },
         })
         .setOrigin(0.5, 0.5);
       this.heroTechTreeCanvasContainer.add(lbl);
@@ -5826,7 +6316,7 @@ export class UIScene extends Phaser.Scene {
       const nodeTxt = this.add
         .text(nx, ny, node.shortLabel, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: node.tier === 'keystone' ? '12px' : node.tier === 'notable' ? '11px' : '10px',
+          fontSize: node.tier === 'keystone' ? '14px' : node.tier === 'notable' ? '13.5px' : '13px',
           color: PALETTE.SILVER_MIST,
         })
         .setOrigin(0.5, 0.5);
@@ -5835,10 +6325,10 @@ export class UIScene extends Phaser.Scene {
     }
 
     // 左上角縮放控制列（置於視窗上方，不隨畫布裁切）
-    const zoomBtnY = -226;
+    const zoomBtnY = -258;
     const makeZoomBtn = (x: number, w: number, label: string, onClick: () => void): void => {
       const r = this.add
-        .rectangle(x, zoomBtnY, w, 20, PALETTE_HEX.SLATE_BLUE, 0.92)
+        .rectangle(x, zoomBtnY, w, 30, PALETTE_HEX.SLATE_BLUE, 0.92)
         .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.9)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -5849,45 +6339,45 @@ export class UIScene extends Phaser.Scene {
       const t = this.add
         .text(x, zoomBtnY, label, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10px',
+          fontSize: '13.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
       this.heroTechTreeOverlay.add([r, t]);
     };
 
-    makeZoomBtn(-486, 24, '－', () => this.adjustHeroTechTreeZoom(-0.14));
+    makeZoomBtn(-546, 32, '－', () => this.adjustHeroTechTreeZoom(-0.14));
     this.heroTechTreeZoomText = this.add
-      .text(-450, zoomBtnY, '48%', {
+      .text(-502, zoomBtnY, '48%', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '10px',
+        fontSize: '13.5px',
         color: PALETTE.GOLD_BRIGHT,
       })
       .setOrigin(0.5, 0.5);
     this.heroTechTreeOverlay.add(this.heroTechTreeZoomText);
-    makeZoomBtn(-414, 24, '＋', () => this.adjustHeroTechTreeZoom(0.14));
-    makeZoomBtn(-372, 46, '全景', () => {
-      this.heroTechTreeZoom = 0.44;
+    makeZoomBtn(-458, 32, '＋', () => this.adjustHeroTechTreeZoom(0.14));
+    makeZoomBtn(-406, 56, '全景', () => {
+      this.heroTechTreeZoom = 0.48;
       this.heroTechTreePanX = 0;
       this.heroTechTreePanY = 0;
       this.applyHeroTechTreeViewportTransform();
     });
-    makeZoomBtn(-322, 46, '置中', () => {
-      this.heroTechTreeZoom = 0.85;
+    makeZoomBtn(-344, 56, '置中', () => {
+      this.heroTechTreeZoom = 0.88;
       this.heroTechTreePanX = 0;
       this.heroTechTreePanY = 0;
       this.applyHeroTechTreeViewportTransform();
     });
 
     // 視窗底部 10 大分支快速跳轉列
-    const pillStartX = -466;
-    const pillStep = 69;
+    const pillStartX = -530;
+    const pillStep = 76;
     HERO_TECH_ELEMENT_ORDER.forEach((elId, idx) => {
       const meta = HERO_TECH_ELEMENTS[elId];
       const px = pillStartX + idx * pillStep;
-      const py = 230;
+      const py = 262;
       const pill = this.add
-        .rectangle(px, py, 64, 20, PALETTE_HEX.DEEP_NAVY, 0.92)
+        .rectangle(px, py, 72, 28, PALETTE_HEX.DEEP_NAVY, 0.92)
         .setStrokeStyle(1, meta.hex, 0.95)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(pill);
@@ -5898,7 +6388,7 @@ export class UIScene extends Phaser.Scene {
       const pillTxt = this.add
         .text(px, py, `${meta.icon}${meta.shortTag}`, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10px',
+          fontSize: '13px',
           color: meta.color,
         })
         .setOrigin(0.5, 0.5);
@@ -5930,34 +6420,35 @@ export class UIScene extends Phaser.Scene {
     );
 
     // 右側 Tooltip 詳情面板
-    this.heroTechTreeTooltipTitle = this.add.text(222, -232, '', {
+    this.heroTechTreeTooltipTitle = this.add.text(228, -268, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '18px',
       color: PALETTE.GOLD_BRIGHT,
-      wordWrap: { width: 272 },
+      wordWrap: { width: 332 },
     });
-    this.heroTechTreeTooltipMeta = this.add.text(222, -206, '', {
+    this.heroTechTreeTooltipMeta = this.add.text(228, -238, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '10px',
+      fontSize: '13.5px',
       color: PALETTE.CYBER_CYAN,
-      wordWrap: { width: 272 },
+      wordWrap: { width: 332 },
     });
-    this.heroTechTreeTooltipPrereq = this.add.text(222, -184, '', {
+    this.heroTechTreeTooltipPrereq = this.add.text(228, -210, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '10px',
+      fontSize: '13.5px',
       color: PALETTE.SILVER_MIST,
-      wordWrap: { width: 272 },
+      wordWrap: { width: 332 },
+      lineSpacing: 5,
     });
-    this.heroTechTreeTooltipDesc = this.add.text(222, -148, '', {
+    this.heroTechTreeTooltipDesc = this.add.text(228, -162, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '11px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
-      lineSpacing: 4,
-      wordWrap: { width: 272 },
+      lineSpacing: 6,
+      wordWrap: { width: 332 },
     });
 
     this.heroTechTreeLearnBtnRect = this.add
-      .rectangle(358, 14, 260, 28, PALETTE_HEX.EMERALD_GREEN, 1)
+      .rectangle(394, 20, 326, 42, PALETTE_HEX.EMERALD_GREEN, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.heroTechTreeLearnBtnRect);
     this.heroTechTreeLearnBtnRect.on('pointerdown', () => {
@@ -5966,39 +6457,39 @@ export class UIScene extends Phaser.Scene {
       }
     });
     this.heroTechTreeLearnBtnText = this.add
-      .text(358, 14, '點擊學習此節點 (-1點)', {
+      .text(394, 20, '點擊學習此節點 (-1點)', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
-    this.heroTechTreeEnemyIntelText = this.add.text(222, 54, '', {
+    this.heroTechTreeEnemyIntelText = this.add.text(228, 66, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '10px',
+      fontSize: '13.5px',
       color: PALETTE.CRIMSON_RED,
-      lineSpacing: 3,
-      wordWrap: { width: 272 },
+      lineSpacing: 5,
+      wordWrap: { width: 332 },
     });
 
     const sourceHintText = this.add.text(
+      228,
       222,
-      194,
-      '💡 勝戰(+2~3)｜研究(+2)｜寶箱(+1)｜每日(+1,5日+2)\n拖曳平移・滾輪縮放・點選下方分支快速聚焦，免費退點。',
+      '💡 勝戰(+2~3)｜研究(+2)｜寶箱(+1)｜每日(+1)\n拖曳平移・滾輪縮放・點選下方分支聚焦，免費退點。',
       {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '9px',
+        fontSize: '13px',
         color: PALETTE.SILVER_MIST,
-        lineSpacing: 4,
-        wordWrap: { width: 274 },
+        lineSpacing: 5,
+        wordWrap: { width: 334 },
       }
     );
 
-    this.heroTechTreeStatsSummaryText = this.add.text(-494, 263, '', {
+    this.heroTechTreeStatsSummaryText = this.add.text(-560, 302, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '10px',
+      fontSize: '13.5px',
       color: PALETTE.GOLD_BRIGHT,
-      wordWrap: { width: 988 },
+      wordWrap: { width: 1120 },
     });
 
     this.heroTechTreeOverlay.add([
@@ -6046,8 +6537,8 @@ export class UIScene extends Phaser.Scene {
 
   private applyHeroTechTreeViewportTransform(): void {
     if (!this.heroTechTreeCanvasContainer) return;
-    const vpCx = -152;
-    const vpCy = 2;
+    const vpCx = -184;
+    const vpCy = 1;
     this.heroTechTreeCanvasContainer.setPosition(vpCx + this.heroTechTreePanX, vpCy + this.heroTechTreePanY);
     this.heroTechTreeCanvasContainer.setScale(this.heroTechTreeZoom);
     if (this.heroTechTreeZoomText) {
@@ -6059,10 +6550,10 @@ export class UIScene extends Phaser.Scene {
     if (!this.heroTechTreeMaskGfx || !this.heroTechTreeOverlay) return;
     const sx = this.heroTechTreeOverlay.scaleX || 1;
     const sy = this.heroTechTreeOverlay.scaleY || 1;
-    const mx = this.heroTechTreeOverlay.x + -504 * sx;
-    const my = this.heroTechTreeOverlay.y + -242 * sy;
-    const mw = 704 * sx;
-    const mh = 488 * sy;
+    const mx = this.heroTechTreeOverlay.x + -572 * sx;
+    const my = this.heroTechTreeOverlay.y + -280 * sy;
+    const mw = 776 * sx;
+    const mh = 562 * sy;
     this.heroTechTreeMaskGfx.clear();
     this.heroTechTreeMaskGfx.fillStyle(0xffffff, 1);
     this.heroTechTreeMaskGfx.fillRect(mx, my, mw, mh);
@@ -6341,16 +6832,16 @@ export class UIScene extends Phaser.Scene {
     if (!this.codexCustomHeroContent) return;
     this.codexCustomHeroContent.removeAll(true);
 
-    const header = this.add.text(-346, -196, '★ 玩家自訂原創英雄檔案（可隨時修改並按 [K] 派遣出戰）', {
+    const header = this.add.text(-420, -240, '★ 玩家自訂原創英雄檔案（可隨時修改並按 [K] 派遣出戰）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '12px',
+      fontSize: '15px',
       fontStyle: 'bold',
       color: PALETTE.CYBER_CYAN,
     });
     this.codexCustomHeroContent.add(header);
 
     const cardG = this.add.graphics();
-    this.drawMetalPanel(cardG, -346, -166, 692, 326, {
+    this.drawMetalPanel(cardG, -420, -206, 840, 400, {
       baseColor: PALETTE_HEX.SLATE_BLUE,
       alpha: 0.72,
       rivets: true,
@@ -6360,16 +6851,16 @@ export class UIScene extends Phaser.Scene {
 
     if (!this.currentCustomHero) {
       const emptyTxt = this.add
-        .text(0, -30, '尚未建立自訂英雄\n\n點擊下方按鈕或頂部「英雄」按鈕，即可設計專屬配色、必殺技與能力定位！', {
+        .text(0, -34, '尚未建立自訂英雄\n\n點擊下方按鈕或頂部「英雄」按鈕，即可設計專屬配色、必殺技與能力定位！', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '14px',
+          fontSize: '16px',
           fontStyle: 'bold',
           color: PALETTE.SILVER_MIST,
           align: 'center',
-          lineSpacing: 6,
+          lineSpacing: 8,
         })
         .setOrigin(0.5, 0.5);
-      const createBtn = this.add.rectangle(0, 74, 210, 38, PALETTE_HEX.GOLD_BRIGHT, 1);
+      const createBtn = this.add.rectangle(0, 88, 240, 44, PALETTE_HEX.GOLD_BRIGHT, 1);
       createBtn.setInteractive({ useHandCursor: true });
       this.bindUiHover(createBtn);
       createBtn.on('pointerdown', () => {
@@ -6377,9 +6868,9 @@ export class UIScene extends Phaser.Scene {
         this.openCustomHeroOverlay();
       });
       const createTxt = this.add
-        .text(0, 74, '★ 立即建立自訂英雄', {
+        .text(0, 88, '★ 立即建立自訂英雄', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '13px',
+          fontSize: '15.5px',
           fontStyle: 'bold',
           color: PALETTE.VOID_BLACK,
         })
@@ -6395,26 +6886,26 @@ export class UIScene extends Phaser.Scene {
     const roleOpt = getCustomHeroRole(cfg.roleId);
 
     const wellG = this.add.graphics();
-    this.drawRecessedWell(wellG, -322, -140, 176, 224, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.drawRecessedWell(wellG, -396, -176, 200, 260, PALETTE_HEX.VOID_BLACK, 0.94, true);
     this.codexCustomHeroContent.add(wellG);
 
     const spec = this.getCustomHeroSpriteSpec();
     const spr = this.add
-      .sprite(-234, -36, spec.key, spec.frame)
-      .setDisplaySize(112, 112)
+      .sprite(-296, -62, spec.key, spec.frame)
+      .setDisplaySize(124, 124)
       .setTint(colorOpt.hex);
     const colorBadge = this.add
-      .text(-234, 56, `配色：${colorOpt.label}`, {
+      .text(-296, 46, `配色：${colorOpt.label}`, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '14.5px',
         fontStyle: 'bold',
         color: colorOpt.css,
       })
       .setOrigin(0.5, 0.5);
 
     const details = this.add.text(
-      -124,
-      -134,
+      -172,
+      -170,
       `英雄代號：${cfg.name}\n` +
         `戰鬥定位：${roleOpt.label}（${roleOpt.isMelee ? '近戰突擊' : '遠程火力'}）\n` +
         `基礎能力：HP ${roleOpt.maxHp} ｜ 攻 ${roleOpt.atk} ｜ 防 ${roleOpt.def} ｜ 必殺 ${roleOpt.special}\n\n` +
@@ -6423,15 +6914,15 @@ export class UIScene extends Phaser.Scene {
         `出擊狀態：已編入主力出擊小隊（按 [K] 迎擊即自動登場並施放必殺技）`,
       {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         fontStyle: 'bold',
         color: PALETTE.PURE_WHITE,
         lineSpacing: 8,
-        wordWrap: { width: 448 },
+        wordWrap: { width: 560 },
       }
     );
 
-    const editBtn = this.add.rectangle(104, 112, 196, 34, PALETTE_HEX.GOLD_BRIGHT, 1);
+    const editBtn = this.add.rectangle(110, 146, 240, 44, PALETTE_HEX.GOLD_BRIGHT, 1);
     editBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(editBtn);
     editBtn.on('pointerdown', () => {
@@ -6439,9 +6930,9 @@ export class UIScene extends Phaser.Scene {
       this.openCustomHeroOverlay();
     });
     const editTxt = this.add
-      .text(104, 112, '✎ 編輯 ／ 重新設計英雄', {
+      .text(110, 146, '✎ 編輯 ／ 重新設計英雄', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '15px',
         fontStyle: 'bold',
         color: PALETTE.VOID_BLACK,
       })
@@ -6452,7 +6943,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   private applyCrispToContainer(container: Phaser.GameObjects.Container): void {
-    const dpr = Math.max(2, Math.min(3, Math.ceil(window.devicePixelRatio || 2)));
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     for (const child of container.list) {
       if (child instanceof Phaser.GameObjects.Text) {
         child.setResolution(dpr);
@@ -6473,8 +6964,8 @@ export class UIScene extends Phaser.Scene {
     this.settingsOverlay.setDepth(10010);
     this.settingsOverlay.setVisible(false);
 
-    const w = 620;
-    const h = 590;
+    const w = 720;
+    const h = 680;
     const x = -w / 2;
     const y = -h / 2;
 
@@ -6501,23 +6992,23 @@ export class UIScene extends Phaser.Scene {
       hazardColor: PALETTE_HEX.GOLD_BRIGHT,
       accentBorder: PALETTE_HEX.CYBER_CYAN,
     });
-    this.drawIndicatorLight(chrome, x + 22, y + 26, PALETTE_HEX.CYBER_CYAN, true);
-    this.drawRecessedWell(chrome, x + 16, y + 48, w - 32, 114, PALETTE_HEX.VOID_BLACK, 0.92, true);
-    this.drawRecessedWell(chrome, x + 16, y + 170, w - 32, 182, PALETTE_HEX.VOID_BLACK, 0.92, true);
-    this.drawRecessedWell(chrome, x + 16, y + 360, w - 32, 164, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawIndicatorLight(chrome, x + 22, y + 30, PALETTE_HEX.CYBER_CYAN, true);
+    this.drawRecessedWell(chrome, x + 16, y + 56, w - 32, 134, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(chrome, x + 16, y + 198, w - 32, 212, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(chrome, x + 16, y + 418, w - 32, 192, PALETTE_HEX.VOID_BLACK, 0.92, true);
 
     const heading = this.add
-      .text(x + 34, y + 26, '⚙ 系統設定 // SYSTEM SETTINGS', {
+      .text(x + 36, y + 30, '⚙ 系統設定 // SYSTEM SETTINGS', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '16px',
+        fontSize: '19px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.6,
       })
       .setOrigin(0, 0.5);
 
     const closeBtn = this.add
-      .rectangle(x + w - 82, y + 14, 66, 26, PALETTE_HEX.CRIMSON_RED, 1)
+      .rectangle(x + w - 96, y + 12, 80, 38, PALETTE_HEX.CRIMSON_RED, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
@@ -6527,20 +7018,20 @@ export class UIScene extends Phaser.Scene {
       this.registry.set('pointerOverUI', false);
     });
     const closeTxt = this.add
-      .text(x + w - 49, y + 27, '關閉', {
+      .text(x + w - 56, y + 31, '關閉', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     // ── Section 1: 畫質設定（自動偵測硬體並依 FPS 動態升降） ──
     const qualitySectionTitle = this.add
-      .text(x + 28, y + 62, '■ 畫質設定（自動偵測硬體並依 FPS 動態升降）', {
+      .text(x + 28, y + 72, '■ 畫質設定（自動偵測硬體並依 FPS 動態升降）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15.5px',
         color: PALETTE.CYBER_CYAN,
       })
       .setOrigin(0, 0.5);
@@ -6556,11 +7047,11 @@ export class UIScene extends Phaser.Scene {
     ]);
     this.attachButtonBevel(closeBtn, closeTxt, this.settingsOverlay);
 
-    const qBtnW = 132;
-    const qBtnH = 32;
-    const qGap = 10;
+    const qBtnW = 156;
+    const qBtnH = 40;
+    const qGap = 12;
     const qStartX = -((qBtnW * 4 + qGap * 3) / 2);
-    const qBtnY = y + 76;
+    const qBtnY = y + 90;
 
     QUALITY_MODE_ORDER.forEach((mode, idx) => {
       const bx = qStartX + idx * (qBtnW + qGap);
@@ -6577,7 +7068,7 @@ export class UIScene extends Phaser.Scene {
         .text(bx + qBtnW / 2, qBtnY + qBtnH / 2, QUALITY_MODE_LABELS[mode], {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '13px',
+          fontSize: '14.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -6589,10 +7080,10 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.settingsStatusText = this.add
-      .text(x + 28, y + 116, '', {
+      .text(x + 28, y + 138, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '11.5px',
+        fontSize: '13.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0, 0);
@@ -6600,12 +7091,12 @@ export class UIScene extends Phaser.Scene {
     const qualityHintText = this.add
       .text(
         x + 28,
-        y + 137,
-        '高：完整光暈、粒子與房間微動態｜中：關閉光暈、粒子減半、降頻更新｜低：精簡粒子並停用微動態',
+        y + 162,
+        '高：完整光暈與粒子｜中：粒子減半｜低：精簡粒子停用微動態',
         {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '10.5px',
+          fontSize: '13px',
           color: PALETTE.SILVER_MIST,
         }
       )
@@ -6613,10 +7104,10 @@ export class UIScene extends Phaser.Scene {
 
     // ── Section 2: 音效與環境音設定（即時套用） ──
     const audioSecTitle = this.add
-      .text(x + 28, y + 184, '■ 音效與環境音設定（即時套用）', {
+      .text(x + 28, y + 214, '■ 音效與環境音設定（即時套用）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15.5px',
         color: PALETTE.CYBER_CYAN,
       })
       .setOrigin(0, 0.5);
@@ -6629,14 +7120,14 @@ export class UIScene extends Phaser.Scene {
       rowY: number;
       fillColor: number;
     }> = [
-      { key: 'master', label: '主音量', rowY: y + 214, fillColor: PALETTE_HEX.GOLD_BRIGHT },
-      { key: 'music', label: '音樂／環境音', rowY: y + 248, fillColor: PALETTE_HEX.CYBER_CYAN },
-      { key: 'sfx', label: '音效／警報', rowY: y + 282, fillColor: PALETTE_HEX.EMERALD_GREEN },
+      { key: 'master', label: '主音量', rowY: y + 248, fillColor: PALETTE_HEX.GOLD_BRIGHT },
+      { key: 'music', label: '音樂／環境音', rowY: y + 288, fillColor: PALETTE_HEX.CYBER_CYAN },
+      { key: 'sfx', label: '音效／警報', rowY: y + 328, fillColor: PALETTE_HEX.EMERALD_GREEN },
     ];
 
-    const trackX = x + 190;
-    const trackW = 264;
-    const trackH = 14;
+    const trackX = x + 216;
+    const trackW = 310;
+    const trackH = 16;
 
     const updateChannel = (key: 'master' | 'music' | 'sfx', nextVal: number): void => {
       const clamped = Math.max(0, Math.min(1, Math.round(nextVal * 20) / 20));
@@ -6652,13 +7143,13 @@ export class UIScene extends Phaser.Scene {
         .text(x + 28, sd.rowY, sd.label, {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '13px',
+          fontSize: '15px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0, 0.5);
 
       const minusBtn = this.add
-        .rectangle(trackX - 32, sd.rowY - 12, 24, 24, PALETTE_HEX.SLATE_BLUE, 1)
+        .rectangle(trackX - 42, sd.rowY - 16, 34, 32, PALETTE_HEX.SLATE_BLUE, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(minusBtn);
@@ -6673,10 +7164,10 @@ export class UIScene extends Phaser.Scene {
         audioSystem.playSfx('click');
       });
       const minusTxt = this.add
-        .text(trackX - 20, sd.rowY, '−', {
+        .text(trackX - 25, sd.rowY, '−', {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '14px',
+          fontSize: '16px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -6689,12 +7180,12 @@ export class UIScene extends Phaser.Scene {
         .rectangle(trackX + 1, sd.rowY, trackW - 2, trackH - 4, sd.fillColor, 0.95)
         .setOrigin(0, 0.5);
       const thumbRect = this.add
-        .rectangle(trackX, sd.rowY, 10, 22, PALETTE_HEX.PURE_WHITE, 1)
+        .rectangle(trackX, sd.rowY, 12, 24, PALETTE_HEX.PURE_WHITE, 1)
         .setOrigin(0.5, 0.5)
         .setStrokeStyle(1, PALETTE_HEX.VOID_BLACK, 1);
 
       const hitTrack = this.add
-        .rectangle(trackX - 6, sd.rowY, trackW + 12, 28, PALETTE_HEX.VOID_BLACK, 0.001)
+        .rectangle(trackX - 6, sd.rowY, trackW + 12, 32, PALETTE_HEX.VOID_BLACK, 0.001)
         .setOrigin(0, 0.5)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(hitTrack);
@@ -6715,7 +7206,7 @@ export class UIScene extends Phaser.Scene {
       });
 
       const plusBtn = this.add
-        .rectangle(trackX + trackW + 8, sd.rowY - 12, 24, 24, PALETTE_HEX.SLATE_BLUE, 1)
+        .rectangle(trackX + trackW + 8, sd.rowY - 16, 34, 32, PALETTE_HEX.SLATE_BLUE, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(plusBtn);
@@ -6730,10 +7221,10 @@ export class UIScene extends Phaser.Scene {
         audioSystem.playSfx('click');
       });
       const plusTxt = this.add
-        .text(trackX + trackW + 20, sd.rowY, '+', {
+        .text(trackX + trackW + 25, sd.rowY, '+', {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '14px',
+          fontSize: '16px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -6742,7 +7233,7 @@ export class UIScene extends Phaser.Scene {
         .text(x + w - 28, sd.rowY, '85%', {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '13px',
+          fontSize: '15px',
           color: PALETTE.GOLD_BRIGHT,
         })
         .setOrigin(1, 0.5);
@@ -6769,7 +7260,7 @@ export class UIScene extends Phaser.Scene {
 
     // 靜音切換＋背景音樂切換＋試聽音效按鈕
     this.settingsMuteBtnRect = this.add
-      .rectangle(x + 28, y + 312, 178, 28, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(x + 28, y + 360, 212, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.settingsMuteBtnRect);
@@ -6784,16 +7275,16 @@ export class UIScene extends Phaser.Scene {
       this.refreshSettingsOverlay();
     });
     this.settingsMuteBtnText = this.add
-      .text(x + 117, y + 326, '聲音輸出：開啟', {
+      .text(x + 134, y + 380, '聲音輸出：開啟', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '12.5px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     this.settingsBgmRect = this.add
-      .rectangle(x + 216, y + 312, 186, 28, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(x + 252, y + 360, 216, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.settingsBgmRect);
@@ -6805,16 +7296,16 @@ export class UIScene extends Phaser.Scene {
       this.refreshSettingsOverlay();
     });
     this.settingsBgmText = this.add
-      .text(x + 309, y + 326, '背景音樂：關閉', {
+      .text(x + 360, y + 380, '背景音樂：關閉', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '12.5px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     const testSfxBtn = this.add
-      .rectangle(x + 412, y + 312, 180, 28, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(x + 480, y + 360, 212, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(testSfxBtn);
@@ -6822,10 +7313,10 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playAlarm('warning');
     });
     const testSfxTxt = this.add
-      .text(x + 502, y + 326, '🔊 試聽警報與音效', {
+      .text(x + 586, y + 380, '🔊 試聽警報與音效', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '12.5px',
+        fontSize: '14.5px',
         color: PALETTE.GOLD_BRIGHT,
       })
       .setOrigin(0.5, 0.5);
@@ -6854,19 +7345,19 @@ export class UIScene extends Phaser.Scene {
 
     // ── Section 3: 粒子、特效與介面設定 ──
     const gfxTitle = this.add
-      .text(x + 28, y + 374, '■ 粒子、特效與介面設定（即時套用）', {
+      .text(x + 28, y + 434, '■ 粒子、特效與介面設定（即時套用）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15.5px',
         color: PALETTE.CYBER_CYAN,
       })
       .setOrigin(0, 0.5);
 
     const particleLbl = this.add
-      .text(x + 28, y + 408, '粒子密度：', {
+      .text(x + 28, y + 474, '粒子密度：', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0, 0.5);
@@ -6879,9 +7370,9 @@ export class UIScene extends Phaser.Scene {
       { id: 'low', label: '低 (關閉)' },
     ];
     qOptions.forEach((opt, idx) => {
-      const bx = x + 148 + idx * 148;
+      const bx = x + 156 + idx * 182;
       const r = this.add
-        .rectangle(bx, y + 394, 138, 28, PALETTE_HEX.SLATE_BLUE, 1)
+        .rectangle(bx, y + 454, 170, 40, PALETTE_HEX.SLATE_BLUE, 1)
         .setOrigin(0, 0)
         .setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -6892,10 +7383,10 @@ export class UIScene extends Phaser.Scene {
         audioSystem.playSfx('click');
       });
       const t = this.add
-        .text(bx + 69, y + 408, opt.label, {
+        .text(bx + 85, y + 474, opt.label, {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '13px',
+          fontSize: '14.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -6905,16 +7396,16 @@ export class UIScene extends Phaser.Scene {
     });
 
     const fxLbl = this.add
-      .text(x + 28, y + 446, '震屏與視覺特效：', {
+      .text(x + 28, y + 524, '震屏與視覺特效：', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0, 0.5);
 
     this.settingsEffectsBtnRect = this.add
-      .rectangle(x + 178, y + 432, 414, 28, PALETTE_HEX.EMERALD_GREEN, 1)
+      .rectangle(x + 196, y + 504, 496, 40, PALETTE_HEX.EMERALD_GREEN, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.settingsEffectsBtnRect);
@@ -6925,17 +7416,17 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playSfx('click');
     });
     this.settingsEffectsBtnText = this.add
-      .text(x + 385, y + 446, '視覺特效：開啟（震屏／紅光／房間微動）', {
+      .text(x + 444, y + 524, '視覺特效：開啟（震屏／紅光／房間微動）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
     // 介面字體與自動存檔
     this.settingsFontRect = this.add
-      .rectangle(x + 28, y + 474, 274, 34, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(x + 28, y + 556, 324, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.settingsFontRect);
@@ -6944,16 +7435,16 @@ export class UIScene extends Phaser.Scene {
       this.refreshSettingsOverlay();
     });
     this.settingsFontText = this.add
-      .text(x + 165, y + 491, '介面字體：中（點擊切換）', {
+      .text(x + 190, y + 576, '介面字體：中（點擊切換）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     this.settingsAutosaveRect = this.add
-      .rectangle(x + 318, y + 474, 274, 34, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(x + 368, y + 556, 324, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.settingsAutosaveRect);
@@ -6974,17 +7465,17 @@ export class UIScene extends Phaser.Scene {
       this.refreshSettingsOverlay();
     });
     this.settingsAutosaveText = this.add
-      .text(x + 455, y + 491, '自動存檔：開啟', {
+      .text(x + 530, y + 576, '自動存檔：開啟', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     // 底部重設與確定掣
     const resetBtn = this.add
-      .rectangle(x + 16, y + h - 48, 184, 34, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(x + 16, y + h - 56, 212, 44, PALETTE_HEX.SLATE_BLUE, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(resetBtn);
@@ -7000,16 +7491,16 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playSfx('click');
     });
     const resetTxt = this.add
-      .text(x + 108, y + h - 31, '重設預設值', {
+      .text(x + 122, y + h - 34, '重設預設值', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     const doneBtn = this.add
-      .rectangle(x + w - 200, y + h - 48, 184, 34, PALETTE_HEX.GOLD_BRIGHT, 1)
+      .rectangle(x + w - 228, y + h - 56, 212, 44, PALETTE_HEX.GOLD_BRIGHT, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(doneBtn);
@@ -7019,10 +7510,10 @@ export class UIScene extends Phaser.Scene {
       this.registry.set('pointerOverUI', false);
     });
     const doneTxt = this.add
-      .text(x + w - 108, y + h - 31, '完成並返回基地', {
+      .text(x + w - 122, y + h - 34, '完成並返回基地', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -7151,8 +7642,8 @@ export class UIScene extends Phaser.Scene {
     bg.setInteractive();
     this.bindUiHover(bg);
 
-    const cardW = 680;
-    const cardH = 476;
+    const cardW = 780;
+    const cardH = 580;
     const chrome = this.add.graphics();
     this.drawMetalPanel(chrome, -cardW / 2, -cardH / 2, cardW, cardH, {
       baseColor: PALETTE_HEX.DEEP_NAVY,
@@ -7163,14 +7654,14 @@ export class UIScene extends Phaser.Scene {
       accentBorder: PALETTE_HEX.CYBER_CYAN,
     });
     // 左側預覽凹槽
-    this.drawRecessedWell(chrome, -318, -172, 196, 316, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.drawRecessedWell(chrome, -366, -214, 226, 386, PALETTE_HEX.VOID_BLACK, 0.94, true);
     // 名稱輸入凹槽
-    this.drawRecessedWell(chrome, -104, -148, 422, 34, PALETTE_HEX.VOID_BLACK, 0.96, false);
+    this.drawRecessedWell(chrome, -120, -184, 484, 42, PALETTE_HEX.VOID_BLACK, 0.96, false);
 
     const title = this.add
-      .text(-318, -206, '★ 自訂英雄工作室 — 建立專屬原創戰士', {
+      .text(-366, -252, '★ 自訂英雄工作室 — 建立專屬原創戰士', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '19px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
       })
@@ -7179,13 +7670,13 @@ export class UIScene extends Phaser.Scene {
     // 左側即時預覽
     const spec = this.getCustomHeroSpriteSpec();
     this.customHeroPreviewSprite = this.add
-      .sprite(-220, -68, spec.key, spec.frame)
-      .setDisplaySize(108, 108);
+      .sprite(-253, -98, spec.key, spec.frame)
+      .setDisplaySize(124, 124);
 
     this.customHeroPreviewName = this.add
-      .text(-220, 8, '', {
+      .text(-253, -8, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '14px',
+        fontSize: '16px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
         align: 'center',
@@ -7193,28 +7684,28 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5);
 
     this.customHeroPreviewStats = this.add
-      .text(-308, 32, '', {
+      .text(-354, 18, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '14px',
         fontStyle: 'bold',
         color: PALETTE.PURE_WHITE,
-        lineSpacing: 5,
-        wordWrap: { width: 176 },
+        lineSpacing: 6,
+        wordWrap: { width: 204 },
       })
       .setOrigin(0, 0);
 
     // 右側表單：1. 名稱
-    const nameLbl = this.add.text(-104, -168, '1. 英雄代號（最多 12 字）：', {
+    const nameLbl = this.add.text(-120, -212, '1. 英雄代號（最多 12 字）：', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '12px',
+      fontSize: '14.5px',
       fontStyle: 'bold',
       color: PALETTE.CYBER_CYAN,
     });
 
     // 右側表單：2. 配色方案（6 色）
-    const colorLbl = this.add.text(-104, -104, '2. 裝甲配色（6 種原創塗裝）：', {
+    const colorLbl = this.add.text(-120, -130, '2. 裝甲配色（6 種原創塗裝）：', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '12px',
+      fontSize: '14.5px',
       fontStyle: 'bold',
       color: PALETTE.CYBER_CYAN,
     });
@@ -7223,9 +7714,9 @@ export class UIScene extends Phaser.Scene {
     CUSTOM_HERO_COLORS.forEach((c, idx) => {
       const col = idx % 3;
       const row = Math.floor(idx / 3);
-      const bx = -104 + col * 142;
-      const by = -82 + row * 34;
-      const rect = this.add.rectangle(bx, by, 134, 28, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
+      const bx = -120 + col * 164;
+      const by = -102 + row * 46;
+      const rect = this.add.rectangle(bx, by, 156, 40, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => {
@@ -7233,12 +7724,12 @@ export class UIScene extends Phaser.Scene {
         audioSystem.playSfx('click');
         this.refreshCustomHeroDraftUI();
       });
-      const swatch = this.add.rectangle(bx + 14, by + 14, 14, 14, c.hex, 1);
+      const swatch = this.add.rectangle(bx + 16, by + 20, 16, 16, c.hex, 1);
       swatch.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 0.9);
       const txt = this.add
-        .text(bx + 30, by + 14, c.label, {
+        .text(bx + 34, by + 20, c.label, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '12px',
+          fontSize: '14px',
           fontStyle: 'bold',
           color: PALETTE.PURE_WHITE,
         })
@@ -7248,9 +7739,9 @@ export class UIScene extends Phaser.Scene {
     });
 
     // 右側表單：3. 必殺技（4 種效果）
-    const specLbl = this.add.text(-104, -6, '3. 專屬必殺技（戰鬥自動施放）：', {
+    const specLbl = this.add.text(-120, -2, '3. 專屬必殺技（戰鬥自動施放）：', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '12px',
+      fontSize: '14.5px',
       fontStyle: 'bold',
       color: PALETTE.CYBER_CYAN,
     });
@@ -7259,9 +7750,9 @@ export class UIScene extends Phaser.Scene {
     CUSTOM_HERO_SPECIALS.forEach((s, idx) => {
       const col = idx % 2;
       const row = Math.floor(idx / 2);
-      const bx = -104 + col * 214;
-      const by = 16 + row * 46;
-      const rect = this.add.rectangle(bx, by, 206, 40, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
+      const bx = -120 + col * 246;
+      const by = 24 + row * 64;
+      const rect = this.add.rectangle(bx, by, 238, 56, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => {
@@ -7270,12 +7761,12 @@ export class UIScene extends Phaser.Scene {
         this.refreshCustomHeroDraftUI();
       });
       const txt = this.add
-        .text(bx + 8, by + 5, `${s.name}\n${s.shortDesc}`, {
+        .text(bx + 10, by + 7, `${s.name}\n${s.shortDesc}`, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10px',
+          fontSize: '13px',
           fontStyle: 'bold',
           color: PALETTE.PURE_WHITE,
-          lineSpacing: 3,
+          lineSpacing: 5,
         })
         .setOrigin(0, 0);
       this.customHeroSpecialRects.set(s.id, rect);
@@ -7284,18 +7775,18 @@ export class UIScene extends Phaser.Scene {
     });
 
     // 右側表單：4. 戰鬥定位（攻擊 / 防禦 / 速度）
-    const roleLbl = this.add.text(-104, 114, '4. 能力定位預設（攻擊 ／ 防禦 ／ 速度）：', {
+    const roleLbl = this.add.text(-120, 156, '4. 能力定位預設（攻擊 ／ 防禦 ／ 速度）：', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '12px',
+      fontSize: '14.5px',
       fontStyle: 'bold',
       color: PALETTE.CYBER_CYAN,
     });
 
     const roleItems: Phaser.GameObjects.GameObject[] = [];
     CUSTOM_HERO_ROLE_PRESETS.forEach((role, idx) => {
-      const bx = -104 + idx * 142;
-      const by = 136;
-      const rect = this.add.rectangle(bx, by, 134, 34, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
+      const bx = -120 + idx * 164;
+      const by = 184;
+      const rect = this.add.rectangle(bx, by, 156, 42, PALETTE_HEX.SLATE_BLUE, 1).setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
       rect.on('pointerdown', () => {
@@ -7304,9 +7795,9 @@ export class UIScene extends Phaser.Scene {
         this.refreshCustomHeroDraftUI();
       });
       const txt = this.add
-        .text(bx + 67, by + 17, role.label, {
+        .text(bx + 78, by + 21, role.label, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '13px',
+          fontSize: '15px',
           fontStyle: 'bold',
           color: PALETTE.PURE_WHITE,
         })
@@ -7317,7 +7808,7 @@ export class UIScene extends Phaser.Scene {
     });
 
     // 底部操作按鈕
-    const saveBtn = this.add.rectangle(-80, 202, 224, 38, PALETTE_HEX.EMERALD_GREEN, 1);
+    const saveBtn = this.add.rectangle(-96, 254, 256, 44, PALETTE_HEX.EMERALD_GREEN, 1);
     saveBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(saveBtn);
     saveBtn.on('pointerdown', () => {
@@ -7336,15 +7827,15 @@ export class UIScene extends Phaser.Scene {
       this.closeCustomHeroOverlay();
     });
     const saveTxt = this.add
-      .text(-80, 202, '★ 儲存並編入出擊隊伍', {
+      .text(-96, 254, '★ 儲存並編入出擊隊伍', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15.5px',
         fontStyle: 'bold',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
-    const cancelBtn = this.add.rectangle(160, 202, 130, 38, PALETTE_HEX.SLATE_BLUE, 1);
+    const cancelBtn = this.add.rectangle(184, 254, 152, 44, PALETTE_HEX.SLATE_BLUE, 1);
     cancelBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(cancelBtn);
     cancelBtn.on('pointerdown', () => {
@@ -7352,9 +7843,9 @@ export class UIScene extends Phaser.Scene {
       this.closeCustomHeroOverlay();
     });
     const cancelTxt = this.add
-      .text(160, 202, '取消關閉', {
+      .text(184, 254, '取消關閉', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15.5px',
         fontStyle: 'bold',
         color: PALETTE.PURE_WHITE,
       })
@@ -7463,7 +7954,7 @@ export class UIScene extends Phaser.Scene {
     input.style.borderRadius = '2px';
     input.style.padding = '2px 8px';
     input.style.fontFamily = UI_FONT_FAMILY;
-    input.style.fontSize = '14px';
+    input.style.fontSize = '16px';
     input.style.fontWeight = 'bold';
     input.style.outline = 'none';
     input.style.boxSizing = 'border-box';
@@ -7494,10 +7985,10 @@ export class UIScene extends Phaser.Scene {
     const scaleX = rect.width / Math.max(1, this.scale.width);
     const scaleY = rect.height / Math.max(1, this.scale.height);
     const overlayScale = this.customHeroOverlay.scaleX || 1;
-    const leftGame = this.scale.width / 2 - 102 * overlayScale;
-    const topGame = this.scale.height / 2 - 146 * overlayScale;
-    const widthGame = 418 * overlayScale;
-    const heightGame = 30 * overlayScale;
+    const leftGame = this.scale.width / 2 - 118 * overlayScale;
+    const topGame = this.scale.height / 2 - 182 * overlayScale;
+    const widthGame = 480 * overlayScale;
+    const heightGame = 38 * overlayScale;
     this.customHeroInputEl.style.left = `${Math.round(rect.left + leftGame * scaleX)}px`;
     this.customHeroInputEl.style.top = `${Math.round(rect.top + topGame * scaleY)}px`;
     this.customHeroInputEl.style.width = `${Math.round(widthGame * scaleX)}px`;
@@ -7526,8 +8017,8 @@ export class UIScene extends Phaser.Scene {
     bg.setInteractive();
     this.bindUiHover(bg);
 
-    const cardW = 748;
-    const cardH = 506;
+    const cardW = 880;
+    const cardH = 650;
     const chrome = this.add.graphics();
     this.drawMetalPanel(chrome, -cardW / 2, -cardH / 2, cardW, cardH, {
       baseColor: PALETTE_HEX.DEEP_NAVY,
@@ -7539,9 +8030,9 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.achievementsHeaderText = this.add
-      .text(-350, -222, '🏆 成就系統（已解鎖 0 / 12）', {
+      .text(-416, -290, '🏆 成就系統（已解鎖 0 / 12）', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '19px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
       })
@@ -7549,7 +8040,7 @@ export class UIScene extends Phaser.Scene {
 
     this.achievementsListContainer = this.add.container(0, 0);
 
-    const closeBtn = this.add.rectangle(0, 224, 150, 32, PALETTE_HEX.CYBER_CYAN, 1);
+    const closeBtn = this.add.rectangle(0, 286, 196, 44, PALETTE_HEX.CYBER_CYAN, 1);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     closeBtn.on('pointerdown', () => {
@@ -7558,9 +8049,9 @@ export class UIScene extends Phaser.Scene {
       this.registry.set('pointerOverUI', false);
     });
     const closeTxt = this.add
-      .text(0, 224, '關閉成就面板', {
+      .text(0, 286, '關閉成就面板', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '15.5px',
         fontStyle: 'bold',
         color: PALETTE.VOID_BLACK,
       })
@@ -7602,54 +8093,54 @@ export class UIScene extends Phaser.Scene {
     ACHIEVEMENT_DEFS.forEach((def, idx) => {
       const col = idx % 2;
       const row = Math.floor(idx / 2);
-      const x = -354 + col * 360;
-      const y = -194 + row * 66;
+      const x = -420 + col * 426;
+      const y = -256 + row * 84;
       const isUnlocked = Boolean(this.currentAchievements.unlocked[def.id]);
       const rawProg = this.currentAchievements.progress[def.id] ?? 0;
       const clampedProg = Math.min(def.target, rawProg);
       const ratio = def.target > 0 ? clampedProg / def.target : 0;
 
       const cardG = this.add.graphics();
-      this.drawMetalPanel(cardG, x, y, 348, 58, {
+      this.drawMetalPanel(cardG, x, y, 414, 76, {
         baseColor: isUnlocked ? PALETTE_HEX.SLATE_BLUE : PALETTE_HEX.VOID_BLACK,
         alpha: isUnlocked ? 0.94 : 0.85,
         accentBorder: isUnlocked ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.STEEL_GRAY,
       });
       // 進度條底槽與填色
       cardG.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
-      cardG.fillRect(x + 10, y + 44, 240, 6);
+      cardG.fillRect(x + 12, y + 58, 260, 8);
       if (ratio > 0) {
         cardG.fillStyle(isUnlocked ? PALETTE_HEX.EMERALD_GREEN : PALETTE_HEX.CYBER_CYAN, 1);
-        cardG.fillRect(x + 10, y + 44, Math.round(240 * ratio), 6);
+        cardG.fillRect(x + 12, y + 58, Math.round(260 * ratio), 8);
       }
 
       const badge = this.add
-        .text(x + 338, y + 10, isUnlocked ? '✓ 已解鎖' : '🔒 未解鎖', {
+        .text(x + 402, y + 10, isUnlocked ? '✓ 已解鎖' : '🔒 未解鎖', {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10px',
+          fontSize: '13px',
           fontStyle: 'bold',
           color: isUnlocked ? PALETTE.GOLD_BRIGHT : PALETTE.SILVER_MIST,
         })
         .setOrigin(1, 0);
 
-      const titleTxt = this.add.text(x + 10, y + 7, `${isUnlocked ? '★' : '◇'} ${def.title}`, {
+      const titleTxt = this.add.text(x + 12, y + 8, `${isUnlocked ? '★' : '◇'} ${def.title}`, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '15px',
         fontStyle: 'bold',
         color: isUnlocked ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE,
       });
 
-      const descTxt = this.add.text(x + 10, y + 24, def.description, {
+      const descTxt = this.add.text(x + 12, y + 32, def.description, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '10px',
+        fontSize: '13px',
         color: PALETTE.SILVER_MIST,
       });
 
       const progStr = `${clampedProg.toLocaleString()}/${def.target.toLocaleString()}${def.unitLabel}`;
       const progTxt = this.add
-        .text(x + 338, y + 41, progStr, {
+        .text(x + 402, y + 52, progStr, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '10px',
+          fontSize: '13px',
           fontStyle: 'bold',
           color: isUnlocked ? PALETTE.EMERALD_GREEN : PALETTE.CYBER_CYAN,
         })
@@ -7666,27 +8157,27 @@ export class UIScene extends Phaser.Scene {
     this.achievementToast.setVisible(false);
 
     const g = this.add.graphics();
-    this.drawMetalPanel(g, -195, -28, 390, 56, {
+    this.drawMetalPanel(g, -230, -34, 460, 68, {
       baseColor: PALETTE_HEX.DEEP_NAVY,
       alpha: 0.96,
       rivets: true,
       accentBorder: PALETTE_HEX.GOLD_BRIGHT,
     });
-    this.drawIndicatorLight(g, -176, 0, PALETTE_HEX.GOLD_BRIGHT, true);
+    this.drawIndicatorLight(g, -210, 0, PALETTE_HEX.GOLD_BRIGHT, true);
 
     this.achievementToastTitle = this.add
-      .text(-162, -11, '', {
+      .text(-194, -13, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15.5px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
       })
       .setOrigin(0, 0.5);
 
     this.achievementToastDesc = this.add
-      .text(-162, 10, '', {
+      .text(-194, 13, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '13.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0, 0.5);
@@ -7751,19 +8242,19 @@ export class UIScene extends Phaser.Scene {
     this.photoModeBar.setDepth(10060);
     this.photoModeBar.setVisible(false);
 
-    const hintBg = this.add.rectangle(0, -40, 444, 22, PALETTE_HEX.VOID_BLACK, 0.82);
+    const hintBg = this.add.rectangle(0, -48, 560, 28, PALETTE_HEX.VOID_BLACK, 0.84);
     hintBg.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.8);
     const hintTxt = this.add
-      .text(0, -40, '左鍵拖曳移鏡 ・ 滾輪縮放 ・ [Enter/空白鍵] 拍攝 PNG ・ [P/Esc] 返回', {
+      .text(0, -48, '左鍵拖曳移鏡 ・ 滾輪縮放 ・ [Enter/空白鍵] 拍攝 PNG ・ [P/Esc] 返回', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '11px',
+        fontSize: '13px',
         fontStyle: 'bold',
         color: PALETTE.SILVER_MIST,
       })
       .setOrigin(0.5, 0.5);
 
     const barG = this.add.graphics();
-    this.drawMetalPanel(barG, -244, -24, 488, 48, {
+    this.drawMetalPanel(barG, -290, -28, 580, 56, {
       baseColor: PALETTE_HEX.DEEP_NAVY,
       alpha: 0.94,
       rivets: true,
@@ -7771,57 +8262,57 @@ export class UIScene extends Phaser.Scene {
     });
 
     const modeLabel = this.add
-      .text(-228, 0, '📷 拍照模式', {
+      .text(-272, 0, '📷 拍照模式', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15.5px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
       })
       .setOrigin(0, 0.5);
 
     this.photoPanoramaBtnRect = this.add
-      .rectangle(-58, 0, 124, 30, PALETTE_HEX.SLATE_BLUE, 1)
+      .rectangle(-72, 0, 146, 40, PALETTE_HEX.SLATE_BLUE, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.photoPanoramaBtnRect);
     this.photoPanoramaBtnRect.on('pointerdown', () => {
       this.game.events.emit('photo:togglePanorama');
     });
     this.photoPanoramaBtnText = this.add
-      .text(-58, 0, '全景視角：關', {
+      .text(-72, 0, '全景視角：關', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '14.5px',
         fontStyle: 'bold',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     const snapRect = this.add
-      .rectangle(76, 0, 124, 30, PALETTE_HEX.GOLD_BRIGHT, 1)
+      .rectangle(88, 0, 146, 40, PALETTE_HEX.GOLD_BRIGHT, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(snapRect);
     snapRect.on('pointerdown', () => {
       this.triggerPhotoCapture();
     });
     const snapTxt = this.add
-      .text(76, 0, '📸 拍攝 PNG', {
+      .text(88, 0, '📸 拍攝 PNG', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '14.5px',
         fontStyle: 'bold',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
     const exitRect = this.add
-      .rectangle(192, 0, 84, 30, PALETTE_HEX.CRIMSON_RED, 1)
+      .rectangle(224, 0, 102, 40, PALETTE_HEX.CRIMSON_RED, 1)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(exitRect);
     exitRect.on('pointerdown', () => {
       this.game.events.emit('photo:exit');
     });
     const exitTxt = this.add
-      .text(192, 0, '返回 [P]', {
+      .text(224, 0, '返回 [P]', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '14.5px',
         fontStyle: 'bold',
         color: PALETTE.PURE_WHITE,
       })
@@ -7936,8 +8427,8 @@ export class UIScene extends Phaser.Scene {
     bg.setInteractive();
     this.bindUiHover(bg);
 
-    const panelW = 700;
-    const panelH = 472;
+    const panelW = 820;
+    const panelH = 580;
     const panelX = -panelW / 2;
     const panelY = -panelH / 2;
 
@@ -7953,35 +8444,35 @@ export class UIScene extends Phaser.Scene {
     this.drawRecessedWell(
       panelChrome,
       panelX + 16,
-      panelY + 46,
+      panelY + 60,
       panelW - 32,
-      30,
+      36,
       PALETTE_HEX.VOID_BLACK,
       0.92,
       false
     );
 
-    const title = this.add.text(panelX + 20, panelY + 24, '💾 秘密基地存檔管理（3 存檔槽＋自動存檔）', {
-      fontFamily: 'monospace',
-      fontSize: '14px',
+    const title = this.add.text(panelX + 20, panelY + 32, '💾 秘密基地存檔管理（3 槽＋自動）', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '18px',
       color: PALETTE.GOLD_BRIGHT,
     });
     title.setOrigin(0, 0.5);
 
     this.saveOverlayModeSaveBtn = this.add.rectangle(
-      panelX + 412,
-      panelY + 24,
-      80,
-      24,
+      panelX + 468,
+      panelY + 32,
+      96,
+      36,
       PALETTE_HEX.GOLD_BRIGHT,
       1
     );
     this.saveOverlayModeSaveBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.saveOverlayModeSaveBtn);
     this.saveOverlayModeSaveTxt = this.add
-      .text(panelX + 412, panelY + 24, '存檔模式', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(panelX + 468, panelY + 32, '存檔模式', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -7992,19 +8483,19 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.saveOverlayModeLoadBtn = this.add.rectangle(
-      panelX + 500,
-      panelY + 24,
-      80,
-      24,
+      panelX + 572,
+      panelY + 32,
+      96,
+      36,
       PALETTE_HEX.SLATE_BLUE,
       1
     );
     this.saveOverlayModeLoadBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.saveOverlayModeLoadBtn);
     this.saveOverlayModeLoadTxt = this.add
-      .text(panelX + 500, panelY + 24, '讀檔模式', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(panelX + 572, panelY + 32, '讀檔模式', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -8015,19 +8506,19 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.autosaveToggleBtn = this.add.rectangle(
-      panelX + 616,
-      panelY + 24,
-      132,
-      24,
+      panelX + 712,
+      panelY + 32,
+      168,
+      36,
       PALETTE_HEX.EMERALD_GREEN,
       1
     );
     this.autosaveToggleBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.autosaveToggleBtn);
     this.autosaveToggleTxt = this.add
-      .text(panelX + 616, panelY + 24, '自動存檔：開', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(panelX + 712, panelY + 32, '自動存檔：開', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -8044,11 +8535,11 @@ export class UIScene extends Phaser.Scene {
 
     this.saveOverlayHintText = this.add.text(
       panelX + 26,
-      panelY + 61,
+      panelY + 78,
       '每逢新一日、擊退敵襲、過關或每 90 秒自動備份；舊版單槽存檔已自動向下相容遷移。',
       {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '13.5px',
         color: PALETTE.CYBER_CYAN,
       }
     );
@@ -8069,8 +8560,8 @@ export class UIScene extends Phaser.Scene {
     this.saveOverlay.add(this.autosaveToggleTxt);
 
     this.saveSlotRows = [];
-    const rowStartY = panelY + 86;
-    const rowH = 74;
+    const rowStartY = panelY + 106;
+    const rowH = 94;
     const rowGap = 10;
 
     SAVE_SLOT_IDS.forEach((slotId, idx) => {
@@ -8089,46 +8580,46 @@ export class UIScene extends Phaser.Scene {
       cardBg.setStrokeStyle(1, isAuto ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.STEEL_GRAY, 0.9);
 
       const badgeRect = this.add.rectangle(
-        panelX + 24,
-        ry + 10,
-        88,
-        24,
+        panelX + 26,
+        ry + 12,
+        104,
+        30,
         isAuto ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.GOLD_BRIGHT,
         1
       );
       badgeRect.setOrigin(0, 0);
 
       const badgeText = this.add
-        .text(panelX + 68, ry + 22, isAuto ? '自動存檔' : `存檔槽 ${idx}`, {
-          fontFamily: 'monospace',
-          fontSize: '11px',
+        .text(panelX + 78, ry + 27, isAuto ? '自動存檔' : `存檔槽 ${idx}`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14px',
           color: PALETTE.VOID_BLACK,
         })
         .setOrigin(0.5, 0.5);
 
-      const chapterText = this.add.text(panelX + 122, ry + 10, '', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      const chapterText = this.add.text(panelX + 140, ry + 12, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
       });
 
-      const detailText = this.add.text(panelX + 122, ry + 31, '', {
-        fontFamily: 'monospace',
-        fontSize: '10px',
+      const detailText = this.add.text(panelX + 140, ry + 38, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '13.5px',
         color: PALETTE.SILVER_MIST,
       });
 
-      const timeText = this.add.text(panelX + 24, ry + 51, '', {
-        fontFamily: 'monospace',
-        fontSize: '10px',
+      const timeText = this.add.text(panelX + 26, ry + 64, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '13px',
         color: PALETTE.GOLD_BRIGHT,
       });
 
       const saveBtn = this.add.rectangle(
-        panelX + 474,
-        ry + 21,
-        66,
-        32,
+        panelX + 556,
+        ry + 27,
+        78,
+        40,
         isAuto ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.GOLD_BRIGHT,
         1
       );
@@ -8136,18 +8627,18 @@ export class UIScene extends Phaser.Scene {
       saveBtn.setInteractive({ useHandCursor: true });
       this.bindUiHover(saveBtn);
       const saveBtnText = this.add
-        .text(panelX + 507, ry + 37, isAuto ? '備份' : '存檔', {
-          fontFamily: 'monospace',
-          fontSize: '12px',
+        .text(panelX + 595, ry + 47, isAuto ? '備份' : '存檔', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
           color: PALETTE.VOID_BLACK,
         })
         .setOrigin(0.5, 0.5);
 
       const loadBtn = this.add.rectangle(
-        panelX + 546,
-        ry + 21,
-        66,
-        32,
+        panelX + 640,
+        ry + 27,
+        78,
+        40,
         PALETTE_HEX.EMERALD_GREEN,
         1
       );
@@ -8155,18 +8646,18 @@ export class UIScene extends Phaser.Scene {
       loadBtn.setInteractive({ useHandCursor: true });
       this.bindUiHover(loadBtn);
       const loadBtnText = this.add
-        .text(panelX + 579, ry + 37, '讀取', {
-          fontFamily: 'monospace',
-          fontSize: '12px',
+        .text(panelX + 679, ry + 47, '讀取', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
           color: PALETTE.VOID_BLACK,
         })
         .setOrigin(0.5, 0.5);
 
       const delBtn = this.add.rectangle(
-        panelX + 618,
-        ry + 21,
-        56,
-        32,
+        panelX + 724,
+        ry + 27,
+        68,
+        40,
         PALETTE_HEX.CRIMSON_RED,
         1
       );
@@ -8174,9 +8665,9 @@ export class UIScene extends Phaser.Scene {
       delBtn.setInteractive({ useHandCursor: true });
       this.bindUiHover(delBtn);
       const delBtnText = this.add
-        .text(panelX + 646, ry + 37, '清除', {
-          fontFamily: 'monospace',
-          fontSize: '11px',
+        .text(panelX + 758, ry + 47, '清除', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -8245,15 +8736,15 @@ export class UIScene extends Phaser.Scene {
     });
 
     // 底部功能列：匯出 JSON／匯入 JSON／關閉視窗
-    const footerY = panelY + panelH - 42;
-    const exportBtn = this.add.rectangle(panelX + 20, footerY, 136, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const footerY = panelY + panelH - 54;
+    const exportBtn = this.add.rectangle(panelX + 20, footerY, 168, 42, PALETTE_HEX.SLATE_BLUE, 1);
     exportBtn.setOrigin(0, 0);
     exportBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(exportBtn);
     const exportTxt = this.add
-      .text(panelX + 88, footerY + 15, '匯出 JSON 檔', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(panelX + 104, footerY + 21, '匯出 JSON 檔', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -8262,14 +8753,14 @@ export class UIScene extends Phaser.Scene {
       this.refreshSaveOverlay('已匯出目前進度為 JSON 存檔檔。');
     });
 
-    const importBtn = this.add.rectangle(panelX + 166, footerY, 136, 30, PALETTE_HEX.SLATE_BLUE, 1);
+    const importBtn = this.add.rectangle(panelX + 198, footerY, 168, 42, PALETTE_HEX.SLATE_BLUE, 1);
     importBtn.setOrigin(0, 0);
     importBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(importBtn);
     const importTxt = this.add
-      .text(panelX + 234, footerY + 15, '匯入 JSON 檔', {
-        fontFamily: 'monospace',
-        fontSize: '11px',
+      .text(panelX + 282, footerY + 21, '匯入 JSON 檔', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -8280,14 +8771,14 @@ export class UIScene extends Phaser.Scene {
       this.closeSaveOverlay();
     });
 
-    const closeBtn = this.add.rectangle(panelX + panelW - 156, footerY, 136, 30, PALETTE_HEX.CYBER_CYAN, 1);
+    const closeBtn = this.add.rectangle(panelX + panelW - 188, footerY, 168, 42, PALETTE_HEX.CYBER_CYAN, 1);
     closeBtn.setOrigin(0, 0);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     const closeTxt = this.add
-      .text(panelX + panelW - 88, footerY + 15, '關閉視窗', {
-        fontFamily: 'monospace',
-        fontSize: '12px',
+      .text(panelX + panelW - 104, footerY + 21, '關閉視窗', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -8416,30 +8907,30 @@ export class UIScene extends Phaser.Scene {
     backdrop.setInteractive();
     this.bindUiHover(backdrop);
 
-    const card = this.add.rectangle(0, 0, 540, 250, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 600, 290, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setOrigin(0.5, 0.5);
     card.setStrokeStyle(3, PALETTE_HEX.CRIMSON_RED, 1);
 
-    const heading = this.add.text(0, -82, '破產失敗 — GAME OVER', {
+    const heading = this.add.text(0, -96, '破產失敗 — GAME OVER', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '22px',
+      fontSize: '24px',
       color: PALETTE.CRIMSON_RED,
       letterSpacing: 0.8,
     });
     heading.setOrigin(0.5, 0.5);
 
-    this.bankruptReasonText = this.add.text(0, -12, '', {
+    this.bankruptReasonText = this.add.text(0, -14, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.PURE_WHITE,
       align: 'center',
-      lineSpacing: 6,
+      lineSpacing: 7,
       letterSpacing: 0.4,
-      wordWrap: { width: 476 },
+      wordWrap: { width: 530 },
     });
     this.bankruptReasonText.setOrigin(0.5, 0.5);
 
-    const restartBtn = this.add.rectangle(0, 74, 204, 42, PALETTE_HEX.GOLD_BRIGHT, 1);
+    const restartBtn = this.add.rectangle(0, 88, 232, 46, PALETTE_HEX.GOLD_BRIGHT, 1);
     restartBtn.setOrigin(0.5, 0.5);
     restartBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(restartBtn);
@@ -8448,9 +8939,9 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('game:restart');
     });
 
-    const restartText = this.add.text(0, 74, '重新開始本關', {
+    const restartText = this.add.text(0, 88, '重新開始本關', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '16px',
+      fontSize: '17px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.5,
     });
@@ -8469,33 +8960,33 @@ export class UIScene extends Phaser.Scene {
     backdrop.setInteractive();
     this.bindUiHover(backdrop);
 
-    const card = this.add.rectangle(0, 0, 560, 270, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 640, 336, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setOrigin(0.5, 0.5);
     card.setStrokeStyle(3, PALETTE_HEX.GOLD_BRIGHT, 1);
 
-    const heading = this.add.text(0, -100, '🏆 關卡過關！MISSION CLEAR', {
+    const heading = this.add.text(0, -126, '🏆 關卡過關！MISSION CLEAR', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '21px',
+      fontSize: '22px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.8,
     });
     heading.setOrigin(0.5, 0.5);
 
-    this.clearDetailText = this.add.text(0, -38, '', {
+    this.clearDetailText = this.add.text(0, -54, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.PURE_WHITE,
       align: 'center',
       lineSpacing: 8,
       letterSpacing: 0.4,
-      wordWrap: { width: 500 },
+      wordWrap: { width: 576 },
     });
     this.clearDetailText.setOrigin(0.5, 0.5);
 
     const clearDiffLabel = this.add
-      .text(-248, 8, '下關難度：', {
+      .text(-286, 12, '下關難度：', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.4,
       })
@@ -8503,17 +8994,17 @@ export class UIScene extends Phaser.Scene {
     const clearDiffNodes: Phaser.GameObjects.GameObject[] = [clearDiffLabel];
     DIFFICULTY_ORDER.forEach((diffId, idx) => {
       const cfg = getDifficultyConfig(diffId);
-      const bx = -108 + idx * 144;
-      const r = this.add.rectangle(bx, 8, 134, 28, PALETTE_HEX.SLATE_BLUE, 1);
+      const bx = -114 + idx * 164;
+      const r = this.add.rectangle(bx, 12, 152, 40, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0.5, 0.5);
       r.setStrokeStyle(1, PALETTE_HEX.SILVER_MIST, 0.85);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('difficulty:select', diffId));
       const t = this.add
-        .text(bx, 8, cfg.label, {
+        .text(bx, 12, cfg.label, {
           fontFamily: UI_FONT_FAMILY,
-          fontSize: '13px',
+          fontSize: '15px',
           color: PALETTE.PURE_WHITE,
           letterSpacing: 0.4,
         })
@@ -8522,8 +9013,7 @@ export class UIScene extends Phaser.Scene {
       this.difficultyButtons.push({ id: diffId, rect: r, text: t });
     });
 
-
-    this.nextMissionBtn = this.add.rectangle(-126, 52, 232, 40, PALETTE_HEX.EMERALD_GREEN, 1);
+    this.nextMissionBtn = this.add.rectangle(-144, 72, 268, 46, PALETTE_HEX.EMERALD_GREEN, 1);
     this.nextMissionBtn.setOrigin(0.5, 0.5);
     this.nextMissionBtn.setStrokeStyle(2, PALETTE_HEX.PURE_WHITE, 1);
     this.nextMissionBtn.setInteractive({ useHandCursor: true });
@@ -8535,15 +9025,15 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('mission:select', targetMission);
     });
 
-    this.nextMissionBtnText = this.add.text(-126, 52, '進入下一關', {
+    this.nextMissionBtnText = this.add.text(-144, 72, '進入下一關', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.4,
     });
     this.nextMissionBtnText.setOrigin(0.5, 0.5);
 
-    this.clearEndlessBtn = this.add.rectangle(126, 52, 232, 40, PALETTE_HEX.ROYAL_PURPLE, 1);
+    this.clearEndlessBtn = this.add.rectangle(144, 72, 268, 46, PALETTE_HEX.ROYAL_PURPLE, 1);
     this.clearEndlessBtn.setOrigin(0.5, 0.5);
     this.clearEndlessBtn.setStrokeStyle(2, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.clearEndlessBtn.setInteractive({ useHandCursor: true });
@@ -8553,15 +9043,15 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:startEndless');
     });
 
-    this.clearEndlessBtnText = this.add.text(126, 52, '♾ 挑戰無盡模式', {
+    this.clearEndlessBtnText = this.add.text(144, 72, '♾ 挑戰無盡模式', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     });
     this.clearEndlessBtnText.setOrigin(0.5, 0.5);
 
-    this.replayEndingBtn = this.add.rectangle(0, 100, 244, 34, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.replayEndingBtn = this.add.rectangle(0, 128, 280, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.replayEndingBtn.setOrigin(0.5, 0.5);
     this.replayEndingBtn.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 1);
     this.replayEndingBtn.setInteractive({ useHandCursor: true });
@@ -8572,9 +9062,9 @@ export class UIScene extends Phaser.Scene {
     });
     this.replayEndingBtn.setVisible(false);
 
-    this.replayEndingBtnText = this.add.text(0, 100, '📖 重看終極結局與後記', {
+    this.replayEndingBtnText = this.add.text(0, 128, '📖 重看終極結局與後記', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14px',
+      fontSize: '15px',
       color: PALETTE.VOID_BLACK,
       letterSpacing: 0.4,
     });
@@ -8606,28 +9096,28 @@ export class UIScene extends Phaser.Scene {
     backdrop.setInteractive();
     this.bindUiHover(backdrop);
 
-    const card = this.add.rectangle(0, 0, 680, 476, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 760, 560, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setOrigin(0.5, 0.5);
     card.setStrokeStyle(3, PALETTE_HEX.CYBER_CYAN, 1);
 
-    const heading = this.add.text(-316, -214, '重玩與模式中心 // 地圖種子・每日挑戰・無盡模式', {
+    const heading = this.add.text(-354, -248, '重玩與模式中心 // 地圖種子・每日挑戰・無盡模式', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '17px',
+      fontSize: '19px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.5,
     });
 
-    const closeBtn = this.add.rectangle(306, -206, 36, 28, PALETTE_HEX.CRIMSON_RED, 1);
+    const closeBtn = this.add.rectangle(340, -240, 42, 38, PALETTE_HEX.CRIMSON_RED, 1);
     closeBtn.setOrigin(0.5, 0.5);
     closeBtn.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 1);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     closeBtn.on('pointerdown', () => this.closeReplayOverlay());
     const closeTxt = this.add
-      .text(306, -206, '✕', {
+      .text(340, -240, '✕', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '16px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -8640,8 +9130,8 @@ export class UIScene extends Phaser.Scene {
       { id: 'endless', label: '♾ 無盡模式' },
     ];
     tabs.forEach((t, idx) => {
-      const tx = -212 + idx * 212;
-      const rect = this.add.rectangle(tx, -166, 200, 32, PALETTE_HEX.SLATE_BLUE, 1);
+      const tx = -238 + idx * 238;
+      const rect = this.add.rectangle(tx, -194, 224, 40, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0.5, 0.5);
       rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
       rect.setInteractive({ useHandCursor: true });
@@ -8651,10 +9141,10 @@ export class UIScene extends Phaser.Scene {
         this.switchReplayTab(t.id);
       });
       const txt = this.add
-        .text(tx, -166, t.label, {
+        .text(tx, -194, t.label, {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
-          fontSize: '14px',
+          fontSize: '15.5px',
           color: PALETTE.PURE_WHITE,
         })
         .setOrigin(0.5, 0.5);
@@ -8665,40 +9155,40 @@ export class UIScene extends Phaser.Scene {
 
     // --- Tab 1: 地圖種子 ---
     const seedTab = this.add.container(0, 0);
-    const seedBox = this.add.rectangle(0, -80, 632, 108, PALETTE_HEX.VOID_BLACK, 0.85);
+    const seedBox = this.add.rectangle(0, -94, 708, 128, PALETTE_HEX.VOID_BLACK, 0.85);
     seedBox.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
-    this.replaySeedCurrentText = this.add.text(-300, -124, '', {
+    this.replaySeedCurrentText = this.add.text(-338, -146, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14px',
+      fontSize: '15px',
       color: PALETTE.PURE_WHITE,
       lineSpacing: 8,
-      wordWrap: { width: 420 },
+      wordWrap: { width: 472 },
     });
 
-    const copyBtn = this.add.rectangle(224, -84, 152, 36, PALETTE_HEX.CYBER_CYAN, 1);
+    const copyBtn = this.add.rectangle(254, -94, 174, 42, PALETTE_HEX.CYBER_CYAN, 1);
     copyBtn.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 1);
     copyBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(copyBtn);
     copyBtn.on('pointerdown', () => this.copyCurrentSeedToClipboard());
     const copyTxt = this.add
-      .text(224, -84, '📋 複製目前種子', {
+      .text(254, -94, '📋 複製目前種子', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
-    const inputLabel = this.add.text(-312, -8, '輸入或貼上地圖種子（相同種子必生成完全相同嘅地層、岩脈與寶箱）：', {
+    const inputLabel = this.add.text(-350, -10, '輸入或貼上地圖種子（相同種子必生成完全相同嘅地層、岩脈與寶箱）：', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14px',
       color: PALETTE.SILVER_MIST,
     });
 
-    const inputFrame = this.add.rectangle(-82, 34, 460, 38, PALETTE_HEX.VOID_BLACK, 0.92);
+    const inputFrame = this.add.rectangle(-96, 40, 512, 44, PALETTE_HEX.VOID_BLACK, 0.92);
     inputFrame.setStrokeStyle(1, PALETTE_HEX.CYBER_CYAN, 1);
 
-    const startSeedBtn = this.add.rectangle(234, 34, 156, 38, PALETTE_HEX.EMERALD_GREEN, 1);
+    const startSeedBtn = this.add.rectangle(262, 40, 176, 44, PALETTE_HEX.EMERALD_GREEN, 1);
     startSeedBtn.setStrokeStyle(2, PALETTE_HEX.PURE_WHITE, 1);
     startSeedBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(startSeedBtn);
@@ -8713,15 +9203,15 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:startSeed', code);
     });
     const startSeedTxt = this.add
-      .text(234, 34, '▶ 以此種子開新局', {
+      .text(262, 40, '▶ 以此種子開新局', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
-    const randSeedBtn = this.add.rectangle(-158, 100, 296, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
+    const randSeedBtn = this.add.rectangle(-180, 118, 336, 46, PALETTE_HEX.GOLD_BRIGHT, 1);
     randSeedBtn.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 1);
     randSeedBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(randSeedBtn);
@@ -8730,15 +9220,15 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:startRandomSeed');
     });
     const randSeedTxt = this.add
-      .text(-158, 100, '🎲 生成全新隨機種子並開局', {
+      .text(-180, 118, '🎲 生成全新隨機種子並開局', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '15.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
-    const backCampBtn = this.add.rectangle(158, 100, 296, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    const backCampBtn = this.add.rectangle(180, 118, 336, 46, PALETTE_HEX.SLATE_BLUE, 1);
     backCampBtn.setStrokeStyle(1, PALETTE_HEX.SILVER_MIST, 1);
     backCampBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(backCampBtn);
@@ -8747,18 +9237,18 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:startCampaign', 1);
     });
     const backCampTxt = this.add
-      .text(158, 100, '🏰 返回標準戰役模式（第 1 關）', {
+      .text(180, 118, '🏰 返回標準戰役模式（第 1 關）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '15.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
     this.replaySeedFeedbackText = this.add
-      .text(0, 152, '', {
+      .text(0, 182, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '14.5px',
         color: PALETTE.GOLD_BRIGHT,
         align: 'center',
       })
@@ -8784,38 +9274,38 @@ export class UIScene extends Phaser.Scene {
 
     // --- Tab 2: 每日挑戰 ---
     const dailyTab = this.add.container(0, 0);
-    const dailyBox = this.add.rectangle(0, -18, 632, 240, PALETTE_HEX.VOID_BLACK, 0.85);
+    const dailyBox = this.add.rectangle(0, -18, 708, 286, PALETTE_HEX.VOID_BLACK, 0.85);
     dailyBox.setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9);
 
-    this.replayDailyHeaderText = this.add.text(-300, -126, '', {
+    this.replayDailyHeaderText = this.add.text(-336, -146, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '16px',
+      fontSize: '18px',
       color: PALETTE.GOLD_BRIGHT,
     });
-    this.replayDailyBriefingText = this.add.text(-300, -96, '', {
+    this.replayDailyBriefingText = this.add.text(-336, -110, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
       lineSpacing: 6,
-      wordWrap: { width: 600 },
+      wordWrap: { width: 672 },
     });
-    this.replayDailyModifiersText = this.add.text(-300, -18, '', {
+    this.replayDailyModifiersText = this.add.text(-336, -20, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.CYBER_CYAN,
       lineSpacing: 7,
-      wordWrap: { width: 600 },
+      wordWrap: { width: 672 },
     });
-    this.replayDailyStatusText = this.add.text(-300, 62, '', {
+    this.replayDailyStatusText = this.add.text(-336, 74, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.EMERALD_GREEN,
       lineSpacing: 6,
-      wordWrap: { width: 600 },
+      wordWrap: { width: 672 },
     });
 
-    const startDailyBtn = this.add.rectangle(0, 148, 320, 44, PALETTE_HEX.AMBER_ORANGE, 1);
+    const startDailyBtn = this.add.rectangle(0, 178, 360, 48, PALETTE_HEX.AMBER_ORANGE, 1);
     startDailyBtn.setStrokeStyle(2, PALETTE_HEX.GOLD_BRIGHT, 1);
     startDailyBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(startDailyBtn);
@@ -8824,10 +9314,10 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:startDaily');
     });
     const startDailyTxt = this.add
-      .text(0, 148, '🚀 立即出擊今日每日挑戰', {
+      .text(0, 178, '🚀 立即出擊今日每日挑戰', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
+        fontSize: '16.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -8846,17 +9336,17 @@ export class UIScene extends Phaser.Scene {
 
     // --- Tab 3: 無盡模式 ---
     const endlessTab = this.add.container(0, 0);
-    const endlessInfoBox = this.add.rectangle(0, -86, 632, 92, PALETTE_HEX.VOID_BLACK, 0.85);
+    const endlessInfoBox = this.add.rectangle(0, -104, 708, 108, PALETTE_HEX.VOID_BLACK, 0.85);
     endlessInfoBox.setStrokeStyle(1, PALETTE_HEX.ROYAL_PURPLE, 1);
-    this.replayEndlessStatusText = this.add.text(-300, -124, '', {
+    this.replayEndlessStatusText = this.add.text(-336, -148, '', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
-      lineSpacing: 6,
-      wordWrap: { width: 600 },
+      lineSpacing: 7,
+      wordWrap: { width: 672 },
     });
 
-    const startEndlessBtn = this.add.rectangle(-158, -14, 296, 38, PALETTE_HEX.ROYAL_PURPLE, 1);
+    const startEndlessBtn = this.add.rectangle(-180, -18, 336, 44, PALETTE_HEX.ROYAL_PURPLE, 1);
     startEndlessBtn.setStrokeStyle(2, PALETTE_HEX.GOLD_BRIGHT, 1);
     startEndlessBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(startEndlessBtn);
@@ -8865,15 +9355,15 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:startEndless');
     });
     const startEndlessTxt = this.add
-      .text(-158, -14, '♾ 開啟全新無盡模式', {
+      .text(-180, -18, '♾ 開啟全新無盡模式', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '15.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
 
-    this.replayEndlessFinishBtn = this.add.rectangle(158, -14, 296, 38, PALETTE_HEX.EMERALD_GREEN, 1);
+    this.replayEndlessFinishBtn = this.add.rectangle(180, -18, 336, 44, PALETTE_HEX.EMERALD_GREEN, 1);
     this.replayEndlessFinishBtn.setStrokeStyle(1, PALETTE_HEX.PURE_WHITE, 1);
     this.replayEndlessFinishBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.replayEndlessFinishBtn);
@@ -8882,28 +9372,28 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('replay:finishEndless');
     });
     this.replayEndlessFinishText = this.add
-      .text(158, -14, '🏆 結算並登錄目前無盡分數', {
+      .text(180, -18, '🏆 結算並登錄目前無盡分數', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
 
-    const lbBox = this.add.rectangle(0, 114, 632, 198, PALETTE_HEX.VOID_BLACK, 0.88);
+    const lbBox = this.add.rectangle(0, 134, 708, 226, PALETTE_HEX.VOID_BLACK, 0.88);
     lbBox.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 1);
-    const lbTitle = this.add.text(-300, 22, '🏆 本地無盡排行榜（分數 ／ 波次 ／ 存活日數 ／ Boss ／ 種子）', {
+    const lbTitle = this.add.text(-336, 30, '🏆 本地無盡排行榜（分數 ／ 波次 ／ 存活日數 ／ Boss ／ 種子）', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '13px',
+      fontSize: '15px',
       color: PALETTE.GOLD_BRIGHT,
     });
-    this.replayEndlessLeaderboardText = this.add.text(-300, 46, '', {
-      fontFamily: 'monospace',
-      fontSize: '12px',
+    this.replayEndlessLeaderboardText = this.add.text(-336, 60, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
       color: PALETTE.PURE_WHITE,
       lineSpacing: 6,
-      wordWrap: { width: 604 },
+      wordWrap: { width: 676 },
     });
 
     endlessTab.add([
@@ -9068,7 +9558,7 @@ export class UIScene extends Phaser.Scene {
     input.style.borderRadius = '2px';
     input.style.padding = '2px 8px';
     input.style.fontFamily = UI_FONT_FAMILY;
-    input.style.fontSize = '14px';
+    input.style.fontSize = '16px';
     input.style.fontWeight = 'bold';
     input.style.outline = 'none';
     input.style.boxSizing = 'border-box';
@@ -9105,10 +9595,10 @@ export class UIScene extends Phaser.Scene {
     const scaleX = rect.width / Math.max(1, this.scale.width);
     const scaleY = rect.height / Math.max(1, this.scale.height);
     const overlayScale = this.replayOverlay.scaleX || 1;
-    const leftGame = this.scale.width / 2 - 306 * overlayScale;
-    const topGame = this.scale.height / 2 + 18 * overlayScale;
-    const widthGame = 448 * overlayScale;
-    const heightGame = 32 * overlayScale;
+    const leftGame = this.scale.width / 2 - 348 * overlayScale;
+    const topGame = this.scale.height / 2 + 20 * overlayScale;
+    const widthGame = 504 * overlayScale;
+    const heightGame = 40 * overlayScale;
     this.replaySeedInputEl.style.left = `${Math.round(rect.left + leftGame * scaleX)}px`;
     this.replaySeedInputEl.style.top = `${Math.round(rect.top + topGame * scaleY)}px`;
     this.replaySeedInputEl.style.width = `${Math.round(widthGame * scaleX)}px`;
@@ -9198,32 +9688,32 @@ export class UIScene extends Phaser.Scene {
     this.bindUiHover(backdrop);
 
     this.eventCardChrome = this.add.graphics();
-    this.eventPortrait = this.add.image(-234, -108, 'portrait-justice');
-    this.applyOperatorPortrait(this.eventPortrait, this.currentFaction, 68, 68);
+    this.eventPortrait = this.add.image(-270, -120, 'portrait-justice');
+    this.applyOperatorPortrait(this.eventPortrait, this.currentFaction, 80, 80);
 
     this.eventHeaderText = this.add
-      .text(-180, -142, '', {
+      .text(-210, -158, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '14.5px',
         color: PALETTE.CYBER_CYAN,
       })
       .setOrigin(0, 0.5);
 
     this.eventTitleText = this.add
-      .text(-180, -118, '', {
+      .text(-210, -130, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '18px',
         color: PALETTE.GOLD_BRIGHT,
       })
       .setOrigin(0, 0.5);
 
     this.eventDescText = this.add
-      .text(-180, -96, '', {
+      .text(-210, -104, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.PURE_WHITE,
-        wordWrap: { width: 444 },
-        lineSpacing: 4,
+        wordWrap: { width: 520 },
+        lineSpacing: 6,
       })
       .setOrigin(0, 0);
 
@@ -9246,9 +9736,9 @@ export class UIScene extends Phaser.Scene {
     const isWarn = payload.severity === 'warning';
     const opName = this.currentFaction === 'evil' ? '通訊員・黑咲' : '通訊員・小嵐';
 
-    const w = 590;
+    const w = 680;
     const choiceCount = payload.choices.length;
-    const h = 196 + choiceCount * 58;
+    const h = 228 + choiceCount * 70;
     const x = -w / 2;
     const y = -h / 2;
 
@@ -9273,18 +9763,18 @@ export class UIScene extends Phaser.Scene {
     // 左側通訊員立繪槽
     this.drawRecessedWell(
       this.eventCardChrome,
-      x + 14,
-      y + 18,
-      82,
-      82,
+      x + 16,
+      y + 20,
+      96,
+      96,
       PALETTE_HEX.DEEP_NAVY,
       0.95,
       true
     );
     this.drawIndicatorLight(
       this.eventCardChrome,
-      x + 110,
-      y + 24,
+      x + 128,
+      y + 28,
       isCrisis
         ? PALETTE_HEX.CRIMSON_RED
         : isWarn
@@ -9295,39 +9785,39 @@ export class UIScene extends Phaser.Scene {
     // 右側事件敘述 LCD 槽
     this.drawRecessedWell(
       this.eventCardChrome,
-      x + 104,
-      y + 56,
-      w - 118,
-      94,
+      x + 122,
+      y + 68,
+      w - 138,
+      112,
       PALETTE_HEX.VOID_BLACK,
       0.92,
       true
     );
 
-    this.eventPortrait.setPosition(x + 55, y + 59);
-    this.applyOperatorPortrait(this.eventPortrait, this.currentFaction, 72, 72);
+    this.eventPortrait.setPosition(x + 64, y + 68);
+    this.applyOperatorPortrait(this.eventPortrait, this.currentFaction, 84, 84);
 
-    this.eventHeaderText.setPosition(x + 120, y + 24);
+    this.eventHeaderText.setPosition(x + 138, y + 28);
     this.setCrispText(this.eventHeaderText, `${payload.header} // ${opName}`);
     this.eventHeaderText.setColor(
       isCrisis ? PALETTE.CRIMSON_RED : isWarn ? PALETTE.AMBER_ORANGE : PALETTE.CYBER_CYAN
     );
 
-    this.eventTitleText.setPosition(x + 108, y + 43);
+    this.eventTitleText.setPosition(x + 124, y + 52);
     this.setCrispText(this.eventTitleText, `【${payload.title}】`);
 
-    this.eventDescText.setPosition(x + 114, y + 64);
+    this.eventDescText.setPosition(x + 132, y + 76);
     this.setCrispText(this.eventDescText, payload.description);
 
     this.eventChoiceContainer.removeAll(true);
-    const dpr = Math.max(2, Math.min(3, Math.ceil(window.devicePixelRatio || 2)));
-    const choiceStartY = y + 162;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const choiceStartY = y + 194;
 
     payload.choices.forEach((choice, idx) => {
-      const cy = choiceStartY + idx * 54;
-      const btnW = w - 28;
-      const btnH = 46;
-      const rect = this.add.rectangle(x + 14, cy, btnW, btnH, PALETTE_HEX.SLATE_BLUE, 1);
+      const cy = choiceStartY + idx * 66;
+      const btnW = w - 32;
+      const btnH = 58;
+      const rect = this.add.rectangle(x + 16, cy, btnW, btnH, PALETTE_HEX.SLATE_BLUE, 1);
       rect.setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
@@ -9350,23 +9840,23 @@ export class UIScene extends Phaser.Scene {
         });
       });
 
-      const labelTxt = this.add.text(x + 28, cy + 6, `${idx + 1}. ${choice.label}`, {
+      const labelTxt = this.add.text(x + 30, cy + 8, `${idx + 1}. ${choice.label}`, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 0.4,
       });
       labelTxt.setResolution(dpr);
       labelTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
 
-      const hintTxt = this.add.text(x + 28, cy + 25, choice.hint, {
+      const hintTxt = this.add.text(x + 30, cy + 31, choice.hint, {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '11px',
+        fontSize: '13px',
         color: PALETTE.SILVER_MIST,
         letterSpacing: 0.3,
-        wordWrap: { width: btnW - 24 },
+        wordWrap: { width: btnW - 28 },
       });
       hintTxt.setResolution(dpr);
       hintTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
@@ -9459,34 +9949,34 @@ export class UIScene extends Phaser.Scene {
       });
     };
 
-    // 1. 頂部工業金屬狀態欄（>=1280 單排 HEAD 佈局；<1280 雙排大觸控按鈕，天賦掣加入後避免擠壓 LCD）
-    const useTwoRowTop = w < 1280;
+    // 1. 頂部工業金屬狀態欄（雙排大字寬裕排版：第一排 LCD＋速度，第二排 6 分頁＋功能掣，1920 寬螢幕清晰唔擠迫）
+    const useTwoRowTop = w < 2200;
     if (!useTwoRowTop) {
       this.topRow1Height = TOP_BAR_H;
       this.topBarHeight = TOP_BAR_H;
       this.topLcdX = 56;
       this.portraitImg?.setVisible(true).setPosition(28, 28);
-      this.titleText?.setPosition(64, 16);
-      this.statusText?.setPosition(64, 38);
+      this.titleText?.setPosition(64, 15);
+      this.statusText?.setPosition(64, 39);
 
-      const tabW = tier === 'wide' ? 50 : 44;
-      const tabGap = 3;
-      const utilGap = 3;
+      const tabW = 64;
+      const tabGap = 4;
+      const utilGap = 4;
       let rx = 0;
       this.topDrawerTabsMeta.forEach((t) => {
         const rect = this.topDrawerBtnRects.get(t.id);
         const txt = this.topDrawerBtnTexts.get(t.id);
         if (rect && txt) {
-          this.repositionButton(rect, txt, rx, 10, tabW, 36, t.label);
+          this.repositionButton(rect, txt, rx, 8, tabW, 40, t.label);
         }
         rx += tabW + tabGap;
       });
 
-      rx += tier === 'wide' ? 4 : 2;
+      rx += 6;
       setUtilVisible(true);
       this.topUtilBtns.forEach((u) => {
-        const bw = tier === 'wide' ? u.wideW : u.medW;
-        this.repositionButton(u.rect, u.text, rx, 10, bw, 36, utilLabel(u, tier));
+        const bw = u.wideW;
+        this.repositionButton(u.rect, u.text, rx, 8, bw, 40, utilLabel(u, 'wide'));
         rx += bw + utilGap;
       });
       const rightTotalW = Math.max(0, rx - utilGap);
@@ -9496,9 +9986,9 @@ export class UIScene extends Phaser.Scene {
       this.topUtilGroup?.setVisible(false);
       this.topUtilHitRect?.setVisible(false);
 
-      const speedBtnW = 28;
-      const speedGap = 3;
-      const skipW = 48;
+      const speedBtnW = 38;
+      const speedGap = 4;
+      const skipW = 60;
       const speedTotalW =
         SPEED_BUTTONS.length * speedBtnW + SPEED_BUTTONS.length * speedGap + skipW;
       this.topLcdW = Math.max(120, rightX - 10 - speedTotalW - 18 - 56);
@@ -9509,16 +9999,16 @@ export class UIScene extends Phaser.Scene {
         const rect = this.speedRects.get(sp.mode);
         const txt = this.speedTexts.get(sp.mode);
         if (rect && txt) {
-          this.repositionButton(rect, txt, sx, 10, speedBtnW, 36);
+          this.repositionButton(rect, txt, sx, 8, speedBtnW, 40);
         }
         sx += speedBtnW + speedGap;
       });
       if (this.skipDayRect && this.skipDayText) {
-        this.repositionButton(this.skipDayRect, this.skipDayText, sx, 10, skipW, 36);
+        this.repositionButton(this.skipDayRect, this.skipDayText, sx, 8, skipW, 40);
       }
       this.topSpeedEndX = sx + skipW;
     } else {
-      const row1H = isShort ? 46 : 52;
+      const row1H = isShort ? 48 : TOP_BAR_H;
       const row2H = isShort ? 44 : 48;
       this.topRow1Height = row1H;
       this.topBarHeight = row1H + row2H;
@@ -9529,24 +10019,24 @@ export class UIScene extends Phaser.Scene {
         this.portraitImg.setPosition(28, Math.round(row1H / 2));
       }
 
-      const speedBtnW = w < 480 ? 26 : 30;
-      const speedGap = 3;
-      const skipW = w < 480 ? 42 : 48;
+      const speedBtnW = w < 480 ? 30 : 38;
+      const speedGap = 4;
+      const skipW = w < 480 ? 48 : 60;
       const speedTotalW =
         SPEED_BUTTONS.length * speedBtnW + SPEED_BUTTONS.length * speedGap + skipW;
       const speedX = w - speedTotalW - 8;
-      const speedY = Math.round((row1H - 38) / 2);
+      const speedY = Math.round((row1H - 40) / 2);
       let sx = speedX;
       SPEED_BUTTONS.forEach((sp) => {
         const rect = this.speedRects.get(sp.mode);
         const txt = this.speedTexts.get(sp.mode);
         if (rect && txt) {
-          this.repositionButton(rect, txt, sx, speedY, speedBtnW, 38);
+          this.repositionButton(rect, txt, sx, speedY, speedBtnW, 40);
         }
         sx += speedBtnW + speedGap;
       });
       if (this.skipDayRect && this.skipDayText) {
-        this.repositionButton(this.skipDayRect, this.skipDayText, sx, speedY, skipW, 38);
+        this.repositionButton(this.skipDayRect, this.skipDayText, sx, speedY, skipW, 40);
       }
       this.topSpeedEndX = w - 8;
 
@@ -9557,18 +10047,18 @@ export class UIScene extends Phaser.Scene {
         80,
         (showLeds ? this.topLedX - 6 : speedX - 8) - this.topLcdX
       );
-      this.titleText?.setPosition(this.topLcdX + 8, Math.round(row1H / 2) - 11);
-      this.statusText?.setPosition(this.topLcdX + 8, Math.round(row1H / 2) + 11);
+      this.titleText?.setPosition(this.topLcdX + 10, Math.round(row1H / 2) - 12);
+      this.statusText?.setPosition(this.topLcdX + 10, Math.round(row1H / 2) + 12);
 
       this.topBarRightGroup?.setScale(1, 1).setPosition(0, 0);
-      const row2Y = row1H + Math.round((row2H - 38) / 2);
+      const row2Y = row1H + Math.round((row2H - 40) / 2);
 
       if (isNarrow) {
-        const moreW = 56;
+        const moreW = 64;
         const gap = 4;
         const tabW = Math.max(
-          40,
-          Math.min(68, Math.floor((w - 16 - moreW - gap * 6) / 6))
+          42,
+          Math.min(72, Math.floor((w - 16 - moreW - gap * 6) / 6))
         );
         const totalW = tabW * 6 + gap * 6 + moreW;
         const startX = Math.max(8, Math.round((w - totalW) / 2));
@@ -9582,8 +10072,8 @@ export class UIScene extends Phaser.Scene {
               startX + idx * (tabW + gap),
               row2Y,
               tabW,
-              38,
-              tabW < 48 ? t.shortLabel : t.label
+              40,
+              tabW < 52 ? t.shortLabel : t.label
             );
           }
         });
@@ -9603,9 +10093,9 @@ export class UIScene extends Phaser.Scene {
           const cols = 4;
           const panelGap = 6;
           const pad = 8;
-          const panelW = Math.min(w - 12, 420);
+          const panelW = Math.min(w - 12, 440);
           const btnW = Math.floor((panelW - pad * 2 - panelGap * (cols - 1)) / cols);
-          const btnH = 42;
+          const btnH = 44;
           const panelRows = Math.ceil(this.topUtilBtns.length / cols);
           const panelH = pad * 2 + btnH * panelRows + panelGap * (panelRows - 1);
           const panelX = Math.round((w - panelW) / 2);
@@ -9650,23 +10140,36 @@ export class UIScene extends Phaser.Scene {
         this.topUtilHitRect?.setVisible(false);
         setUtilVisible(true);
 
-        const tabW = 54;
-        const gap = 3;
-        const utilTotalW = this.topUtilBtns.reduce((sum, u) => sum + u.medW + gap, 0);
-        const totalW = tabW * 6 + gap * 5 + 8 + utilTotalW - gap;
+        const isWideRow2 = w >= 1420;
+        const tabW = isWideRow2 ? 66 : 54;
+        const gap = isWideRow2 ? 4 : 3;
+        const utilTotalW = this.topUtilBtns.reduce(
+          (sum, u) => sum + (isWideRow2 ? u.wideW : u.medW) + gap,
+          0
+        );
+        const totalW = tabW * 6 + gap * 5 + 12 + utilTotalW - gap;
         let rx = Math.max(8, Math.round((w - totalW) / 2));
         this.topDrawerTabsMeta.forEach((t) => {
           const rect = this.topDrawerBtnRects.get(t.id);
           const txt = this.topDrawerBtnTexts.get(t.id);
           if (rect && txt) {
-            this.repositionButton(rect, txt, rx, row2Y, tabW, 38, t.label);
+            this.repositionButton(rect, txt, rx, row2Y, tabW, 40, t.label);
           }
           rx += tabW + gap;
         });
-        rx += 8 - gap;
+        rx += 12 - gap;
         this.topUtilBtns.forEach((u) => {
-          this.repositionButton(u.rect, u.text, rx, row2Y, u.medW, 38, utilLabel(u, 'medium'));
-          rx += u.medW + gap;
+          const bw = isWideRow2 ? u.wideW : u.medW;
+          this.repositionButton(
+            u.rect,
+            u.text,
+            rx,
+            row2Y,
+            bw,
+            40,
+            utilLabel(u, isWideRow2 ? 'wide' : 'medium')
+          );
+          rx += bw + gap;
         });
       }
     }
@@ -9696,13 +10199,13 @@ export class UIScene extends Phaser.Scene {
       this.bottomDockHeight = BOTTOM_DOCK_H;
       this.bottomLogWellY = 6;
       this.bottomLogWellH = BOTTOM_DOCK_H - 12;
-      const compactBottom = w < 1120;
-      const toolGap = compactBottom ? 4 : 5;
+      const compactBottom = w < 1160;
+      const toolGap = compactBottom ? 4 : 6;
       let tx = 12;
       BASE_TOOLS.forEach((btn) => {
         const rect = this.toolRects.get(btn.tool);
         const txt = this.toolTexts.get(btn.tool);
-        const bw = compactBottom ? 48 : btn.label.length <= 4 ? 68 : 86;
+        const bw = compactBottom ? 56 : btn.label.length <= 4 ? 76 : 96;
         if (rect && txt) {
           this.repositionButton(
             rect,
@@ -9710,7 +10213,7 @@ export class UIScene extends Phaser.Scene {
             tx,
             6,
             bw,
-            34,
+            42,
             compactBottom ? btn.shortLabel : btn.label
           );
         }
@@ -9790,26 +10293,16 @@ export class UIScene extends Phaser.Scene {
         ?.setVisible(w >= 760)
         .setPosition(w - 14, this.bottomLogWellY + logH / 2);
     }
-    if (this.cutsceneBanner) {
-      const bannerScale = Math.min(1, Math.max(0.72, (w - 24) / 540));
-      this.cutsceneBanner.setScale(bannerScale);
-      this.cutsceneBaseY = h - 44 - Math.round(50 * bannerScale);
-      this.cutsceneBanner.setPosition(cx, this.cutsceneBaseY);
-    }
     if (this.combatComboBar) {
-      const comboScale = Math.min(1, Math.max(0.76, (w - 24) / 736));
+      const comboScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], Math.max(0.76, (w - 24) / 880));
       this.combatComboBar.setScale(comboScale);
-      this.combatComboBar.setPosition(12, 54);
+      this.combatComboBar.setPosition(12, this.topBarHeight + 8);
     }
     if (this.comboCutinOverlay) {
-      const cutinScale = Math.min(1, Math.max(0.72, (w - 24) / 640));
+      const cutinScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], Math.max(0.72, (w - 24) / 640));
       this.comboCutinOverlay.setScale(cutinScale);
-      this.comboCutinOverlay.setPosition(cx, Math.max(150, Math.round(h * 0.27)));
+      this.comboCutinOverlay.setPosition(cx, Math.max(160, Math.round(h * 0.27)));
     }
-    if (this.tutorialOverlay) this.tutorialOverlay.setPosition(cx, cy);
-    if (this.codexOverlay) this.codexOverlay.setPosition(cx, cy);
-    if (this.bankruptOverlay) this.bankruptOverlay.setPosition(cx, cy);
-    if (this.clearOverlay) this.clearOverlay.setPosition(cx, cy);
 
     if (this.bottomDockBg && this.bottomToolGroup) {
       const dockY = h - this.bottomDockHeight;
@@ -9825,7 +10318,7 @@ export class UIScene extends Phaser.Scene {
       this.fitBottomLogText();
     }
 
-    // 3. 右側抽屜面板：依可用寬高縮放（HEAD 368×660 大字抽屜，小螢幕置中）
+    // 3. 右側抽屜面板：依可用寬高縮放（440×780 大字可捲動抽屜，小螢幕置中）
     if (this.rightPanel) {
       const availH = Math.max(200, h - this.topBarHeight - this.bottomDockHeight - 12);
       const availW = Math.max(180, w - 12);
@@ -9840,14 +10333,18 @@ export class UIScene extends Phaser.Scene {
           ? Math.max(6, Math.round((w - DRAWER_W * drawerScale) / 2))
           : Math.max(6, w - Math.round(DRAWER_W * drawerScale) - 10);
       this.rightPanel.setPosition(panelX, this.topBarHeight + 6);
+      this.updateDrawerMask();
+      this.applyActiveDrawerScroll();
     }
     if (this.onboardingPanel) {
-      this.onboardingPanel.setPosition(10, this.topBarHeight + 58);
+      const obScale = Math.min(UI_PANEL_SCALE[this.fontPreset], (w - 20) / 330);
+      this.onboardingPanel.setScale(obScale, obScale);
+      this.onboardingPanel.setPosition(10, this.topBarHeight + 66);
     }
     if (this.invasionAlarmBanner) {
-      const alarmScale = Math.min(1, Math.max(0.62, (w - 24) / 560));
+      const alarmScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], Math.max(0.62, (w - 24) / 660));
       this.invasionAlarmBanner.setScale(alarmScale, alarmScale);
-      this.invasionAlarmBanner.setPosition(cx, this.topBarHeight + Math.round(32 * alarmScale) + 6);
+      this.invasionAlarmBanner.setPosition(cx, this.topBarHeight + Math.round(38 * alarmScale) + 6);
     }
     if (this.cutsceneBanner) {
       const bannerScale = Math.min(
@@ -9861,60 +10358,60 @@ export class UIScene extends Phaser.Scene {
     }
     const overlayTargetScale = UI_OVERLAY_SCALE[this.fontPreset];
     if (this.tutorialOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 660, (h - 28) / 440);
+      const s = Math.min(overlayTargetScale, (w - 28) / 760, (h - 28) / 520);
       this.tutorialOverlay.setScale(s, s);
       this.tutorialOverlay.setPosition(cx, cy);
     }
     if (this.codexOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 860, (h - 28) / 580);
+      const s = Math.min(overlayTargetScale, (w - 28) / 980, (h - 28) / 680);
       this.codexOverlay.setScale(s, s);
       this.codexOverlay.setPosition(cx, cy);
     }
     if (this.settingsOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 620, (h - 28) / 590);
+      const s = Math.min(overlayTargetScale, (w - 28) / 720, (h - 28) / 680);
       this.settingsOverlay.setScale(s, s);
       this.settingsOverlay.setPosition(cx, cy);
     }
     if (this.heroTechTreeOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 1060, (h - 28) / 620);
+      const s = Math.min(overlayTargetScale, (w - 28) / 1200, (h - 28) / 720);
       this.heroTechTreeOverlay.setScale(s, s);
       this.heroTechTreeOverlay.setPosition(cx, cy);
       this.updateHeroTechTreeMask();
     }
     if (this.saveOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 700, (h - 28) / 472);
+      const s = Math.min(overlayTargetScale, (w - 28) / 820, (h - 28) / 580);
       this.saveOverlay.setScale(s, s);
       this.saveOverlay.setPosition(cx, cy);
     }
     if (this.bankruptOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 540, (h - 28) / 250);
+      const s = Math.min(overlayTargetScale, (w - 28) / 600, (h - 28) / 290);
       this.bankruptOverlay.setScale(s, s);
       this.bankruptOverlay.setPosition(cx, cy);
     }
     if (this.clearOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 560, (h - 28) / 270);
+      const s = Math.min(overlayTargetScale, (w - 28) / 640, (h - 28) / 336);
       this.clearOverlay.setScale(s, s);
       this.clearOverlay.setPosition(cx, cy);
     }
     if (this.eventOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 590, (h - 28) / 370);
+      const s = Math.min(overlayTargetScale, (w - 28) / 680, (h - 28) / 440);
       this.eventOverlay.setScale(s, s);
       this.eventOverlay.setPosition(cx, cy);
     }
     if (this.customHeroOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 680, (h - 28) / 476);
+      const s = Math.min(overlayTargetScale, (w - 28) / 780, (h - 28) / 580);
       this.customHeroOverlay.setScale(s, s);
       this.customHeroOverlay.setPosition(cx, cy);
       this.positionCustomHeroInput();
     }
     if (this.replayOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 680, (h - 28) / 476);
+      const s = Math.min(overlayTargetScale, (w - 28) / 760, (h - 28) / 560);
       this.replayOverlay.setScale(s, s);
       this.replayOverlay.setPosition(cx, cy);
       this.positionReplaySeedInput();
     }
     if (this.achievementsOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 748, (h - 28) / 506);
+      const s = Math.min(overlayTargetScale, (w - 28) / 880, (h - 28) / 650);
       this.achievementsOverlay.setScale(s, s);
       this.achievementsOverlay.setPosition(cx, cy);
     }
@@ -10013,6 +10510,9 @@ export class UIScene extends Phaser.Scene {
     }
 
     this.evilOpsGroup.setVisible(state.faction === 'evil');
+    if (this.activeTab === 'strategy') {
+      this.applyActiveDrawerScroll();
+    }
     if (this.activeTab === 'build' && this.buildSubTab === 'defense' && state.defenseSummary) {
       this.renderDefenseTabUI(state.defenseSummary);
     }
@@ -10064,8 +10564,8 @@ export class UIScene extends Phaser.Scene {
         this.applyOperatorPortrait(
           this.enemyIntelPortrait,
           state.faction === 'evil' ? 'justice' : 'evil',
-          40,
-          42
+          48,
+          50
         );
       }
       if (factionChanged) {
@@ -10178,10 +10678,12 @@ export class UIScene extends Phaser.Scene {
           ? `無盡模式（分數 ${state.replay.endlessScore.toLocaleString()}）`
           : state.missionTitle;
     const repSeedStr = state.replay?.mapSeedCode ? `｜種子：${state.replay.mapSeedCode}` : '';
+    const chapterBossProfile = getChapterBossProfile(state.missionId);
+    const bossWeakStr = formatBossWeaknesses(chapterBossProfile.weaknesses);
     this.setCrispText(
       this.strategySummaryText,
       `戰線：${repModeTag}（${diffCfg.label}${repSeedStr}）\n` +
-        `敵方司令：${es.commanderName} (Lv${es.commanderLevel})\n` +
+        `司令：${es.commanderName} (Lv${es.commanderLevel})｜弱點：${bossWeakStr}\n` +
         `中Boss：${es.activeMidBossLabel} (${es.defeatedMidBosses}/${es.totalMidBosses})\n` +
         `人員：${ps.totalActive}｜小隊：${ps.heroesInSquad}/8｜最高反逆：${ps.maxRebellion}%`
     );
@@ -10478,8 +10980,8 @@ export class UIScene extends Phaser.Scene {
   }
 
   private syncSettingsOverlayUi(): void {
-    const trackX = -620 / 2 + 190;
-    const trackW = 264;
+    const trackX = -720 / 2 + 216;
+    const trackW = 310;
     const vals: Record<'master' | 'music' | 'sfx', number> = {
       master: this.gameSettings.masterVolume,
       music: this.gameSettings.musicVolume,
@@ -10560,10 +11062,10 @@ export class UIScene extends Phaser.Scene {
     this.chapterTransCard = this.add.container(0, 0);
     this.chapterTransChrome = this.add.graphics();
     this.chapterTransHeader = this.add
-      .text(0, -44, '', {
+      .text(0, -48, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.CYBER_CYAN,
         letterSpacing: 1.4,
       })
@@ -10572,16 +11074,16 @@ export class UIScene extends Phaser.Scene {
       .text(0, -2, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '26px',
+        fontSize: '28px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 1.5,
       })
       .setOrigin(0.5, 0.5);
     this.chapterTransSubtitle = this.add
-      .text(0, 42, '', {
+      .text(0, 46, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '16px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.6,
       })
@@ -10691,19 +11193,19 @@ export class UIScene extends Phaser.Scene {
 
     this.waveWarningBg = this.add.graphics();
     this.waveWarningHeader = this.add
-      .text(0, -16, '', {
+      .text(0, -18, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '13px',
+        fontSize: '15px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 1.6,
       })
       .setOrigin(0.5, 0.5);
     this.waveWarningTitle = this.add
-      .text(0, 11, '', {
+      .text(0, 12, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '20px',
+        fontSize: '22px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.8,
       })
@@ -10814,19 +11316,19 @@ export class UIScene extends Phaser.Scene {
     this.stingerBanner = this.add.container(0, 0);
     this.stingerBg = this.add.graphics();
     this.stingerTitle = this.add
-      .text(0, -14, '', {
+      .text(0, -16, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '26px',
+        fontSize: '28px',
         color: PALETTE.GOLD_BRIGHT,
         letterSpacing: 1.4,
       })
       .setOrigin(0.5, 0.5);
     this.stingerSubtitle = this.add
-      .text(0, 22, '', {
+      .text(0, 24, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '14px',
+        fontSize: '16px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.6,
       })

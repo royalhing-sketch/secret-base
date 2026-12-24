@@ -176,6 +176,7 @@ export class BattleSimulator {
   public finished = false;
   public victory: boolean | null = null;
   public logs: string[] = [];
+  public lastRoundEvents: AttackResolution[] = [];
 
   private activeCombo: SquadComboDef | null;
   private comboBrokenLogged = false;
@@ -226,6 +227,7 @@ export class BattleSimulator {
   }
 
   public stepRound(): BattleSnapshot {
+    this.lastRoundEvents.length = 0;
     if (this.finished) return this.getSnapshot();
 
     this.round += 1;
@@ -245,6 +247,7 @@ export class BattleSimulator {
       const target = aliveEnemies[Math.floor(this.rng() * aliveEnemies.length)];
       if (!target) break;
       const res = resolveAttack(attacker, target, this.rng, this.activeCombo);
+      this.lastRoundEvents.push(res);
       this.logs.push(`R${this.round} ${res.logLine}`);
     }
 
@@ -255,6 +258,7 @@ export class BattleSimulator {
       const target = alivePlayers[Math.floor(this.rng() * alivePlayers.length)];
       if (!target) break;
       const res = resolveAttack(attacker, target, this.rng, null);
+      this.lastRoundEvents.push(res);
       this.logs.push(`R${this.round} ${res.logLine}`);
       this.checkComboIntegrity();
     }

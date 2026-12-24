@@ -121,23 +121,24 @@ export class GiantWeaponSystem {
   }
 
   /**
-   * 每日格納庫回血（通電格納庫每日 +60 HP）
+   * 每日格納庫回血（通電格納庫每日依工程師／清潔效率回血，滿編 +60 HP）
    */
-  public onNewDay(rooms: RoomInstance[]): string | null {
+  public onNewDay(rooms: RoomInstance[], hangarEff = 1): string | null {
     const poweredHangars = new Set(
       rooms
         .filter((r) => r.type === 'hangar' && r.status === 'operational')
         .map((r) => r.id)
     );
+    const healHp = Math.max(15, Math.round(60 * Math.max(0.25, Math.min(1, hangarEff))));
     let healed = 0;
     for (const u of this.units) {
       if (!u.alive || u.hp >= u.maxHp) continue;
       if (u.hangarRoomId !== null && poweredHangars.has(u.hangarRoomId)) {
-        u.hp = Math.min(u.maxHp, u.hp + 60);
+        u.hp = Math.min(u.maxHp, u.hp + healHp);
         healed += 1;
       }
     }
-    return healed > 0 ? `格納庫整備回血：${healed} 架巨大兵器回復 +60 HP。` : null;
+    return healed > 0 ? `格納庫整備回血：${healed} 架巨大兵器回復 +${healHp} HP。` : null;
   }
 
   /**

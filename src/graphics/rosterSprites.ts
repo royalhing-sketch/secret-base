@@ -1,5 +1,24 @@
 import Phaser from 'phaser';
 import { PALETTE_HEX } from '../config';
+import {
+  generateR2ProceduralSprites,
+  getR2HeroSheetFrame,
+  getR2VillainSheetFrame,
+  R2_HERO_SHEET_FRAME,
+  R2_HEROES_SHEET_KEY,
+  R2_VILLAIN_SHEET_FRAME,
+  R2_VILLAINS_SHEET_KEY,
+} from './r2ProceduralSprites';
+
+export {
+  generateR2ProceduralSprites,
+  getR2HeroSheetFrame,
+  getR2VillainSheetFrame,
+  R2_HERO_SHEET_FRAME,
+  R2_HEROES_SHEET_KEY,
+  R2_VILLAIN_SHEET_FRAME,
+  R2_VILLAINS_SHEET_KEY,
+};
 
 /**
  * R1 角色專屬 16-bit 像素精靈、行走／攻擊／死亡各 4 格動畫與 32x32 頭像生成器
@@ -41,6 +60,7 @@ interface CharacterVisualSpec {
  * R1 原創正派英雄精靈表鍵名與影格索引（public/assets/sprites/roster-r1-heroes-sheet.png, 960x192, 5x 192x192 面向右）
  */
 export const R1_HEROES_SHEET_KEY = 'roster-r1-heroes-sheet';
+export const R1_HEROES_CLEAN_SHEET_KEY = 'roster-r1-heroes-clean-sheet';
 
 export const R1_HERO_SHEET_FRAME: Readonly<Record<string, number>> = {
   hero_h01: 0, // 鋼爪浪人・狼牙（indigo ronin twin energy blades）
@@ -66,6 +86,7 @@ export function getR1HeroSheetFrame(unitId: string): number | undefined {
  * R1 原創邪派反派精靈表鍵名與影格索引（public/assets/sprites/roster-r1-villains-sheet.png, 960x192, 5x 192x192 面向左）
  */
 export const R1_VILLAINS_SHEET_KEY = 'roster-r1-villains-sheet';
+export const R1_VILLAINS_CLEAN_SHEET_KEY = 'roster-r1-villains-clean-sheet';
 
 export const R1_VILLAIN_SHEET_FRAME: Readonly<Record<string, number>> = {
   villain_v01: 0, // 紫曜暴君・滅（violet crystal star-relic tyrant）
@@ -139,6 +160,7 @@ export function getGiantRobotSheetFrame(unitId: string): number | undefined {
  * 巨大怪獸 Boss 精靈表鍵名與影格索引（public/assets/sprites/giant-monsters-sheet.png, 1024x256, 4x 256x256 面向左）
  */
 export const GIANT_MONSTERS_SHEET_KEY = 'giant-monsters-sheet';
+export const GIANT_MONSTERS_CLEAN_SHEET_KEY = 'giant-monsters-clean-sheet';
 
 export const GIANT_MONSTER_SHEET_FRAME: Readonly<Record<string, number>> = {
   monster_m01: 0, // 鉗手星人・鉗（pincer alien）
@@ -149,6 +171,323 @@ export const GIANT_MONSTER_SHEET_FRAME: Readonly<Record<string, number>> = {
 
 export function getGiantMonsterSheetFrame(unitId: string): number | undefined {
   return GIANT_MONSTER_SHEET_FRAME[unitId];
+}
+
+/**
+ * 透過 column alpha 投影搵出相鄰角色之間最疏嘅切位，並將跨原格線被切半嘅角色殘片無縫拼返、
+ * 過濾細微雜點、等比貼合單格尺寸、水平置中且腳貼底重構為乾淨 spritesheet。
+ * 若 Canvas／像素讀取不可用則安全略過，呼叫端透過 resolve*SheetKey 自動 fallback 至原 sheet。
+ */
+export function ensureCleanGridSpriteSheet(
+  textures: Phaser.Textures.TextureManager,
+  srcKey: string,
+  cleanKey: string,
+  cellCount: number
+): boolean {
+  if (textures.exists(cleanKey)) return true;
+  if (!textures.exists(srcKey)) return false;
+  if (typeof document === 'undefined' || cellCount < 2) return false;
+
+  try {
+    const srcTex = textures.get(srcKey);
+    const srcImg = srcTex.getSourceImage() as HTMLImageElement | HTMLCanvasElement | null;
+    if (!srcImg) return false;
+
+    const imgW =
+      srcImg instanceof HTMLImageElement ? srcImg.naturalWidth || srcImg.width : srcImg.width;
+    const imgH =
+      srcImg instanceof HTMLImageElement ? srcImg.naturalHeight || srcImg.height : srcImg.height;
+    const cellW = Math.floor(imgW / cellCount);
+    const cellH = imgH;
+    if (cellW < 32 || cellH < 32) return false;
+
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = imgW;
+    probeCanvas.height = imgH;
+    const probeCtx = probeCanvas.getContext('2d');
+    if (!probeCtx) return false;
+    probeCtx.clearRect(0, 0, imgW, imgH);
+    probeCtx.drawImage(srcImg, 0, 0);
+    const imgData = probeCtx.getImageData(0, 0, imgW, imgH).data;
+
+    // 1. 計算每欄 alpha > 16 嘅不透明像素數（column alpha 投影）
+    const colCount = new Uint16Array(imgW);
+    for (let x = 0; x < imgW; x += 1) {
+      let opaque = 0;
+      for (let y = 0; y < imgH; y += 1) {
+        if ((imgData[(y * imgW + x) * 4 + 3] ?? 0) > 16) {
+          opaque += 1;
+        }
+      }
+      colCount[x] = opaque;
+    }
+
+    // 2. 以滑動平均視窗平滑投影，區分真正嘅角色間空隙與原格線誤切產生嘅狹窄縫隙
+    const winR = Math.max(4, Math.min(10, Math.floor(cellW * 0.045)));
+    const smoothDensity = new Float32Array(imgW);
+    for (let x = 0; x < imgW; x += 1) {
+      const lo = Math.max(0, x - winR);
+      const hi = Math.min(imgW - 1, x + winR);
+      let sum = 0;
+      for (let j = lo; j <= hi; j += 1) {
+        sum += colCount[j] ?? 0;
+      }
+      smoothDensity[x] = sum / (hi - lo + 1);
+    }
+
+    // 3. 搵出 cellCount - 1 個最疏切位 cuts[1..cellCount-1]
+    const cuts: number[] = new Array<number>(cellCount + 1);
+    cuts[0] = 0;
+    cuts[cellCount] = imgW;
+
+    for (let k = 1; k < cellCount; k += 1) {
+      const nominal = k * cellW;
+      const prevCut = cuts[k - 1] ?? 0;
+      const searchMin = Math.max(
+        prevCut + Math.floor(cellW * 0.45),
+        nominal - Math.floor(cellW * 0.42)
+      );
+      const searchMax = Math.min(
+        imgW - Math.floor(cellW * 0.45) * (cellCount - k),
+        nominal + Math.floor(cellW * 0.42)
+      );
+      if (searchMin >= searchMax) {
+        cuts[k] = nominal;
+        continue;
+      }
+
+      let minScore = Number.POSITIVE_INFINITY;
+      for (let x = searchMin; x <= searchMax; x += 1) {
+        const score = (smoothDensity[x] ?? 0) * 4 + (colCount[x] ?? 0);
+        if (score < minScore) {
+          minScore = score;
+        }
+      }
+
+      // 喺最低密度谷底中揀最闊連續谷段嘅中點，避免貼近任一角色邊緣
+      const valleyTol = minScore + 0.5;
+      let bestCenter = nominal;
+      let bestWidth = -1;
+      let bestDistToNominal = Number.POSITIVE_INFINITY;
+      let runStart = -1;
+      for (let x = searchMin; x <= searchMax + 1; x += 1) {
+        const inValley =
+          x <= searchMax && (smoothDensity[x] ?? 0) * 4 + (colCount[x] ?? 0) <= valleyTol;
+        if (inValley && runStart < 0) {
+          runStart = x;
+        } else if (!inValley && runStart >= 0) {
+          const runEnd = x - 1;
+          const runWidth = runEnd - runStart + 1;
+          const center = Math.floor((runStart + runEnd) / 2);
+          const dist = Math.abs(center - nominal);
+          if (
+            runWidth > bestWidth ||
+            (runWidth === bestWidth && dist < bestDistToNominal)
+          ) {
+            bestWidth = runWidth;
+            bestCenter = center;
+            bestDistToNominal = dist;
+          }
+          runStart = -1;
+        }
+      }
+      cuts[k] = bestCenter;
+    }
+
+    const cleanTex = textures.createCanvas(cleanKey, cellCount * cellW, cellH);
+    if (!cleanTex) return false;
+    const destCtx = cleanTex.getContext();
+    destCtx.imageSmoothingEnabled = false;
+    destCtx.clearRect(0, 0, cellCount * cellW, cellH);
+
+    interface HorizontalSpan {
+      start: number;
+      end: number;
+      opaquePixels: number;
+    }
+
+    const crossesNominalBoundary = (gapStart: number, gapEnd: number): boolean => {
+      for (let m = 1; m < cellCount; m += 1) {
+        const boundary = m * cellW;
+        if (boundary >= gapStart - 14 && boundary <= gapEnd + 14) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (let i = 0; i < cellCount; i += 1) {
+      const sliceStart = cuts[i] ?? i * cellW;
+      const sliceEnd = cuts[i + 1] ?? (i + 1) * cellW;
+
+      // 收集本角色區段內全部水平不透明片段
+      const rawSpans: HorizontalSpan[] = [];
+      let inSpan = false;
+      let spanStart = sliceStart;
+      let spanPixels = 0;
+      for (let x = sliceStart; x < sliceEnd; x += 1) {
+        const cnt = colCount[x] ?? 0;
+        if (cnt > 0) {
+          if (!inSpan) {
+            inSpan = true;
+            spanStart = x;
+            spanPixels = cnt;
+          } else {
+            spanPixels += cnt;
+          }
+        } else if (inSpan) {
+          rawSpans.push({ start: spanStart, end: x - 1, opaquePixels: spanPixels });
+          inSpan = false;
+          spanPixels = 0;
+        }
+      }
+      if (inSpan) {
+        rawSpans.push({ start: spanStart, end: sliceEnd - 1, opaquePixels: spanPixels });
+      }
+
+      // 合併 <= 3px 嘅細小自然間隙
+      const merged: HorizontalSpan[] = [];
+      for (const sp of rawSpans) {
+        const prev = merged[merged.length - 1];
+        if (prev && sp.start - prev.end <= 4) {
+          prev.end = sp.end;
+          prev.opaquePixels += sp.opaquePixels;
+        } else {
+          merged.push({ start: sp.start, end: sp.end, opaquePixels: sp.opaquePixels });
+        }
+      }
+
+      // 過濾離群極細雜點（< 16 像素且非唯一片段）
+      const filtered =
+        merged.length > 1 ? merged.filter((sp) => sp.opaquePixels >= 16) : merged;
+      const spans = filtered.length > 0 ? filtered : merged;
+
+      if (spans.length === 0) {
+        destCtx.drawImage(
+          probeCanvas,
+          i * cellW,
+          0,
+          cellW,
+          cellH,
+          i * cellW,
+          0,
+          cellW,
+          cellH
+        );
+        cleanTex.add(i, 0, i * cellW, 0, cellW, cellH);
+        continue;
+      }
+
+      // 決定相鄰片段是否跨原格線被切開：若是則緊密拼接（消除切縫），否則保留原相對間距
+      const stitchedParts: Array<{ srcX: number; srcW: number; gapBefore: number }> = [];
+      let totalContentW = 0;
+      for (let si = 0; si < spans.length; si += 1) {
+        const cur = spans[si]!;
+        const w = cur.end - cur.start + 1;
+        let gapBefore = 0;
+        if (si > 0) {
+          const prev = spans[si - 1]!;
+          const rawGap = cur.start - prev.end - 1;
+          gapBefore = crossesNominalBoundary(prev.end, cur.start) ? 0 : rawGap;
+        }
+        stitchedParts.push({ srcX: cur.start, srcW: w, gapBefore });
+        totalContentW += gapBefore + w;
+      }
+
+      // 掃描所有保留片段嘅垂直 tight bounding box
+      let minY = cellH - 1;
+      let maxY = 0;
+      for (const sp of spans) {
+        for (let x = sp.start; x <= sp.end; x += 1) {
+          for (let y = 0; y < minY; y += 1) {
+            if ((imgData[(y * imgW + x) * 4 + 3] ?? 0) > 16) {
+              minY = y;
+              break;
+            }
+          }
+          for (let y = cellH - 1; y > maxY; y -= 1) {
+            if ((imgData[(y * imgW + x) * 4 + 3] ?? 0) > 16) {
+              maxY = y;
+              break;
+            }
+          }
+        }
+      }
+      if (maxY < minY) {
+        minY = 0;
+        maxY = cellH - 1;
+      }
+
+      const contentH = maxY - minY + 1;
+      const padX = 2;
+      const padTop = 2;
+      const scale = Math.min(
+        1,
+        (cellW - padX * 2) / Math.max(1, totalContentW),
+        (cellH - padTop) / Math.max(1, contentH)
+      );
+      const drawTotalW = Math.max(1, Math.round(totalContentW * scale));
+      const drawH = Math.max(1, Math.round(contentH * scale));
+      const destY = cellH - drawH;
+      let curX = i * cellW + Math.floor((cellW - drawTotalW) / 2);
+
+      for (const part of stitchedParts) {
+        curX += Math.round(part.gapBefore * scale);
+        const partDrawW = Math.max(1, Math.round(part.srcW * scale));
+        destCtx.drawImage(
+          probeCanvas,
+          part.srcX,
+          minY,
+          part.srcW,
+          contentH,
+          curX,
+          destY,
+          partDrawW,
+          drawH
+        );
+        curX += partDrawW;
+      }
+
+      cleanTex.add(i, 0, i * cellW, 0, cellW, cellH);
+    }
+
+    cleanTex.refresh();
+    cleanTex.setFilter(Phaser.Textures.FilterMode.NEAREST);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 統一重構存在跨格切幀問題嘅角色／怪獸精靈表：
+ * - roster-r1-villains-sheet（5x 192x192）
+ * - roster-r1-heroes-sheet（5x 192x192，修復翠嶽巨人跨格殘片與雜點）
+ * - giant-monsters-sheet（4x 256x256，修復怪獸吻部／巨鉗跨格切縫）
+ * （giant-robots-sheet 4 格完整無跨格問題，保持原樣不改動）
+ */
+export function ensureCleanRosterSheets(textures: Phaser.Textures.TextureManager): void {
+  ensureCleanGridSpriteSheet(textures, R1_VILLAINS_SHEET_KEY, R1_VILLAINS_CLEAN_SHEET_KEY, 5);
+  ensureCleanGridSpriteSheet(textures, R1_HEROES_SHEET_KEY, R1_HEROES_CLEAN_SHEET_KEY, 5);
+  ensureCleanGridSpriteSheet(textures, GIANT_MONSTERS_SHEET_KEY, GIANT_MONSTERS_CLEAN_SHEET_KEY, 4);
+}
+
+export function resolveR1VillainsSheetKey(textures: Phaser.Textures.TextureManager): string {
+  return textures.exists(R1_VILLAINS_CLEAN_SHEET_KEY)
+    ? R1_VILLAINS_CLEAN_SHEET_KEY
+    : R1_VILLAINS_SHEET_KEY;
+}
+
+export function resolveR1HeroesSheetKey(textures: Phaser.Textures.TextureManager): string {
+  return textures.exists(R1_HEROES_CLEAN_SHEET_KEY)
+    ? R1_HEROES_CLEAN_SHEET_KEY
+    : R1_HEROES_SHEET_KEY;
+}
+
+export function resolveGiantMonstersSheetKey(textures: Phaser.Textures.TextureManager): string {
+  return textures.exists(GIANT_MONSTERS_CLEAN_SHEET_KEY)
+    ? GIANT_MONSTERS_CLEAN_SHEET_KEY
+    : GIANT_MONSTERS_SHEET_KEY;
 }
 
 /**
@@ -437,107 +776,10 @@ const R1_VISUAL_SPECS: CharacterVisualSpec[] = [
 ];
 
 /**
- * R2 最終擴充角色程式繪製 16-bit 像素精靈與頭像 fallback（hero_h06–h10、villain_v06–v10）
+ * R1 角色 fallback 16-bit 像素精靈與頭像生成器（R2 角色改由 r2ProceduralSprites.ts 生成半寫實程式精靈）
  */
-const R2_VISUAL_SPECS: CharacterVisualSpec[] = [
-  {
-    id: 'hero_h06',
-    primary: PALETTE_HEX.SLATE_BLUE,
-    secondary: PALETTE_HEX.CRIMSON_RED,
-    accent: PALETTE_HEX.CYBER_CYAN,
-    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
-    weaponColor: PALETTE_HEX.CYBER_CYAN,
-    style: 'thunder_god',
-  },
-  {
-    id: 'hero_h07',
-    primary: PALETTE_HEX.DEEP_NAVY,
-    secondary: PALETTE_HEX.CRIMSON_RED,
-    accent: PALETTE_HEX.GOLD_BRIGHT,
-    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
-    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
-    style: 'mystic_mage',
-  },
-  {
-    id: 'hero_h08',
-    primary: PALETTE_HEX.DEEP_NAVY,
-    secondary: PALETTE_HEX.ROYAL_PURPLE,
-    accent: PALETTE_HEX.SILVER_MIST,
-    visorOrFace: PALETTE_HEX.PURE_WHITE,
-    weaponColor: PALETTE_HEX.ROYAL_PURPLE,
-    style: 'panther_shadow',
-  },
-  {
-    id: 'hero_h09',
-    primary: PALETTE_HEX.CRIMSON_RED,
-    secondary: PALETTE_HEX.SLATE_BLUE,
-    accent: PALETTE_HEX.GOLD_BRIGHT,
-    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
-    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
-    style: 'star_valkyrie',
-  },
-  {
-    id: 'hero_h10',
-    primary: PALETTE_HEX.CRIMSON_RED,
-    secondary: PALETTE_HEX.ROYAL_PURPLE,
-    accent: PALETTE_HEX.AMBER_ORANGE,
-    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
-    weaponColor: PALETTE_HEX.CRIMSON_RED,
-    style: 'scarlet_witch',
-  },
-  {
-    id: 'villain_v06',
-    primary: PALETTE_HEX.STEEL_GRAY,
-    secondary: PALETTE_HEX.SILVER_MIST,
-    accent: PALETTE_HEX.CRIMSON_RED,
-    visorOrFace: PALETTE_HEX.CRIMSON_RED,
-    weaponColor: PALETTE_HEX.CRIMSON_RED,
-    bulky: true,
-    style: 'mech_overlord',
-  },
-  {
-    id: 'villain_v07',
-    primary: PALETTE_HEX.DEEP_NAVY,
-    secondary: PALETTE_HEX.CRIMSON_RED,
-    accent: PALETTE_HEX.CYBER_CYAN,
-    visorOrFace: PALETTE_HEX.CRIMSON_RED,
-    weaponColor: PALETTE_HEX.CYBER_CYAN,
-    style: 'red_skull',
-  },
-  {
-    id: 'villain_v08',
-    primary: PALETTE_HEX.VOID_BLACK,
-    secondary: PALETTE_HEX.DEEP_NAVY,
-    accent: PALETTE_HEX.PURE_WHITE,
-    visorOrFace: PALETTE_HEX.PURE_WHITE,
-    weaponColor: PALETTE_HEX.SILVER_MIST,
-    bulky: true,
-    style: 'black_symbiote',
-  },
-  {
-    id: 'villain_v09',
-    primary: PALETTE_HEX.CRIMSON_RED,
-    secondary: PALETTE_HEX.VOID_BLACK,
-    accent: PALETTE_HEX.AMBER_ORANGE,
-    visorOrFace: PALETTE_HEX.GOLD_BRIGHT,
-    weaponColor: PALETTE_HEX.CRIMSON_RED,
-    style: 'crimson_symbiote',
-  },
-  {
-    id: 'villain_v10',
-    primary: PALETTE_HEX.PURE_WHITE,
-    secondary: PALETTE_HEX.ROYAL_PURPLE,
-    accent: PALETTE_HEX.GOLD_BRIGHT,
-    visorOrFace: PALETTE_HEX.EARTH_LIGHT,
-    weaponColor: PALETTE_HEX.GOLD_BRIGHT,
-    bulky: true,
-    style: 'crime_kingpin',
-  },
-];
-
 export function generateR1RosterSprites(scene: Phaser.Scene): void {
-  const allSpecs = [...R1_VISUAL_SPECS, ...R2_VISUAL_SPECS];
-  for (const spec of allSpecs) {
+  for (const spec of R1_VISUAL_SPECS) {
     generateWalkFrames(scene, spec);
     generateAttackFrames(scene, spec);
     generateDeathFrames(scene, spec);
