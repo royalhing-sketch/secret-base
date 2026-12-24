@@ -1,6 +1,10 @@
 import Phaser from 'phaser';
 import { GAME_CONSTANTS, PALETTE, PALETTE_HEX } from '../config';
-import { generateR1RosterSprites } from '../graphics/rosterSprites';
+import {
+  generateR1RosterSprites,
+  generateR2ProceduralSprites,
+} from '../graphics/rosterSprites';
+import { ensurePainterlyRoomTextures } from '../graphics/painterlyRooms';
 import { qualitySystem } from '../systems/qualitySystem';
 
 const BOOT_UI_FONT =
@@ -476,11 +480,12 @@ export class BootScene extends Phaser.Scene {
     this.createTurretTextures();
     this.createSurfaceDecorTextures();
 
-    // 4 格像素角色動畫、基地巡邏小人（作業員／博士／警衛）、即時戰敵軍與炮彈特效、32x32 陣營立繪、R1 擴充角色精靈＋動畫＋頭像、粒子方塊
+    // 4 格像素角色動畫、基地巡邏小人（作業員／博士／警衛）、即時戰敵軍與炮彈特效、32x32 陣營立繪、R1 擴充與 R2 半寫實程式精靈＋動畫＋立繪、粒子方塊
     this.createAnimatedUnitTextures();
     this.createAmbientStaffTextures();
     this.createSurfaceCombatTextures();
     generateR1RosterSprites(this);
+    generateR2ProceduralSprites(this);
     this.createPortraitTexture('portrait-justice', PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.CRIMSON_RED, PALETTE_HEX.GOLD_BRIGHT);
     this.createPortraitTexture('portrait-evil', PALETTE_HEX.ROYAL_PURPLE, PALETTE_HEX.GOLD_BRIGHT, PALETTE_HEX.CRIMSON_RED);
     this.createParticleTexture('fx-dirt', PALETTE_HEX.EARTH_LIGHT);
@@ -493,6 +498,9 @@ export class BootScene extends Phaser.Scene {
       if (key.startsWith('__')) continue;
       this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
     }
+
+    // 預先繪製 12 種地下房間程式厚塗紋理（2× 超採樣＋LINEAR 濾鏡，僅於啟動時生成一次）
+    ensurePainterlyRoomTextures(this);
 
     // 啟動時偵測低階裝置與軟體渲染器，自動決定初始畫質層級
     qualitySystem.detectDevice(this.game);

@@ -47,11 +47,20 @@ export interface EconomyState {
   bankrupt: boolean;
   bankruptReason: string | null;
   lastDayProcessed: number;
+  unpaidSalaryDays?: number;
+}
+
+export interface EconomyAdvanceEfficiency {
+  factoryEff?: number;
+  granaryEff?: number;
+  hasGranary?: boolean;
 }
 
 export interface EconomyTickResult {
   daySettled: boolean;
   bankruptTriggered: boolean;
+  salaryArrears: boolean;
+  unpaidAmount: number;
   events: string[];
 }
 
@@ -79,6 +88,7 @@ export class EconomySystem {
       bankrupt: false,
       bankruptReason: null,
       lastDayProcessed: 1,
+      unpaidSalaryDays: 0,
     };
   }
 
@@ -183,15 +193,31 @@ export class EconomySystem {
   public advance(
     deltaGameHours: number,
     totalGameHours: number,
-    rooms: RoomInstance[]
+    rooms: RoomInstance[],
+    efficiency?: EconomyAdvanceEfficiency
   ): EconomyTickResult {
     const events: string[] = [];
+    const factoryEff = Math.max(0.25, Math.min(1.5, efficiency?.factoryEff ?? 1));
+    const granaryEff = Math.max(0.25, Math.min(1.5, efficiency?.granaryEff ?? 1));
+    const hasGranary = efficiency?.hasGranary ?? false;
+    const foodSaveMult = hasGranary ? 1 - 0.15 * Math.min(1, granaryEff) : 1;
+
     this.state.dailyMaintenance = this.calculateDailyMaintenance(rooms);
-    this.state.dailyFoodConsumption =
-      this.state.staffCount * ECONOMY_LIMITS.FOOD_PER_STAFF_PER_DAY;
+    this.state.dailyFoodConsumption = Math.max(
+      1,
+      Math.round(
+        this.state.staffCount * ECONOMY_LIMITS.FOOD_PER_STAFF_PER_DAY * foodSaveMult
+      )
+    );
 
     if (this.state.bankrupt || deltaGameHours <= 0) {
-      return { daySettled: false, bankruptTriggered: false, events };
+      return {
+        daySettled: false,
+        bankruptTriggered: false,
+        salaryArrears: false,
+        unpaidAmount: 0,
+        events,
+      };
     }
 
     // 1. 推進農田建造隊列
@@ -218,7 +244,7 @@ export class EconomySystem {
     ).length;
     const recipe = this.getActiveFoodRecipe();
     if (activeFactories > 0 && recipe) {
-      this.state.factoryFoodProgressHours += deltaGameHours * activeFactories;
+      this.state.factoryFoodProgressHours += deltaGameHours * activeFactories * factoryEff;
       while (this.state.factoryFoodProgressHours >= recipe.productionHours) {
         if (this.state.funds >= recipe.productionCost) {
           this.state.factoryFoodProgressHours -= recipe.productionHours;
@@ -241,18 +267,23 @@ export class EconomySystem {
     const currentDay = Math.floor(totalGameHours / 24) + 1;
     let daySettled = false;
     let bankruptTriggered = false;
+    let salaryArrears = false;
+    let unpaidAmount = 0;
 
     while (this.state.lastDayProcessed < currentDay && !this.state.bankrupt) {
       this.state.lastDayProcessed += 1;
       daySettled = true;
       const day = this.state.lastDayProcessed;
 
-      // 每 5 日農田補糧（Day 5, 10, 15...）
+      // 每 5 日農田補糧（Day 5, 10, 15...；有食糧庫時按廚師效率額外提升儲糧收成）
       if (
         day % ECONOMY_LIMITS.FARM_SUPPLY_INTERVAL_DAYS === 0 &&
         this.state.farmCount > 0
       ) {
-        const gain = this.state.farmCount * ECONOMY_LIMITS.FARM_SUPPLY_FOOD;
+        const harvestMult = hasGranary ? 1 + 0.25 * Math.min(1, granaryEff) : 1;
+        const gain = Math.round(
+          this.state.farmCount * ECONOMY_LIMITS.FARM_SUPPLY_FOOD * harvestMult
+        );
         this.state.food = Math.min(ECONOMY_LIMITS.MAX_FOOD, this.state.food + gain);
         events.push(`Day ${day} 農田收成：糧食 +${gain}t！`);
       }
@@ -272,22 +303,34 @@ export class EconomySystem {
         this.state.foodShortage = false;
       }
 
-      // 扣除每日薪金＋設施保養費
+      // 扣除每日薪金＋設施保養費（資金不足時夾緊至 0，觸發欠薪懲罰而非無限負資金）
       const expense = this.state.dailySalary + this.state.dailyMaintenance;
-      this.state.funds -= expense;
-      events.push(
-        `Day ${day} 財務結算：薪金 -${this.state.dailySalary} 萬、保養 -${this.state.dailyMaintenance} 萬（餘額 ${this.state.funds.toLocaleString()} 萬）。`
-      );
+      if (this.state.funds >= expense) {
+        this.state.funds = Math.max(0, Math.round(this.state.funds - expense));
+        this.state.unpaidSalaryDays = 0;
+        events.push(
+          `Day ${day} 財務結算：薪金 -${this.state.dailySalary} 萬、保養 -${this.state.dailyMaintenance} 萬（餘額 ${this.state.funds.toLocaleString()} 萬）。`
+        );
+      } else {
+        const shortfall = Math.max(1, Math.round(expense - Math.max(0, this.state.funds)));
+        this.state.funds = 0;
+        this.state.unpaidSalaryDays = (this.state.unpaidSalaryDays ?? 0) + 1;
+        salaryArrears = true;
+        unpaidAmount += shortfall;
+        events.push(
+          `⚠ Day ${day} 資金不足欠薪！欠款 ${shortfall.toLocaleString()} 萬（連續欠薪第 ${this.state.unpaidSalaryDays} 日，士氣大跌並觸發人員離職）。`
+        );
 
-      // 破產判定（設計文件 §2、§4：資金 < 0 即破產失敗）
-      if (this.state.funds < 0) {
-        this.state.bankrupt = true;
-        bankruptTriggered = true;
-        this.state.bankruptReason = `Day ${day} 資金跌至 ${this.state.funds.toLocaleString()} 萬元，基地無法支付薪金與保養費，宣告破產！`;
-        events.push(`💀 破產失敗：${this.state.bankruptReason}`);
+        // 連續 3 日無力支付薪金與保養費方宣告破產
+        if (this.state.unpaidSalaryDays >= 3) {
+          this.state.bankrupt = true;
+          bankruptTriggered = true;
+          this.state.bankruptReason = `Day ${day} 連續 3 日無力支付薪金與設施保養費（當日欠款 ${shortfall.toLocaleString()} 萬元），基地宣告破產！`;
+          events.push(`💀 破產失敗：${this.state.bankruptReason}`);
+        }
       }
     }
 
-    return { daySettled, bankruptTriggered, events };
+    return { daySettled, bankruptTriggered, salaryArrears, unpaidAmount, events };
   }
 }

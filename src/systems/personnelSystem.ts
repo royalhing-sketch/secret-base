@@ -334,7 +334,11 @@ export class PersonnelSystem {
     };
   }
 
-  public onNewDay(foodShortage: boolean, rooms: RoomInstance[]): string[] {
+  public onNewDay(
+    foodShortage: boolean,
+    rooms: RoomInstance[],
+    efficiency?: { medicalEff?: number; securityEff?: number; restEff?: number }
+  ): string[] {
     const logs: string[] = [];
     const poweredSecurityIds = new Set(
       rooms
@@ -344,6 +348,15 @@ export class PersonnelSystem {
     const hasRestRoom = rooms.some(
       (r) => r.type === 'rest' && r.status === 'operational'
     );
+    const hasMedicalRoom = rooms.some(
+      (r) => r.type === 'medical' && r.status === 'operational'
+    );
+    const restEff = Math.max(0.25, Math.min(1, efficiency?.restEff ?? 1));
+    const medicalEff = Math.max(0.25, Math.min(1, efficiency?.medicalEff ?? 1));
+    const securityEff = Math.max(0.25, Math.min(1, efficiency?.securityEff ?? 1));
+    const healEff = hasMedicalRoom ? medicalEff : securityEff;
+    const healAmount = Math.max(10, Math.round(45 * healEff));
+    const restDelta = Math.max(1, Math.round(5 * restEff));
 
     let healedCount = 0;
     for (const u of this.roster) {
@@ -351,7 +364,7 @@ export class PersonnelSystem {
 
       if (u.category === 'doctor' || u.category === 'worker') {
         let delta = computeDailyLoyaltyDelta(u.personality, foodShortage);
-        if (hasRestRoom && !foodShortage) delta -= 5;
+        if (hasRestRoom && !foodShortage) delta -= restDelta;
         u.rebellion = Math.max(0, Math.min(100, u.rebellion + delta));
         if (u.rebellion >= 100) {
           u.active = false;
@@ -364,15 +377,15 @@ export class PersonnelSystem {
         u.category === 'hero' &&
         u.hp < u.maxHp &&
         ((u.assignedRoomId !== null && poweredSecurityIds.has(u.assignedRoomId)) ||
-          rooms.some((r) => r.type === 'medical' && r.status === 'operational'))
+          hasMedicalRoom)
       ) {
-        u.hp = Math.min(u.maxHp, u.hp + 45);
+        u.hp = Math.min(u.maxHp, u.hp + healAmount);
         healedCount += 1;
       }
     }
 
     if (healedCount > 0) {
-      logs.push(`基地醫療／保安室運作：${healedCount} 名戰鬥員回復體力（+45 HP）。`);
+      logs.push(`基地醫療／保安室運作：${healedCount} 名戰鬥員回復體力（+${healAmount} HP）。`);
     }
 
     return logs;
