@@ -130,6 +130,13 @@ import {
   MAX_HIRED_STAFF_CAP,
   STAFF_CAP_PER_ROOM,
 } from '../systems/staffHiring';
+import {
+  BossIntroOverlay,
+  type BossIntroPayload,
+  ChapterTransitionOverlay,
+  type DialogueShowPayload,
+  PortraitDialogueOverlay,
+} from '../ui/storyPresentation';
 
 const GEOLOGY_LABELS: Record<GeologyType, string> = {
   soft: '軟土（可挖）',
@@ -194,6 +201,7 @@ export interface ChapterTransitionPayload {
   missionTitle: string;
   faction: FactionId;
   subtitle?: string;
+  briefingText?: string;
 }
 
 export interface WaveWarningPayload {
@@ -253,8 +261,6 @@ const DRAWER_W = 440;
 const DRAWER_H = 780;
 const DRAWER_VIEW_Y = 60;
 const DRAWER_VIEW_H = 708;
-const CUTSCENE_W = 720;
-const CUTSCENE_H = 132;
 
 const BASE_TOOLS: Array<{
   tool: BaseToolMode;
@@ -529,6 +535,21 @@ export class UIScene extends Phaser.Scene {
   private giantsSummaryText!: Phaser.GameObjects.Text;
   private strategySummaryText!: Phaser.GameObjects.Text;
   private comboTransformText!: Phaser.GameObjects.Text;
+  private readinessViewMode: 'raid' | 'assault' = 'raid';
+  private readinessHeaderText!: Phaser.GameObjects.Text;
+  private readinessBarGfx!: Phaser.GameObjects.Graphics;
+  private readinessModeRaidBtn!: Phaser.GameObjects.Rectangle;
+  private readinessModeRaidTxt!: Phaser.GameObjects.Text;
+  private readinessModeAssaultBtn!: Phaser.GameObjects.Rectangle;
+  private readinessModeAssaultTxt!: Phaser.GameObjects.Text;
+  private readinessChecklistText!: Phaser.GameObjects.Text;
+  private readinessHintText!: Phaser.GameObjects.Text;
+  private raidBtnRect!: Phaser.GameObjects.Rectangle;
+  private raidBtnText!: Phaser.GameObjects.Text;
+  private assaultBtnRect!: Phaser.GameObjects.Rectangle;
+  private assaultBtnText!: Phaser.GameObjects.Text;
+  private raidBtnReady = false;
+  private assaultBtnReady = false;
   private evilOpsGroup!: Phaser.GameObjects.Container;
 
   private rightPanel!: Phaser.GameObjects.Container;
@@ -540,19 +561,10 @@ export class UIScene extends Phaser.Scene {
   private tabRects = new Map<RightTabId, Phaser.GameObjects.Rectangle>();
   private tabTexts = new Map<RightTabId, Phaser.GameObjects.Text>();
 
-  private cutsceneBanner!: Phaser.GameObjects.Container;
-  private cutsceneChrome!: Phaser.GameObjects.Graphics;
-  private cutscenePortrait!: Phaser.GameObjects.Image;
-  private cutsceneHeaderText!: Phaser.GameObjects.Text;
-  private cutsceneText!: Phaser.GameObjects.Text;
-  private cutsceneBaseY = 0;
-  private cutsceneQueue: Array<{
-    text: string;
-    header?: string;
-    durationMs: number;
-    speakerSide?: 'ally' | 'enemy';
-  }> = [];
-  private cutsceneTimer: Phaser.Time.TimerEvent | null = null;
+  private portraitDialogueOverlay!: PortraitDialogueOverlay;
+  private chapterTransitionOverlay!: ChapterTransitionOverlay;
+  private bossIntroOverlay!: BossIntroOverlay;
+  private pendingCutsceneAfterIntro: DialogueShowPayload | null = null;
   private letterboxTop!: Phaser.GameObjects.Rectangle;
   private letterboxBottom!: Phaser.GameObjects.Rectangle;
   private specialBanner!: Phaser.GameObjects.Container;
@@ -761,16 +773,7 @@ export class UIScene extends Phaser.Scene {
   private settingsEffectsBtnRect!: Phaser.GameObjects.Rectangle;
   private settingsEffectsBtnText!: Phaser.GameObjects.Text;
 
-  // 過場演出：章節黑幕標題卡／敵襲警示橫幅／勝利敗北 Stinger
-  private chapterTransContainer!: Phaser.GameObjects.Container;
-  private chapterTransVeil!: Phaser.GameObjects.Rectangle;
-  private chapterTransCard!: Phaser.GameObjects.Container;
-  private chapterTransChrome!: Phaser.GameObjects.Graphics;
-  private chapterTransHeader!: Phaser.GameObjects.Text;
-  private chapterTransTitle!: Phaser.GameObjects.Text;
-  private chapterTransSubtitle!: Phaser.GameObjects.Text;
-  private chapterTransTimer: Phaser.Time.TimerEvent | null = null;
-
+  // 過場演出：敵襲警示橫幅／勝利敗北 Stinger（章節過場與 Boss 登場由 storyPresentation 統一管理）
   private waveWarningContainer!: Phaser.GameObjects.Container;
   private waveWarningBg!: Phaser.GameObjects.Graphics;
   private waveWarningHeader!: Phaser.GameObjects.Text;
@@ -845,6 +848,7 @@ export class UIScene extends Phaser.Scene {
     this.createWaveWarningBanner();
     this.createStingerOverlay();
     this.createChapterTransitionOverlay();
+    this.bossIntroOverlay = new BossIntroOverlay(this, 10075);
 
     this.onboardingHighlightGraphics = this.add.graphics().setDepth(9860);
 
@@ -882,11 +886,7 @@ export class UIScene extends Phaser.Scene {
     const onHudUpdate = (payload: HudStatePayload): void => {
       this.renderState(payload);
     };
-    const onCutsceneShow = (
-      payload:
-      | string
-      | { lines: string[]; header?: string; durationMs?: number; speakerSide?: 'ally' | 'enemy' }
-    ): void => {
+    const onCutsceneShow = (payload: DialogueShowPayload): void => {
       this.enqueueCutsceneBanner(payload);
     };
     const onAchievementUnlocked = (payload: {
@@ -943,19 +943,56 @@ export class UIScene extends Phaser.Scene {
         level: payload.phase >= 2 ? 'critical' : 'warning',
       });
     };
+    const onBossIntro = (payload: BossIntroPayload): void => {
+      this.playBossIntroSequence(payload);
+    };
     this.game.events.on('transition:chapter', onChapterTransition);
     this.game.events.on('transition:waveWarning', onWaveWarning);
     this.game.events.on('transition:stinger', onStinger);
     this.game.events.on('boss:phaseChange', onBossPhaseChange);
     this.game.events.on('boss:telegraph', onBossTelegraph);
+    this.game.events.on('boss:intro', onBossIntro);
 
+    const isStoryInputFocused = (): boolean => {
+      const el = document.activeElement;
+      return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    };
     const onKeyDownEsc = (): void => {
+      if (isStoryInputFocused()) return;
+      if (this.bossIntroOverlay?.isActive()) {
+        this.bossIntroOverlay.skipImmediate();
+        return;
+      }
+      if (this.chapterTransitionOverlay?.isActive()) {
+        this.chapterTransitionOverlay.skipImmediate();
+        return;
+      }
+      if (this.portraitDialogueOverlay?.isActive()) {
+        this.portraitDialogueOverlay.skipAll();
+        return;
+      }
       if (this.settingsOverlay?.visible) {
         this.settingsOverlay.setVisible(false);
         this.registry.set('pointerOverUI', false);
       }
     };
+    const onKeyDownStoryAdvance = (): void => {
+      if (isStoryInputFocused()) return;
+      if (this.bossIntroOverlay?.isActive()) {
+        this.bossIntroOverlay.skipOrAdvance();
+        return;
+      }
+      if (this.chapterTransitionOverlay?.isActive()) {
+        this.chapterTransitionOverlay.skipOrAdvance();
+        return;
+      }
+      if (this.portraitDialogueOverlay?.isActive()) {
+        this.portraitDialogueOverlay.advanceOrComplete();
+      }
+    };
     this.input.keyboard?.on('keydown-ESC', onKeyDownEsc);
+    this.input.keyboard?.on('keydown-SPACE', onKeyDownStoryAdvance);
+    this.input.keyboard?.on('keydown-ENTER', onKeyDownStoryAdvance);
 
     this.game.events.on('hud:update', onHudUpdate);
     this.game.events.on('cutscene:show', onCutsceneShow);
@@ -991,13 +1028,19 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('transition:stinger', onStinger);
       this.game.events.off('boss:phaseChange', onBossPhaseChange);
       this.game.events.off('boss:telegraph', onBossTelegraph);
+      this.game.events.off('boss:intro', onBossIntro);
       this.input.keyboard?.off('keydown-ESC', onKeyDownEsc);
+      this.input.keyboard?.off('keydown-SPACE', onKeyDownStoryAdvance);
+      this.input.keyboard?.off('keydown-ENTER', onKeyDownStoryAdvance);
       this.clearSpecialTimer();
       this.clearCutsceneQueue();
-      if (this.chapterTransTimer) {
-        this.chapterTransTimer.remove(false);
-        this.chapterTransTimer = null;
+      if (this.bossIntroOverlay?.isActive()) {
+        this.game.events.emit('boss:introEnd');
       }
+      this.bossIntroOverlay?.destroy();
+      this.chapterTransitionOverlay?.destroy();
+      this.portraitDialogueOverlay?.destroy();
+      this.pendingCutsceneAfterIntro = null;
       if (this.waveWarningTimer) {
         this.waveWarningTimer.remove(false);
         this.waveWarningTimer = null;
@@ -1029,7 +1072,12 @@ export class UIScene extends Phaser.Scene {
     this.game.events.emit('hud:request');
   }
 
-  public update(time: number): void {
+  public update(time: number, rawDelta = 16): void {
+    const delta = rawDelta > 50 ? 50 : rawDelta;
+    this.chapterTransitionOverlay?.update(delta);
+    this.portraitDialogueOverlay?.update(delta);
+    this.bossIntroOverlay?.update(delta);
+
     if (this.settingsOverlay?.visible && time - this.lastSettingsFpsRefreshMs >= 500) {
       this.lastSettingsFpsRefreshMs = time;
       this.refreshSettingsOverlay();
@@ -1310,7 +1358,6 @@ export class UIScene extends Phaser.Scene {
         const isPanel =
           insideScaledPanel ||
           obj === this.rightPanel ||
-          obj === this.cutsceneBanner ||
           obj === this.onboardingPanel ||
           obj === this.invasionAlarmBanner ||
           obj === this.tutorialOverlay ||
@@ -1330,7 +1377,6 @@ export class UIScene extends Phaser.Scene {
           obj === this.photoTooltip ||
           obj === this.heroTechTreeOverlay ||
           obj === this.replayOverlay ||
-          obj === this.chapterTransContainer ||
           obj === this.waveWarningContainer ||
           obj === this.stingerContainer;
         for (const child of obj.list) {
@@ -2552,7 +2598,7 @@ export class UIScene extends Phaser.Scene {
       case 'giants':
         return 734;
       case 'strategy':
-        return this.evilOpsGroup?.visible ? 836 : 660;
+        return this.evilOpsGroup?.visible ? 1036 : 856;
       default:
         return DRAWER_VIEW_H;
     }
@@ -4520,37 +4566,122 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(waveBtn, waveTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(waveTxt);
 
-    const raidBtn = this.add.rectangle(12, 556, 202, 44, PALETTE_HEX.ROYAL_PURPLE, 1);
+    // 反攻就緒度面板（四項資源門檻：資金／彈藥／部隊狀態／設施完好度，全程式向量繪製）
+    const readinessWell = this.add.graphics();
+    this.drawRecessedWell(readinessWell, 12, 556, 412, 188, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    c.add(readinessWell);
+
+    this.readinessHeaderText = this.add.text(20, 563, '反攻就緒度：0%（0/4）', {
+      fontFamily: UI_FONT_FAMILY,
+      fontStyle: UI_FONT_WEIGHT,
+      fontSize: '14px',
+      color: PALETTE.GOLD_BRIGHT,
+      letterSpacing: 0.3,
+    });
+    c.add(this.readinessHeaderText);
+
+    this.readinessModeRaidBtn = this.add.rectangle(262, 561, 74, 22, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.readinessModeRaidBtn.setOrigin(0, 0);
+    this.readinessModeRaidBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.readinessModeRaidBtn);
+    this.readinessModeRaidBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.readinessViewMode = 'raid';
+      if (this.lastHudState) this.renderCounterattackReadinessUI(this.lastHudState);
+    });
+    this.readinessModeRaidTxt = this.add
+      .text(299, 572, '突襲門檻', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '11.5px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add([this.readinessModeRaidBtn, this.readinessModeRaidTxt]);
+
+    this.readinessModeAssaultBtn = this.add.rectangle(342, 561, 74, 22, PALETTE_HEX.SLATE_BLUE, 1);
+    this.readinessModeAssaultBtn.setOrigin(0, 0);
+    this.readinessModeAssaultBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.readinessModeAssaultBtn);
+    this.readinessModeAssaultBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.readinessViewMode = 'assault';
+      if (this.lastHudState) this.renderCounterattackReadinessUI(this.lastHudState);
+    });
+    this.readinessModeAssaultTxt = this.add
+      .text(379, 572, '總攻門檻', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '11.5px',
+        color: PALETTE.SILVER_MIST,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add([this.readinessModeAssaultBtn, this.readinessModeAssaultTxt]);
+
+    this.readinessBarGfx = this.add.graphics();
+    c.add(this.readinessBarGfx);
+
+    this.readinessChecklistText = this.add.text(20, 606, '載入反攻戰備清單中…', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 5,
+      letterSpacing: 0.2,
+      wordWrap: { width: 396 },
+    });
+    c.add(this.readinessChecklistText);
+
+    this.readinessHintText = this.add.text(20, 702, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12px',
+      color: PALETTE.GOLD_BRIGHT,
+      lineSpacing: 4,
+      letterSpacing: 0.2,
+      wordWrap: { width: 396 },
+    });
+    c.add(this.readinessHintText);
+
+    const raidBtn = this.add.rectangle(12, 752, 202, 44, PALETTE_HEX.ROCK_DARK, 0.75);
     raidBtn.setOrigin(0, 0);
     raidBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(raidBtn);
-    raidBtn.on('pointerdown', () => this.game.events.emit('battle:raidEnemyBase'));
-    const raidTxt = this.add.text(113, 578, '⚔ 突襲敵基（毀設施）', {
+    raidBtn.on('pointerdown', () => {
+      if (!this.raidBtnReady) return;
+      this.game.events.emit('battle:raidEnemyBase');
+    });
+    raidBtn.disableInteractive();
+    this.raidBtnRect = raidBtn;
+    const raidTxt = this.add.text(113, 774, '🔒 突襲敵基 (0%)', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14.5px',
-      color: PALETTE.PURE_WHITE,
-      letterSpacing: 0.4,
+      fontSize: '14px',
+      color: PALETTE.SILVER_MIST,
+      letterSpacing: 0.3,
     }).setOrigin(0.5, 0.5);
+    this.raidBtnText = raidTxt;
     c.add(raidBtn);
     this.attachButtonBevel(raidBtn, raidTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(raidTxt);
 
-    const assaultBtn = this.add.rectangle(222, 556, 202, 44, PALETTE_HEX.CRIMSON_RED, 1);
+    const assaultBtn = this.add.rectangle(222, 752, 202, 44, PALETTE_HEX.ROCK_DARK, 0.75);
     assaultBtn.setOrigin(0, 0);
     assaultBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(assaultBtn);
-    assaultBtn.on('pointerdown', () => this.game.events.emit('battle:assaultBase'));
-    const assaultTxt = this.add.text(323, 578, '[L] 總攻斬首（過關）', {
+    assaultBtn.on('pointerdown', () => {
+      if (!this.assaultBtnReady) return;
+      this.game.events.emit('battle:assaultBase');
+    });
+    assaultBtn.disableInteractive();
+    this.assaultBtnRect = assaultBtn;
+    const assaultTxt = this.add.text(323, 774, '🔒 總攻斬首 (0%)', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '14.5px',
-      color: PALETTE.PURE_WHITE,
-      letterSpacing: 0.4,
+      fontSize: '14px',
+      color: PALETTE.SILVER_MIST,
+      letterSpacing: 0.3,
     }).setOrigin(0.5, 0.5);
+    this.assaultBtnText = assaultTxt;
     c.add(assaultBtn);
     this.attachButtonBevel(assaultBtn, assaultTxt, c, PALETTE_HEX.GOLD_BRIGHT);
     c.add(assaultTxt);
 
-    const storyBtn = this.add.rectangle(12, 608, 412, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    const storyBtn = this.add.rectangle(12, 804, 412, 40, PALETTE_HEX.SLATE_BLUE, 1);
     storyBtn.setOrigin(0, 0);
     storyBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(storyBtn);
@@ -4558,7 +4689,7 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playSfx('click');
       this.playChapterStoryRecap();
     });
-    const storyTxt = this.add.text(24, 628, '📖 播放本章劇情通訊與英雄對話', {
+    const storyTxt = this.add.text(24, 824, '📖 播放本章劇情通訊與英雄對話', {
       fontFamily: UI_FONT_FAMILY,
       fontSize: '14.5px',
       color: PALETTE.GOLD_BRIGHT,
@@ -4568,7 +4699,7 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(storyBtn, storyTxt, c, PALETTE_HEX.CYBER_CYAN);
     c.add(storyTxt);
 
-    this.evilOpsGroup = this.add.container(0, 658);
+    this.evilOpsGroup = this.add.container(0, 854);
     this.evilOpsGroup.add(
       this.add.text(14, 0, '😈 惡方專屬作戰計劃（T9）', {
         fontFamily: UI_FONT_FAMILY,
@@ -4604,55 +4735,6 @@ export class UIScene extends Phaser.Scene {
 
     this.drawerViewportContainer.add(c);
     this.tabContainers.set('strategy', c);
-  }
-
-  private redrawCutsceneChrome(isCrisis: boolean): void {
-    if (!this.cutsceneChrome) return;
-    const g = this.cutsceneChrome;
-    g.clear();
-
-    const w = CUTSCENE_W;
-    const h = CUTSCENE_H;
-    const x = -w / 2;
-    const y = -h / 2;
-
-    // 半透明工業金屬通訊對話框（不遮死地面主戰場，同時透出底層基地輪廓）
-    this.drawMetalPanel(g, x, y, w, h, {
-      baseColor: isCrisis ? PALETTE_HEX.DEEP_NAVY : PALETTE_HEX.SLATE_BLUE,
-      alpha: 0.92,
-      rivets: true,
-      hazardTop: true,
-      hazardColor: isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.GOLD_BRIGHT,
-      accentBorder: isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.CYBER_CYAN,
-    });
-
-    // 底部細警示條點綴
-    this.drawHazardStrip(
-      g,
-      x + 4,
-      y + h - 7,
-      w - 8,
-      3,
-      isCrisis ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.STEEL_GRAY
-    );
-
-    // 左側立繪內凹監控窗
-    this.drawRecessedWell(g, x + 14, y + 14, 98, 98, PALETTE_HEX.DEEP_NAVY, 0.92, true);
-    g.fillStyle(
-      isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.CYBER_CYAN,
-      0.92
-    );
-    g.fillRect(x + 16, y + 109, 94, 2);
-
-    // 右側通訊頻道標題列＋內凹深黑 LCD 警告訊息槽
-    this.drawIndicatorLight(
-      g,
-      x + 128,
-      y + 26,
-      isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.EMERALD_GREEN,
-      true
-    );
-    this.drawRecessedWell(g, x + 120, y + 40, w - 134, 74, PALETTE_HEX.VOID_BLACK, 0.92, true);
   }
 
   /**
@@ -5050,221 +5132,46 @@ export class UIScene extends Phaser.Scene {
   }
 
   private createCutsceneBanner(): void {
-    this.cutsceneBanner = this.add.container(0, 0);
-    // 高於 clearOverlay (10001)，確保過關劇情與第八章結局／後記不會被結算視窗遮蓋
-    this.cutsceneBanner.setDepth(10020);
-    this.cutsceneBanner.setVisible(false);
-
-    const hitArea = this.add.rectangle(0, 0, CUTSCENE_W, CUTSCENE_H, PALETTE_HEX.VOID_BLACK, 0.001);
-    hitArea.setInteractive({ useHandCursor: true });
-    this.bindUiHover(hitArea);
-    hitArea.on('pointerdown', () => {
-      this.advanceCutsceneNow();
-    });
-
-    this.cutsceneChrome = this.add.graphics();
-    this.redrawCutsceneChrome(false);
-
-    this.cutscenePortrait = this.add.image(-CUTSCENE_W / 2 + 63, -3, 'portrait-justice');
-    this.applyOperatorPortrait(this.cutscenePortrait, this.currentFaction, 86, 86);
-
-    this.cutsceneHeaderText = this.add.text(-CUTSCENE_W / 2 + 140, -CUTSCENE_H / 2 + 26, '', {
-      fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
-      color: PALETTE.CYBER_CYAN,
-      letterSpacing: 0.6,
-    });
-    this.cutsceneHeaderText.setOrigin(0, 0.5);
-
-    this.cutsceneText = this.add.text(-CUTSCENE_W / 2 + 132, 12, '', {
-      fontFamily: UI_FONT_FAMILY,
-      fontSize: '16.5px',
-      color: PALETTE.GOLD_BRIGHT,
-      wordWrap: { width: CUTSCENE_W - 154 },
-      lineSpacing: 7,
-      letterSpacing: 0.5,
-    });
-    this.cutsceneText.setOrigin(0, 0.5);
-
-    this.cutsceneBanner.add([
-      hitArea,
-      this.cutsceneChrome,
-      this.cutscenePortrait,
-      this.cutsceneHeaderText,
-      this.cutsceneText,
-    ]);
-  }
-
-  private advanceCutsceneNow(): void {
-    if (!this.cutsceneBanner.visible) return;
-    if (this.cutsceneTimer) {
-      this.cutsceneTimer.remove(false);
-      this.cutsceneTimer = null;
-    }
-    if (this.cutsceneQueue.length > 0) {
-      this.playNextCutsceneFromQueue();
-    } else {
-      this.tweens.killTweensOf(this.cutsceneBanner);
-      this.cutsceneBanner.setVisible(false);
-      this.registry.set('pointerOverUI', false);
-    }
+    this.portraitDialogueOverlay = new PortraitDialogueOverlay(this, 10025);
+    this.portraitDialogueOverlay.setFaction(this.currentFaction);
   }
 
   private clearCutsceneQueue(): void {
-    this.cutsceneQueue = [];
-    if (this.cutsceneTimer) {
-      this.cutsceneTimer.remove(false);
-      this.cutsceneTimer = null;
-    }
+    this.pendingCutsceneAfterIntro = null;
+    this.portraitDialogueOverlay?.clear();
   }
 
-  private enqueueCutsceneBanner(
-    payload:
-      | string
-      | {
-          lines: string[];
-          header?: string;
-          durationMs?: number;
-          speakerSide?: 'ally' | 'enemy';
-        }
-  ): void {
-    if (typeof payload === 'string') {
-      this.clearCutsceneQueue();
-      this.showCutsceneBanner(payload);
+  private flushPendingCutsceneAfterIntro(): void {
+    if (this.chapterTransitionOverlay?.isActive() || this.bossIntroOverlay?.isActive()) {
       return;
     }
-    const cleanLines = payload.lines.filter((line) => line.trim().length > 0);
-    if (cleanLines.length === 0) return;
-
-    const baseDuration = payload.durationMs ?? 2800;
-    this.clearCutsceneQueue();
-    this.cutsceneQueue = cleanLines.map((text, idx) => ({
-      text,
-      header:
-        payload.header !== undefined
-          ? `${payload.header} (${idx + 1}/${cleanLines.length})`
-          : undefined,
-      durationMs: baseDuration,
-      speakerSide: payload.speakerSide,
-    }));
-    this.playNextCutsceneFromQueue();
-  }
-
-  private playNextCutsceneFromQueue(): void {
-    const next = this.cutsceneQueue.shift();
-    if (!next) return;
-    const hasMore = this.cutsceneQueue.length > 0;
-    this.showCutsceneBanner(
-      next.text,
-      next.header,
-      next.durationMs,
-      hasMore,
-      next.speakerSide
-    );
-    if (hasMore) {
-      this.cutsceneTimer = this.time.delayedCall(next.durationMs, () => {
-        this.cutsceneTimer = null;
-        if (!this.scene.isActive()) return;
-        this.playNextCutsceneFromQueue();
-      });
+    const pending = this.pendingCutsceneAfterIntro;
+    this.pendingCutsceneAfterIntro = null;
+    if (pending) {
+      this.portraitDialogueOverlay?.enqueue(pending);
     }
   }
 
-  private isEnemyBossSpeaker(speaker: string): boolean {
-    return /暗影司令|黑曜|鐵牙|影月|赤潮司令|煉獄|赤骸|夜梟|雷穹司令|蒼雷|轟鳴|冰牙|裂岩|霸王司令|鐵幕|機將・煌|統領・蝕|戰神・獄|終焉大帝|零式|四天王|星門督軍|虛空|裂星|白蝕|沉淵|軌道元帥|蒼穹滅|紅蓮|銀壁|紫電|鏡影|暗黑星核神|永夜|赤蝕|蒼凍|金雷|代行者|暴君|妖人|詭計|霸主/.test(
-      speaker
-    );
+  private enqueueCutsceneBanner(payload: DialogueShowPayload): void {
+    if (this.chapterTransitionOverlay?.isActive() || this.bossIntroOverlay?.isActive()) {
+      this.pendingCutsceneAfterIntro = payload;
+      return;
+    }
+    this.portraitDialogueOverlay?.enqueue(payload);
   }
 
-  private showCutsceneBanner(
-    text: string,
-    customHeader?: string,
-    durationMs?: number,
-    keepOpenForNext = false,
-    speakerSide?: 'ally' | 'enemy'
-  ): void {
-    const speakerMatch = /^【([^】]+)】/.exec(text);
-    const speaker = speakerMatch?.[1];
-    const isEndingBeat = speaker !== undefined && /^(結局|後記)/.test(speaker);
-    const isHeroJoin =
-      customHeader !== undefined &&
-      /英雄加盟|機師就位|合體覺醒|巨神覺醒|戰艦指揮|最終誓師|雙雄聯陣|軌道突破|軌道護航/.test(
-        customHeader
-      );
-    const isBossLine =
-      speakerSide === 'enemy' ||
-      (speaker !== undefined && this.isEnemyBossSpeaker(speaker));
-    const isCombine = /五機合體/.test(text);
-    const isCounterattackWin = /反攻成功|完全勝利|和平/.test(text);
-    const isCrisis =
-      isBossLine ||
-      (!isCombine &&
-        !isCounterattackWin &&
-        !isEndingBeat &&
-        !isHeroJoin &&
-        /⚠|緊急|💥|直擊|撤退|進攻|低於\s*30%|警報/.test(text));
-    const opName = this.currentFaction === 'evil' ? '通訊員・黑咲' : '通訊員・小嵐';
-    const portraitFaction: FactionId = isBossLine
-      ? this.currentFaction === 'evil'
-        ? 'justice'
-        : 'evil'
-      : this.currentFaction;
-
-    this.redrawCutsceneChrome(isCrisis);
-    this.applyOperatorPortrait(this.cutscenePortrait, portraitFaction, 86, 86);
-    const clickHint = keepOpenForNext ? ' ▶' : '';
-    const resolvedHeader = customHeader
-      ? `${customHeader}${speaker && !customHeader.includes(speaker) ? ` // ${speaker}` : ''}${clickHint}`
-      : isEndingBeat
-        ? `★ CAMPAIGN FINALE // ${speaker ?? opName}${clickHint}`
-        : isBossLine
-          ? `▲ BOSS INTERCEPT // ${speaker ?? '敵方司令'}${clickHint}`
-          : isHeroJoin
-            ? `★ HERO JOIN // ${speaker ?? opName}${clickHint}`
-            : isCounterattackWin
-              ? `★ COUNTERATTACK VICTORY // ${speaker ?? opName}${clickHint}`
-              : isCombine
-                ? `★ SUPER COMBINE // ${speaker ?? opName}${clickHint}`
-                : isCrisis
-                  ? `▲ EMERGENCY COMMS // ${speaker ?? opName}${clickHint}`
-                  : `■ HQ COMMS // ${speaker ?? opName}${clickHint}`;
-    this.setCrispText(this.cutsceneHeaderText, resolvedHeader);
-    this.setCrispTextColor(
-      this.cutsceneHeaderText,
-      isEndingBeat || isHeroJoin || isCombine || isCounterattackWin
-        ? PALETTE.GOLD_BRIGHT
-        : isCrisis
-          ? PALETTE.CRIMSON_RED
-          : PALETTE.CYBER_CYAN
-    );
-    this.setCrispText(this.cutsceneText, text);
-    this.setCrispTextColor(
-      this.cutsceneText,
-      isEndingBeat || isHeroJoin || isCombine || isCounterattackWin || isCrisis
-        ? PALETTE.GOLD_BRIGHT
-        : PALETTE.PURE_WHITE
-    );
-
-    const targetY = this.cutsceneBaseY || this.scale.height - 96;
-    this.cutsceneBanner.setVisible(true);
-    this.cutsceneBanner.setAlpha(0.96);
-    this.cutsceneBanner.setY(targetY + 12);
-    this.tweens.killTweensOf(this.cutsceneBanner);
-    this.tweens.add({
-      targets: this.cutsceneBanner,
-      y: targetY,
-      duration: 180,
-      ease: 'Cubic.easeOut',
+  private playBossIntroSequence(payload: BossIntroPayload): void {
+    if (!this.bossIntroOverlay) {
+      this.game.events.emit('boss:introEnd');
+      return;
+    }
+    this.portraitDialogueOverlay?.clear();
+    this.bossIntroOverlay.play(payload, () => {
+      if (this.scene.isActive()) {
+        this.game.events.emit('boss:introEnd');
+        this.flushPendingCutsceneAfterIntro();
+      }
     });
-    if (!keepOpenForNext) {
-      this.tweens.add({
-        targets: this.cutsceneBanner,
-        alpha: 0,
-        delay: durationMs ?? (isCrisis ? 2800 : 2200),
-        duration: 500,
-        onComplete: () => this.cutsceneBanner.setVisible(false),
-      });
-    }
   }
 
   private createSpecialCloseupOverlay(): void {
@@ -5542,7 +5449,8 @@ export class UIScene extends Phaser.Scene {
         this.game.events.emit('cutscene:show', {
           header: pilotBeat.header,
           lines: pilotBeat.lines,
-          durationMs: 3000,
+          durationMs: 3200,
+          unitId: pilotBeat.unitId,
         });
       }
     }
@@ -5621,7 +5529,8 @@ export class UIScene extends Phaser.Scene {
           this.game.events.emit('cutscene:show', {
             header: beat.header,
             lines: beat.lines,
-            durationMs: 3000,
+            durationMs: 3200,
+            unitId: beat.unitId,
           });
         }
       }
@@ -5656,7 +5565,7 @@ export class UIScene extends Phaser.Scene {
         '3. 建造供電：開啟上方「建造」分頁，優先興建【動力室】，再相鄰建造研究室／保安室（斷動力即停運！）。\n' +
         '4. 格納庫與巨大兵器：建造 2×2【格納庫】並於「兵器」分頁整備巨大機器人，開戰時自動升空出擊。\n' +
         '5. 地上經營：於「地上」分頁興建百貨店＋放送局賺取資金、建農田補糧，並架設防禦砲台。\n' +
-        '6. 迎擊與反攻：按 [K] 迎擊來襲敵軍（擊退後有機會自動發動反攻敵方據點！），按 [L] 總攻敵司令通關！',
+        '6. 迎擊與反攻：按 [K] 迎擊來襲敵軍；須資金、彈藥、部隊狀態與設施完好度四項達標（見「戰略」就緒度清單）方可突襲敵基或按 [L] 總攻斬首！',
       {
         fontFamily: UI_FONT_FAMILY,
         fontSize: '15.5px',
@@ -10346,15 +10255,8 @@ export class UIScene extends Phaser.Scene {
       this.invasionAlarmBanner.setScale(alarmScale, alarmScale);
       this.invasionAlarmBanner.setPosition(cx, this.topBarHeight + Math.round(38 * alarmScale) + 6);
     }
-    if (this.cutsceneBanner) {
-      const bannerScale = Math.min(
-        UI_OVERLAY_SCALE[this.fontPreset],
-        Math.max(0.62, (w - 32) / CUTSCENE_W)
-      );
-      this.cutsceneBanner.setScale(bannerScale, bannerScale);
-      this.cutsceneBaseY =
-        h - this.bottomDockHeight - Math.round((CUTSCENE_H / 2 + 8) * bannerScale);
-      this.cutsceneBanner.setPosition(cx, this.cutsceneBaseY);
+    if (this.portraitDialogueOverlay) {
+      this.portraitDialogueOverlay.resize(w, h, this.bottomDockHeight, UI_OVERLAY_SCALE[this.fontPreset]);
     }
     const overlayTargetScale = UI_OVERLAY_SCALE[this.fontPreset];
     if (this.tutorialOverlay) {
@@ -10415,11 +10317,11 @@ export class UIScene extends Phaser.Scene {
       this.achievementsOverlay.setScale(s, s);
       this.achievementsOverlay.setPosition(cx, cy);
     }
-    if (this.chapterTransContainer) {
-      this.chapterTransVeil?.setSize(w + 80, h + 80);
-      this.chapterTransContainer.setPosition(cx, cy);
-      const s = Math.min(1, (w - 28) / 580, (h - 28) / 220);
-      this.chapterTransCard?.setScale(s, s);
+    if (this.chapterTransitionOverlay) {
+      this.chapterTransitionOverlay.resize(w, h);
+    }
+    if (this.bossIntroOverlay) {
+      this.bossIntroOverlay.resize(w, h);
     }
     if (this.waveWarningContainer) {
       const s = Math.min(1, Math.max(0.7, (w - 24) / 720));
@@ -10456,6 +10358,144 @@ export class UIScene extends Phaser.Scene {
         this.letterboxTop.setPosition(0, -barH);
         this.letterboxBottom.setPosition(0, h);
       }
+    }
+  }
+
+  private renderCounterattackReadinessUI(state: HudStatePayload): void {
+    const cr = state.counterattackReadiness;
+    if (!cr || !this.readinessHeaderText || !this.readinessBarGfx) return;
+
+    const isEndless = state.replay?.gameMode === 'endless';
+    this.raidBtnReady = cr.raid.ready && !state.bankrupt;
+    this.assaultBtnReady = cr.assault.ready && !state.bankrupt && !isEndless;
+
+    // 突襲敵基按鈕啟用／停用狀態
+    if (this.raidBtnReady) {
+      this.raidBtnRect.setFillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      this.raidBtnRect.setAlpha(1);
+      if (!this.raidBtnRect.input || !this.raidBtnRect.input.enabled) {
+        this.raidBtnRect.setInteractive({ useHandCursor: true });
+      }
+      this.setCrispText(this.raidBtnText, '⚔ 突襲敵基（毀設施）');
+      this.setCrispTextColor(this.raidBtnText, PALETTE.PURE_WHITE);
+    } else {
+      this.raidBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.72);
+      this.raidBtnRect.setAlpha(0.75);
+      if (this.raidBtnRect.input && this.raidBtnRect.input.enabled) {
+        this.raidBtnRect.disableInteractive();
+      }
+      this.setCrispText(this.raidBtnText, `🔒 突襲敵基 (${cr.raid.readinessPct}%)`);
+      this.setCrispTextColor(this.raidBtnText, PALETTE.SILVER_MIST);
+    }
+
+    // 總攻斬首按鈕啟用／停用狀態
+    if (isEndless) {
+      this.assaultBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.72);
+      this.assaultBtnRect.setAlpha(0.7);
+      if (this.assaultBtnRect.input && this.assaultBtnRect.input.enabled) {
+        this.assaultBtnRect.disableInteractive();
+      }
+      this.setCrispText(this.assaultBtnText, '♾ 無盡模式無斬首');
+      this.setCrispTextColor(this.assaultBtnText, PALETTE.SILVER_MIST);
+    } else if (this.assaultBtnReady) {
+      this.assaultBtnRect.setFillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+      this.assaultBtnRect.setAlpha(1);
+      if (!this.assaultBtnRect.input || !this.assaultBtnRect.input.enabled) {
+        this.assaultBtnRect.setInteractive({ useHandCursor: true });
+      }
+      this.setCrispText(this.assaultBtnText, '[L] 總攻斬首（過關）');
+      this.setCrispTextColor(this.assaultBtnText, PALETTE.PURE_WHITE);
+    } else {
+      this.assaultBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.72);
+      this.assaultBtnRect.setAlpha(0.75);
+      if (this.assaultBtnRect.input && this.assaultBtnRect.input.enabled) {
+        this.assaultBtnRect.disableInteractive();
+      }
+      this.setCrispText(this.assaultBtnText, `🔒 總攻斬首 (${cr.assault.readinessPct}%)`);
+      this.setCrispTextColor(this.assaultBtnText, PALETTE.SILVER_MIST);
+    }
+
+    // 模式切換標籤高亮
+    const viewAssault = this.readinessViewMode === 'assault';
+    this.readinessModeRaidBtn.setFillStyle(
+      viewAssault ? PALETTE_HEX.SLATE_BLUE : PALETTE_HEX.GOLD_BRIGHT,
+      1
+    );
+    this.setCrispTextColor(
+      this.readinessModeRaidTxt,
+      viewAssault ? PALETTE.SILVER_MIST : PALETTE.VOID_BLACK
+    );
+    this.readinessModeAssaultBtn.setFillStyle(
+      viewAssault ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+      1
+    );
+    this.setCrispTextColor(
+      this.readinessModeAssaultTxt,
+      viewAssault ? PALETTE.VOID_BLACK : PALETTE.SILVER_MIST
+    );
+
+    const report = viewAssault ? cr.assault : cr.raid;
+    const headerColor = report.ready
+      ? PALETTE.EMERALD_GREEN
+      : report.readinessPct >= 60
+        ? PALETTE.GOLD_BRIGHT
+        : PALETTE.AMBER_ORANGE;
+    this.setCrispText(
+      this.readinessHeaderText,
+      `${report.modeLabel}就緒：${report.readinessPct}%（${report.metCount}/${report.totalCount}）`
+    );
+    this.setCrispTextColor(this.readinessHeaderText, headerColor);
+
+    // 繪製純程式向量就緒度進度條（16 色色板）
+    const barX = 20;
+    const barY = 588;
+    const barW = 396;
+    const barH = 12;
+    const fillW = Math.round((barW * Phaser.Math.Clamp(report.readinessPct, 0, 100)) / 100);
+    const fillColor = report.ready
+      ? PALETTE_HEX.EMERALD_GREEN
+      : report.readinessPct >= 60
+        ? PALETTE_HEX.GOLD_BRIGHT
+        : report.readinessPct >= 30
+          ? PALETTE_HEX.AMBER_ORANGE
+          : PALETTE_HEX.CRIMSON_RED;
+
+    this.readinessBarGfx.clear();
+    this.readinessBarGfx.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    this.readinessBarGfx.fillRect(barX, barY, barW, barH);
+    if (fillW > 0) {
+      this.readinessBarGfx.fillStyle(fillColor, 1);
+      this.readinessBarGfx.fillRect(barX + 1, barY + 1, Math.max(2, fillW - 2), barH - 2);
+    }
+    this.readinessBarGfx.lineStyle(1, PALETTE_HEX.STEEL_GRAY, 0.9);
+    this.readinessBarGfx.strokeRect(barX, barY, barW, barH);
+    for (let i = 1; i <= 3; i += 1) {
+      const tickX = barX + Math.round((barW * i) / 4);
+      this.readinessBarGfx.lineBetween(tickX, barY + 1, tickX, barY + barH - 1);
+    }
+
+    // 逐項達標／未達標清單
+    const lines = report.items.map((it) => {
+      const icon = it.met ? '✅' : '❌';
+      return it.met
+        ? `${icon} ${it.label}：${it.currentText}（達標）`
+        : `${icon} ${it.label}：${it.currentText}／需${it.requiredText}（${it.shortfallText}）`;
+    });
+    this.setCrispText(this.readinessChecklistText, lines.join('\n'));
+
+    // 補強建議（缺邊樣、點樣補：休整／維修／補給／等收入）
+    if (report.ready) {
+      this.setCrispText(
+        this.readinessHintText,
+        `✅ ${report.modeLabel}四項全達標！可隨時點擊下方按鈕出擊反攻。`
+      );
+      this.setCrispTextColor(this.readinessHintText, PALETTE.EMERALD_GREEN);
+    } else {
+      this.setCrispText(
+        this.readinessHintText,
+        `💡 補強建議：${report.primaryRecoveryHint}`
+      );
+      this.setCrispTextColor(this.readinessHintText, PALETTE.GOLD_BRIGHT);
     }
   }
 
@@ -10557,6 +10597,7 @@ export class UIScene extends Phaser.Scene {
 
     const factionChanged = this.currentFaction !== state.faction;
     this.currentFaction = state.faction;
+    this.portraitDialogueOverlay?.setFaction(state.faction);
     if (!this.portraitInitialized || factionChanged) {
       this.portraitInitialized = true;
       this.applyOperatorPortrait(this.portraitImg, state.faction, 38, 40);
@@ -10694,6 +10735,7 @@ export class UIScene extends Phaser.Scene {
         `變身／再改造：已進化 ${ps.transformedCount}（可進化 ${ps.canTransformCount}）`
     );
 
+    this.renderCounterattackReadinessUI(state);
     this.evilOpsGroup.setVisible(state.faction === 'evil');
 
     if (this.drawerOpen) {
@@ -11047,143 +11089,30 @@ export class UIScene extends Phaser.Scene {
   // =========================================================================
 
   private createChapterTransitionOverlay(): void {
-    this.chapterTransContainer = this.add.container(this.scale.width / 2, this.scale.height / 2);
-    this.chapterTransContainer.setDepth(10080);
-    this.chapterTransContainer.setVisible(false);
-
-    this.chapterTransVeil = this.add
-      .rectangle(0, 0, this.scale.width + 80, this.scale.height + 80, PALETTE_HEX.VOID_BLACK, 0.92)
-      .setOrigin(0.5, 0.5)
-      .setInteractive({ useHandCursor: true });
-    this.chapterTransVeil.on('pointerdown', () => {
-      this.dismissChapterTransitionNow();
-    });
-
-    this.chapterTransCard = this.add.container(0, 0);
-    this.chapterTransChrome = this.add.graphics();
-    this.chapterTransHeader = this.add
-      .text(0, -48, '', {
-        fontFamily: UI_FONT_FAMILY,
-        fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
-        color: PALETTE.CYBER_CYAN,
-        letterSpacing: 1.4,
-      })
-      .setOrigin(0.5, 0.5);
-    this.chapterTransTitle = this.add
-      .text(0, -2, '', {
-        fontFamily: UI_FONT_FAMILY,
-        fontStyle: UI_FONT_WEIGHT,
-        fontSize: '28px',
-        color: PALETTE.GOLD_BRIGHT,
-        letterSpacing: 1.5,
-      })
-      .setOrigin(0.5, 0.5);
-    this.chapterTransSubtitle = this.add
-      .text(0, 46, '', {
-        fontFamily: UI_FONT_FAMILY,
-        fontStyle: UI_FONT_WEIGHT,
-        fontSize: '16px',
-        color: PALETTE.PURE_WHITE,
-        letterSpacing: 0.6,
-      })
-      .setOrigin(0.5, 0.5);
-
-    this.chapterTransCard.add([
-      this.chapterTransChrome,
-      this.chapterTransHeader,
-      this.chapterTransTitle,
-      this.chapterTransSubtitle,
-    ]);
-    this.chapterTransContainer.add([this.chapterTransVeil, this.chapterTransCard]);
-  }
-
-  private dismissChapterTransitionNow(): void {
-    if (this.chapterTransTimer) {
-      this.chapterTransTimer.remove(false);
-      this.chapterTransTimer = null;
-    }
-    this.tweens.killTweensOf(this.chapterTransContainer);
-    this.tweens.killTweensOf(this.chapterTransCard);
-    this.chapterTransContainer.setVisible(false);
+    this.chapterTransitionOverlay = new ChapterTransitionOverlay(this, 10080);
   }
 
   private playChapterTransition(payload: ChapterTransitionPayload): void {
-    if (!this.chapterTransContainer) return;
-    if (this.chapterTransTimer) {
-      this.chapterTransTimer.remove(false);
-      this.chapterTransTimer = null;
-    }
-    this.tweens.killTweensOf(this.chapterTransContainer);
-    this.tweens.killTweensOf(this.chapterTransCard);
-
-    const isEvil = payload.faction === 'evil';
-    const accent = isEvil ? PALETTE_HEX.ROYAL_PURPLE : PALETTE_HEX.CYBER_CYAN;
-    const cardW = 560;
-    const cardH = 172;
-    this.chapterTransChrome.clear();
-    this.drawMetalPanel(this.chapterTransChrome, -cardW / 2, -cardH / 2, cardW, cardH, {
-      baseColor: PALETTE_HEX.DEEP_NAVY,
-      alpha: 0.98,
-      rivets: true,
-      hazardTop: true,
-      hazardColor: isEvil ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.GOLD_BRIGHT,
-      accentBorder: accent,
-    });
-    this.drawHazardStrip(
-      this.chapterTransChrome,
-      -cardW / 2 + 4,
-      cardH / 2 - 8,
-      cardW - 8,
-      4,
-      accent
+    if (!this.chapterTransitionOverlay) return;
+    const mission = getMissionById(payload.missionId);
+    const subtitle = payload.subtitle ?? mission.story.chapterSubtitle ?? `目標任務：${payload.missionTitle}`;
+    const briefingText = payload.briefingText ?? mission.briefing;
+    this.portraitDialogueOverlay?.clear();
+    this.chapterTransitionOverlay.play(
+      {
+        missionId: payload.missionId,
+        chapterTitle: payload.chapterTitle,
+        missionTitle: payload.missionTitle,
+        faction: payload.faction,
+        subtitle,
+        briefingText,
+      },
+      () => {
+        if (this.scene.isActive()) {
+          this.flushPendingCutsceneAfterIntro();
+        }
+      }
     );
-
-    const factionTag = isEvil ? '惡方秘密基地作戰' : '正義秘密基地出擊';
-    const chNum = String(payload.missionId).padStart(2, '0');
-    this.setCrispText(this.chapterTransHeader, `CHAPTER ${chNum} // ${factionTag}`);
-    this.setCrispTextColor(
-      this.chapterTransHeader,
-      isEvil ? PALETTE.AMBER_ORANGE : PALETTE.CYBER_CYAN
-    );
-    this.setCrispText(this.chapterTransTitle, payload.chapterTitle);
-    this.setCrispText(
-      this.chapterTransSubtitle,
-      payload.subtitle ?? `目標任務：${payload.missionTitle}`
-    );
-
-    audioSystem.playSfx('transition');
-
-    this.chapterTransContainer.setVisible(true).setAlpha(1);
-    this.chapterTransCard.setPosition(0, -18).setAlpha(0);
-    this.tweens.add({
-      targets: this.chapterTransCard,
-      y: 0,
-      alpha: 1,
-      duration: 240,
-      ease: 'Cubic.easeOut',
-    });
-
-    this.chapterTransTimer = this.time.delayedCall(1050, () => {
-      this.chapterTransTimer = null;
-      if (!this.scene.isActive() || !this.chapterTransContainer.visible) return;
-      this.tweens.add({
-        targets: this.chapterTransCard,
-        y: 16,
-        alpha: 0,
-        duration: 280,
-        ease: 'Cubic.easeIn',
-      });
-      this.tweens.add({
-        targets: this.chapterTransContainer,
-        alpha: 0,
-        duration: 340,
-        ease: 'Cubic.easeIn',
-        onComplete: () => {
-          this.chapterTransContainer.setVisible(false);
-        },
-      });
-    });
   }
 
   private createWaveWarningBanner(): void {

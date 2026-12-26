@@ -25,6 +25,8 @@ export interface HeroJoinStoryBeat {
 
 export interface ChapterStoryBriefing {
   chapterTitle: string;
+  /** 章節過場標題卡氛圍副題（可選擴充欄位） */
+  chapterSubtitle?: string;
   missionIntroLines: string[];
   waveLines: string[];
   bossEscalationLines: string[];
@@ -90,6 +92,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '建立地下秘密基地，擊退中Boss 來襲並攻陷前線據點！（情報：黑曜司令弱點係🔥火／🔫槍械）',
     story: {
       chapterTitle: '第一章・地下堡壘覺醒',
+      chapterSubtitle: '地底火種初燃，秘密基地迎戰暗黑帝國先鋒。',
       missionIntroLines: [
         '【通訊員・小嵐】司令官！暗黑帝國先鋒已鎖定我方秘密基地座標，地底防線正式啟動！',
         '【司令・雷歐】黑曜司令率領改造兵團步步逼近，即刻開挖地下室、駁通動力室同保安網！',
@@ -240,6 +243,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '赤潮軍團增援登場，善用組合技與弱點破防！（情報：煉獄司令弱點係💧水／❄冰）',
     story: {
       chapterTitle: '第二章・赤潮暗湧',
+      chapterSubtitle: '熔岩裂谷翻湧，赤潮巨獸自地心迫近防線。',
       missionIntroLines: [
         '【通訊員・小嵐】前線捷報啱啱傳返總部，但暗黑帝國「赤潮軍團」已經從地底裂谷展開反撲！',
         '【司令・雷歐】赤潮司令・煉獄召喚出深海同火山系巨獸，地面戰況全面升級！',
@@ -389,6 +393,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '瞬移電梯與溫泉解鎖！迎戰三大中Boss。（情報：蒼雷司令弱點係🍃風／💣火砲）',
     story: {
       chapterTitle: '第三章・雷穹地脈戰',
+      chapterSubtitle: '雷雲封鎖天際，死守地脈啟動五機合體王牌。',
       missionIntroLines: [
         '【通訊員・小嵐】暗黑帝國「雷穹艦隊」封鎖上空，企圖強行抽乾我方地底能源地脈！',
         '【林教授】好消息係瞬移電梯同地上溫泉正式解鎖，五色戰隊合體系統亦啱啱調校完成！',
@@ -528,6 +533,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '敵方啟用重裝要塞防線，用輔助動力室與砲台壓制！（情報：鐵幕司令弱點係⚡電／💣火砲）',
     story: {
       chapterTitle: '第四章・鋼鐵要塞攻防',
+      chapterSubtitle: '鋼鐵要塞壓境，以光之巨人正面硬撼帝國主力。',
       missionIntroLines: [
         '【通訊員・小嵐】暗黑帝國總攻倒數！霸王司令・鐵幕起動移動鋼鐵要塞逼近秘密基地！',
         '【司令・雷歐】敵軍配備咗鑽地彈同超重型怪獸兵器，地底格納庫面臨前所未有嘅危機！',
@@ -667,6 +673,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '擊潰終焉大帝與四天王，揭開深淵秘密！（情報：終焉大帝弱點係🔥火／⚡電）',
     story: {
       chapterTitle: '第五章・終焉大決戰',
+      chapterSubtitle: '四天王傾巢而出，終焉大帝背後暗藏深淵秘密。',
       missionIntroLines: [
         '【通訊員・小嵐】決戰時刻降臨！暗黑帝國「終焉大帝・零式」率領四天王親臨戰場！',
         '【司令・雷歐】全系統已經解鎖，所有傳奇英雄同巨大守護機都聚集喺秘密基地之下！',
@@ -818,6 +825,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '封鎖星門裂縫並迎擊重力軍團！（情報：虛空督軍弱點係❄冰／🍃風）',
     story: {
       chapterTitle: '第六章・深淵星門開啟',
+      chapterSubtitle: '星門裂縫洞開，異界重力軍團湧入地表戰線。',
       missionIntroLines: [
         '【通訊員・小嵐】緊急狀況！地底深淵星門完全開啟，異界「星核帝國」先鋒艦隊正從裂縫湧入！',
         '【林教授】敵方裝甲帶有超重力干擾場，普通火力會大幅削弱，一定要靠全體英雄同巨大兵器聯手破防！',
@@ -947,6 +955,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '突破空降防線，擊潰軌道元帥・蒼穹滅！（情報：蒼穹滅弱點係🔫槍械／⚡電）',
     story: {
       chapterTitle: '第七章・軌道要塞總攻',
+      chapterSubtitle: '星穹戰艦強襲平流層，直指軌道要塞元帥旗艦。',
       missionIntroLines: [
         '【通訊員・小嵐】軌道要塞開始降下高能轟炸！軌道元帥・蒼穹滅放出四支精英衛隊封鎖空域！',
         '【艦長・凱琳】星穹戰艦・光輝號已進入強襲軌道，隨時接載英雄小隊同合體機突入要塞外圍！',
@@ -1088,6 +1097,7 @@ export const MISSIONS: MissionConfig[] = [
     briefing: '全 8 章最終決戰！擊潰暗黑星核神・永夜！（情報：永夜弱點係🔥火／💣火砲）',
     story: {
       chapterTitle: '第八章・星核終極決戰',
+      chapterSubtitle: '極夜籠罩大地，以秘密基地之光斬破永恆黑夜。',
       missionIntroLines: [
         '【通訊員・小嵐】全頻道警報！暗黑星核神・永夜率領永夜近衛同星核代行者降臨地表，天地瞬間化為極夜！',
         '【司令・雷歐】秘密基地由第一日開挖一格軟土起，已經成長為全人類最後嘅堡壘！今日就係決戰之日！',

@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { PALETTE, PALETTE_HEX } from '../config';
+import { formatBossWeaknesses, resolveBossProfileByNameOrId } from '../data/bossAI';
 import type { FactionId } from '../data/goods';
 import {
   getGiantRobotSheetFrame,
@@ -19,6 +20,7 @@ import type {
 } from '../systems/enemyAI';
 import { createSeededRng } from '../systems/mapSystem';
 import type { PersonnelInstance } from '../systems/personnelSystem';
+import { BossIntroOverlay } from '../ui/storyPresentation';
 
 export type EnemyBaseAssaultMode = 'counterattack' | 'commander_assault';
 
@@ -235,6 +237,7 @@ export class EnemyBaseScene extends Phaser.Scene {
   private resultOverlay!: Phaser.GameObjects.Container;
   private resultTitleText!: Phaser.GameObjects.Text;
   private resultDetailText!: Phaser.GameObjects.Text;
+  private bossIntroOverlay: BossIntroOverlay | null = null;
 
   private readonly onResize = (): void => {
     this.layoutScene();
@@ -301,11 +304,31 @@ export class EnemyBaseScene extends Phaser.Scene {
     this.createTacticalHud();
     this.createResultOverlay();
     this.createTransitionOverlay();
+    this.bossIntroOverlay = new BossIntroOverlay(this, 130);
+
+    const onKeyEsc = (): void => {
+      if (this.bossIntroOverlay?.isActive()) {
+        this.bossIntroOverlay.skipImmediate();
+      }
+    };
+    const onKeyAdvance = (): void => {
+      if (this.bossIntroOverlay?.isActive()) {
+        this.bossIntroOverlay.skipOrAdvance();
+      }
+    };
+    this.input.keyboard?.on('keydown-ESC', onKeyEsc);
+    this.input.keyboard?.on('keydown-SPACE', onKeyAdvance);
+    this.input.keyboard?.on('keydown-ENTER', onKeyAdvance);
 
     this.layoutScene();
     this.scale.on('resize', this.onResize);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.scale.off('resize', this.onResize);
+      this.input.keyboard?.off('keydown-ESC', onKeyEsc);
+      this.input.keyboard?.off('keydown-SPACE', onKeyAdvance);
+      this.input.keyboard?.off('keydown-ENTER', onKeyAdvance);
+      this.bossIntroOverlay?.destroy();
+      this.bossIntroOverlay = null;
       this.particlePool?.destroy();
     });
 
@@ -381,6 +404,9 @@ export class EnemyBaseScene extends Phaser.Scene {
     if (this.transitionOverlay) {
       this.transitionOverlay.setPosition(sw * 0.5, sh * 0.5);
       this.transitionBg.setSize(sw + 40, sh + 40);
+    }
+    if (this.bossIntroOverlay) {
+      this.bossIntroOverlay.resize(sw, sh);
     }
   }
 
@@ -1315,7 +1341,36 @@ export class EnemyBaseScene extends Phaser.Scene {
         ease: 'Cubic.easeOut',
         onComplete: () => {
           this.transitionOverlay.setVisible(false);
-          this.phase = 'fighting';
+          const cmd = this.launchData.commander;
+          if (
+            this.launchData.mode === 'commander_assault' &&
+            cmd &&
+            this.bossIntroOverlay
+          ) {
+            const profile = resolveBossProfileByNameOrId(
+              cmd.id,
+              cmd.name,
+              this.launchData.missionId
+            );
+            this.bossIntroOverlay.play(
+              {
+                bossId: profile.id,
+                bossName: cmd.name,
+                bossTitle: profile.title ?? '敵方最高指揮官',
+                introLine: profile.introLine ?? profile.weaknessHint,
+                weaknessSummary: formatBossWeaknesses(profile.weaknesses),
+                accentColor: profile.accentColor,
+                isGiantMonster: false,
+              },
+              () => {
+                if (this.scene.isActive() && this.phase === 'intro') {
+                  this.phase = 'fighting';
+                }
+              }
+            );
+          } else {
+            this.phase = 'fighting';
+          }
         },
       });
     });
@@ -1382,6 +1437,7 @@ export class EnemyBaseScene extends Phaser.Scene {
 
   public update(_time: number, rawDelta: number): void {
     const baseDelta = rawDelta > 50 ? 50 : rawDelta;
+    this.bossIntroOverlay?.update(baseDelta);
     if (this.phase !== 'fighting' || this.paused) {
       return;
     }

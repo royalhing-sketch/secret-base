@@ -45,6 +45,7 @@ import {
 import { createSeededRng } from '../systems/mapSystem';
 import type { PersonnelInstance } from '../systems/personnelSystem';
 import { qualitySystem } from '../systems/qualitySystem';
+import { BossIntroOverlay } from '../ui/storyPresentation';
 
 export interface BattleLaunchData {
   squad: PersonnelInstance[];
@@ -136,6 +137,8 @@ export class BattleScene extends Phaser.Scene {
   private counterBtn!: Phaser.GameObjects.Rectangle;
   private counterBtnText!: Phaser.GameObjects.Text;
   private weaknessToastText!: Phaser.GameObjects.Text;
+  private bossIntroOverlay: BossIntroOverlay | null = null;
+  private bossIntroActive = false;
 
   constructor() {
     super({ key: 'BattleScene' });
@@ -158,6 +161,7 @@ export class BattleScene extends Phaser.Scene {
     this.bossWeaknessHitThisRound = false;
     this.bossNextTelegraphRound = 2;
     this.skippedToEnd = false;
+    this.bossIntroActive = false;
     this.actors = [];
     this.actorMap.clear();
 
@@ -424,10 +428,32 @@ export class BattleScene extends Phaser.Scene {
       if (this.rootContainer && this.rootContainer.scene) {
         this.rootContainer.setPosition(this.scale.width / 2, this.scale.height / 2);
       }
+      this.bossIntroOverlay?.resize(this.scale.width, this.scale.height);
     };
     this.scale.on('resize', onResize);
+
+    const onKeyEsc = (): void => {
+      if (this.bossIntroOverlay?.isActive()) {
+        this.bossIntroOverlay.skipImmediate();
+      }
+    };
+    const onKeyAdvance = (): void => {
+      if (this.bossIntroOverlay?.isActive()) {
+        this.bossIntroOverlay.skipOrAdvance();
+      }
+    };
+    this.input.keyboard?.on('keydown-ESC', onKeyEsc);
+    this.input.keyboard?.on('keydown-SPACE', onKeyAdvance);
+    this.input.keyboard?.on('keydown-ENTER', onKeyAdvance);
+
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.scale.off('resize', onResize);
+      this.input.keyboard?.off('keydown-ESC', onKeyEsc);
+      this.input.keyboard?.off('keydown-SPACE', onKeyAdvance);
+      this.input.keyboard?.off('keydown-ENTER', onKeyAdvance);
+      this.bossIntroOverlay?.destroy();
+      this.bossIntroOverlay = null;
+      this.bossIntroActive = false;
       this.battleParticles?.destroy();
       this.actors = [];
       this.actorMap.clear();
@@ -435,6 +461,26 @@ export class BattleScene extends Phaser.Scene {
 
     this.syncStageActors();
     this.renderSnapshot();
+
+    if (this.bossCombatant && this.bossProfile) {
+      const bp = this.bossProfile;
+      this.bossIntroOverlay = new BossIntroOverlay(this, 200);
+      this.bossIntroActive = true;
+      this.bossIntroOverlay.play(
+        {
+          bossId: bp.id,
+          bossName: bp.name,
+          bossTitle: bp.title ?? (this.bossCombatant.size === 'giant' ? '超大型巨獸威脅' : '暗黑帝國強敵'),
+          introLine: bp.introLine ?? bp.weaknessHint,
+          weaknessSummary: formatBossWeaknesses(bp.weaknesses),
+          accentColor: bp.accentColor,
+          isGiantMonster: this.bossCombatant.size === 'giant',
+        },
+        () => {
+          this.bossIntroActive = false;
+        }
+      );
+    }
   }
 
   public update(_time: number, delta: number): void {
@@ -470,6 +516,9 @@ export class BattleScene extends Phaser.Scene {
     if (this.battleParticles) {
       this.battleParticles.update(clampedDelta);
     }
+
+    this.bossIntroOverlay?.update(clampedDelta);
+    if (this.bossIntroActive) return;
 
     if (this.sim.finished) return;
 

@@ -357,6 +357,57 @@ export class PixelParticlePool {
     }
   }
 
+  /** 五合一戰隊載具履帶塵土／輪胎尾煙或飛行噴射尾跡（零配置，自動跟隨畫質 particleScale 降級） */
+  public spawnVehicleTrail(
+    x: number,
+    y: number,
+    facingDir: number,
+    isAir: boolean,
+    accentColor = PALETTE_HEX.CYBER_CYAN
+  ): void {
+    const count = this.scaleCount(2);
+    if (count <= 0) return;
+    const rearX = x - facingDir * (isAir ? 15 : 14);
+    for (let i = 0; i < count; i += 1) {
+      const s = this.acquireSlot();
+      if (!s) break;
+      if (isAir) {
+        s.shape = i === 0 ? 'streak' : 'pixel';
+        s.x = rearX - facingDir * (this.nextRand() * 4);
+        s.y = y + (this.nextRand() - 0.5) * 4;
+        s.vx = -facingDir * (58 + this.nextRand() * 42);
+        s.vy = (this.nextRand() - 0.5) * 14;
+        s.gravity = 0;
+        s.drag = 0.9;
+        s.lifeMs = 110 + this.nextRand() * 80;
+        s.maxLifeMs = s.lifeMs;
+        s.size = i === 0 ? 2.6 : 1.8;
+        s.endSize = 1;
+        s.color = i === 0 ? PALETTE_HEX.PURE_WHITE : accentColor;
+        s.secondaryColor = accentColor;
+        s.alpha = 0.72;
+      } else {
+        s.shape = 'pixel';
+        s.x = rearX + (this.nextRand() - 0.5) * 6;
+        s.y = y - 1 - this.nextRand() * 2.5;
+        s.vx = -facingDir * (20 + this.nextRand() * 26);
+        s.vy = -(5 + this.nextRand() * 12);
+        s.gravity = 55;
+        s.drag = 0.91;
+        s.lifeMs = 170 + this.nextRand() * 110;
+        s.maxLifeMs = s.lifeMs;
+        s.size = 2.2 + this.nextRand() * 1.4;
+        s.endSize = 1;
+        s.color = i === 0 ? PALETTE_HEX.EARTH_LIGHT : PALETTE_HEX.SILVER_MIST;
+        s.secondaryColor = PALETTE_HEX.EARTH_MID;
+        s.alpha = 0.62;
+      }
+      s.wobblePhase = 0;
+      s.wobbleAmp = 0;
+      s.pullStrength = 0;
+    }
+  }
+
   /** 受擊格擋閃光與防禦火花（青白護盾波紋＋彈反火星） */
   public spawnBlockFlash(
     x: number,
