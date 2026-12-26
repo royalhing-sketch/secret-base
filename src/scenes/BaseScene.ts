@@ -5076,26 +5076,11 @@ export class BaseScene extends Phaser.Scene {
       this.economySystem.state.farmCount * 100 +
       this.economySystem.state.farmQueue.length;
 
-    // 寬闊地面：左右外圍樹林 + 左區 10 個地上設施位 + 中央秘密入口 + 右區 10 個砲台位
+    // 寬闊地面：左區 10 個地上設施位 + 中央秘密入口 + 右區 10 個砲台位（已移除前景樹／街燈卡通裝飾）
     const centerTx = Math.floor(this.mapSystem.width / 2);
     const surfScale = 1.45;
     const leftSlotStart = centerTx - 11;
     const rightSlotStart = centerTx + 1;
-    const hasDecorSheet = this.textures.exists('surf-decor-sheet');
-    for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
-      if (tx < leftSlotStart || tx >= rightSlotStart + MAX_TURRETS) {
-        const tree = hasDecorSheet
-          ? this.add
-              .image(ox + (tx + 0.5) * tw, groundY + 2, 'surf-decor-sheet', tx % 3)
-              .setOrigin(0.5, 1)
-              .setDisplaySize(44, 56)
-          : this.add
-              .image(ox + (tx + 0.5) * tw, groundY, `surf-empty-${tx % 3}`)
-              .setOrigin(0.5, 1)
-              .setScale(surfScale);
-        this.surfaceObjectLayer.add(tree);
-      }
-    }
 
     // 左區 10 個地上設施位
     for (let slot = 0; slot < MAX_SURFACE_FACILITIES; slot += 1) {
@@ -5125,14 +5110,6 @@ export class BaseScene extends Phaser.Scene {
           .setAlpha(entry.constructing ? 0.9 : 0.72)
           .setResolution(2);
         this.surfaceObjectLayer.add([img, lbl]);
-      } else {
-        const decor = hasDecorSheet
-          ? this.add
-              .image(cx, groundY + 2, 'surf-decor-sheet', slot % 3)
-              .setOrigin(0.5, 1)
-              .setDisplaySize(44, 56)
-          : this.add.image(cx, groundY, `surf-empty-${slot % 3}`).setOrigin(0.5, 1).setScale(surfScale);
-        this.surfaceObjectLayer.add(decor);
       }
     }
 
@@ -5168,13 +5145,6 @@ export class BaseScene extends Phaser.Scene {
         this.turretSprites[slot] = { img, baseX: cx };
       } else {
         this.turretSprites[slot] = null;
-        const decor = hasDecorSheet
-          ? this.add
-              .image(cx, groundY + 2, 'surf-decor-sheet', (slot + 1) % 3)
-              .setOrigin(0.5, 1)
-              .setDisplaySize(44, 56)
-          : this.add.image(cx, groundY, `surf-empty-${(slot + 1) % 3}`).setOrigin(0.5, 1).setScale(surfScale);
-        this.surfaceObjectLayer.add(decor);
       }
     }
   }
@@ -8525,15 +8495,11 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private applyFactionOutlineGlow(
-    sprite: Phaser.GameObjects.Sprite | Phaser.GameObjects.Image,
-    side: 'ally' | 'enemy',
-    isGiant = false
+    _sprite: Phaser.GameObjects.Sprite | Phaser.GameObjects.Image,
+    _side: 'ally' | 'enemy',
+    _isGiant = false
   ): void {
-    if (!this.qualityProfile.glowEnabled || !sprite.postFX) return;
-    const color = side === 'ally' ? 0xb8ecff : PALETTE_HEX.CRIMSON_RED;
-    const outerStrength = isGiant ? 2.0 : 1.45;
-    const distance = isGiant ? 5 : 4;
-    sprite.postFX.addGlow(color, outerStrength, 0, false, 0.1, distance);
+    // no-op: 移除藍紅陣營外框發光
   }
 
   private readOnboardingStorage(): 'completed' | 'skipped' | null {
@@ -8862,6 +8828,13 @@ export class BaseScene extends Phaser.Scene {
         .setScale(1.65);
       monsterSpr.play('enemy-mech-walk');
     }
+    const earlyMonsterWalkSpec = getGiantWalkAnimSpec('monster_m01');
+    const earlyMonsterWalkAnimKey =
+      hasGiantMonstersSheet &&
+      earlyMonsterWalkSpec &&
+      this.anims.exists(earlyMonsterWalkSpec.animKey)
+        ? earlyMonsterWalkSpec.animKey
+        : undefined;
     this.surfaceBattleLayer.add([monsterShadow, monsterSpr]);
     this.liveEnemies.push({
       sprite: monsterSpr,
@@ -8870,6 +8843,9 @@ export class BaseScene extends Phaser.Scene {
       isGiant: true,
       isGiantMonster: hasGiantMonstersSheet,
       isR1Villain: false,
+      idleTextureKey: hasGiantMonstersSheet ? giantMonstersTexKey : undefined,
+      idleFrame: hasGiantMonstersSheet ? mFrame : undefined,
+      walkAnimKey: earlyMonsterWalkAnimKey,
       flying: false,
       hp: spec.hp,
       maxHp: spec.hp,
@@ -8882,6 +8858,7 @@ export class BaseScene extends Phaser.Scene {
       motion: createProceduralMotionState(monsterSpr, monsterShadow, {
         isGiant: true,
         isFlying: false,
+        hasWalkFrames: earlyMonsterWalkAnimKey !== undefined,
         phaseOffset: 0.7,
         heightOffsetY: hasGiantMonstersSheet ? 80 : 66,
         defaultFacesLeft: true,

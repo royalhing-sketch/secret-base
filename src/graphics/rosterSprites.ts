@@ -175,8 +175,8 @@ export function getGiantMonsterSheetFrame(unitId: string): number | undefined {
 
 /**
  * 巨大機器人／巨大怪獸專屬 6 格步行精靈表（1536x256, 6x 256x256，腳貼底）
- * - 巨機（giant_g01 / giant_g03 / giant_g04）面向右（defaultFacesLeft: false）
- * - 巨獸（monster_m02）面向左（defaultFacesLeft: true）
+ * - 巨機（giant_g01 / giant_g02 / giant_g03 / giant_g04）面向右（defaultFacesLeft: false）
+ * - 巨獸（monster_m01 / monster_m02 / monster_m03 / monster_m04）面向左（defaultFacesLeft: true）
  */
 export interface GiantWalkAnimSpec {
   readonly sheetKey: string;
@@ -190,6 +190,11 @@ export const GIANT_WALK_ANIM_SPECS: Readonly<Record<string, GiantWalkAnimSpec>> 
     animKey: 'giant-g01-walk',
     defaultFacesLeft: false,
   },
+  giant_g02: {
+    sheetKey: 'giant-g02-walk-sheet',
+    animKey: 'giant-g02-walk',
+    defaultFacesLeft: false,
+  },
   giant_g03: {
     sheetKey: 'giant-g03-walk-sheet',
     animKey: 'giant-g03-walk',
@@ -200,9 +205,24 @@ export const GIANT_WALK_ANIM_SPECS: Readonly<Record<string, GiantWalkAnimSpec>> 
     animKey: 'giant-g04-walk',
     defaultFacesLeft: false,
   },
+  monster_m01: {
+    sheetKey: 'monster-m01-walk-sheet',
+    animKey: 'monster-m01-walk',
+    defaultFacesLeft: true,
+  },
   monster_m02: {
     sheetKey: 'monster-m02-walk-sheet',
     animKey: 'monster-m02-walk',
+    defaultFacesLeft: true,
+  },
+  monster_m03: {
+    sheetKey: 'monster-m03-walk-sheet',
+    animKey: 'monster-m03-walk',
+    defaultFacesLeft: true,
+  },
+  monster_m04: {
+    sheetKey: 'monster-m04-walk-sheet',
+    animKey: 'monster-m04-walk',
     defaultFacesLeft: true,
   },
 };
