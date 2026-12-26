@@ -189,6 +189,11 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
+    // GIANT ACTION SHEETS：6 格動作精靈表（1536x256, 6x 256x256：0 idle, 1 attack斧, 2 attack拳, 3 block, 4 hurt, 5 special）
+    this.load.spritesheet('giant-g04-action-sheet', './assets/sprites/giant-g04-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
     this.load.spritesheet('monster-m01-walk-sheet', './assets/sprites/monster-m01-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
@@ -276,6 +281,7 @@ export class BootScene extends Phaser.Scene {
       'giant-g02-walk-sheet',
       'giant-g03-walk-sheet',
       'giant-g04-walk-sheet',
+      'giant-g04-action-sheet',
       'monster-m01-walk-sheet',
       'monster-m02-walk-sheet',
       'monster-m03-walk-sheet',
@@ -495,6 +501,27 @@ export class BootScene extends Phaser.Scene {
           frameRate: 7,
           repeat: -1,
         });
+      }
+    }
+    // 銀紅斧機 giant_g04 6 格戰鬥動作動畫（0 idle, 1 attack斧, 2 attack拳, 3 block, 4 hurt, 5 special）
+    if (this.textures.exists('giant-g04-action-sheet')) {
+      for (const spec of [
+        { key: 'giant-g04-attack-axe', frames: [1, 1, 1, 0], frameRate: 8 },
+        { key: 'giant-g04-attack-punch', frames: [2, 2, 2, 0], frameRate: 9 },
+        { key: 'giant-g04-block', frames: [3, 3, 3, 0], frameRate: 9 },
+        { key: 'giant-g04-hurt', frames: [4, 4, 0], frameRate: 9 },
+        { key: 'giant-g04-special', frames: [5, 5, 5, 5, 0], frameRate: 9 },
+      ] as const) {
+        if (!this.anims.exists(spec.key)) {
+          this.anims.create({
+            key: spec.key,
+            frames: this.anims.generateFrameNumbers('giant-g04-action-sheet', {
+              frames: [...spec.frames],
+            }),
+            frameRate: spec.frameRate,
+            repeat: 0,
+          });
+        }
       }
     }
     // 地下剖面圖地質圖塊（40x28 正交矩形）

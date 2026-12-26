@@ -139,6 +139,7 @@ import {
 import {
   AmbientStaffRole,
   ensureCleanRosterSheets,
+  getGiantActionAnimSpec,
   getGiantMonsterSheetFrame,
   getGiantRobotSheetFrame,
   getGiantWalkAnimSpec,
@@ -147,6 +148,7 @@ import {
   getR2HeroSheetFrame,
   getR2VillainSheetFrame,
   GIANT_ROBOTS_SHEET_KEY,
+  GiantActionAnimSpec,
   isExpandedHeroId,
   isR2HeroId,
   isR2VillainId,
@@ -955,6 +957,7 @@ export class BaseScene extends Phaser.Scene {
     idleTextureKey?: string;
     idleFrame?: number;
     walkAnimKey?: string;
+    actionSpec?: GiantActionAnimSpec;
     isSentai: boolean;
     isMeleeBias: boolean;
     launching: boolean;
@@ -8808,11 +8811,26 @@ export class BaseScene extends Phaser.Scene {
     const mFrame = getGiantMonsterSheetFrame('monster_m01') ?? 0;
     const giantMonstersTexKey = resolveGiantMonstersSheetKey(this.textures);
     const hasGiantMonstersSheet = this.textures.exists(giantMonstersTexKey);
+    const earlyMonsterWalkSpec = getGiantWalkAnimSpec('monster_m01');
+    const hasEarlyMonsterWalkSheet = Boolean(
+      earlyMonsterWalkSpec && this.textures.exists(earlyMonsterWalkSpec.sheetKey)
+    );
+    const useEarlyGiantMonsterArt = hasEarlyMonsterWalkSheet || hasGiantMonstersSheet;
+    const earlyMonsterIdleTex = hasEarlyMonsterWalkSheet
+      ? earlyMonsterWalkSpec!.sheetKey
+      : hasGiantMonstersSheet
+        ? giantMonstersTexKey
+        : undefined;
+    const earlyMonsterIdleFrame = hasEarlyMonsterWalkSheet
+      ? 0
+      : hasGiantMonstersSheet
+        ? mFrame
+        : undefined;
     const hasEnemyMechSheet = this.textures.exists('enemy-mech-sheet');
     let monsterSpr: Phaser.GameObjects.Sprite;
-    if (hasGiantMonstersSheet) {
+    if (useEarlyGiantMonsterArt && earlyMonsterIdleTex !== undefined) {
       monsterSpr = this.add
-        .sprite(monsterX, groundY, giantMonstersTexKey, mFrame)
+        .sprite(monsterX, groundY, earlyMonsterIdleTex, earlyMonsterIdleFrame)
         .setOrigin(0.5, 1)
         .setDisplaySize(104, 104);
     } else if (hasEnemyMechSheet) {
@@ -8828,9 +8846,8 @@ export class BaseScene extends Phaser.Scene {
         .setScale(1.65);
       monsterSpr.play('enemy-mech-walk');
     }
-    const earlyMonsterWalkSpec = getGiantWalkAnimSpec('monster_m01');
     const earlyMonsterWalkAnimKey =
-      hasGiantMonstersSheet &&
+      hasEarlyMonsterWalkSheet &&
       earlyMonsterWalkSpec &&
       this.anims.exists(earlyMonsterWalkSpec.animKey)
         ? earlyMonsterWalkSpec.animKey
@@ -8841,10 +8858,10 @@ export class BaseScene extends Phaser.Scene {
       shadow: monsterShadow,
       name: spec.name,
       isGiant: true,
-      isGiantMonster: hasGiantMonstersSheet,
+      isGiantMonster: useEarlyGiantMonsterArt,
       isR1Villain: false,
-      idleTextureKey: hasGiantMonstersSheet ? giantMonstersTexKey : undefined,
-      idleFrame: hasGiantMonstersSheet ? mFrame : undefined,
+      idleTextureKey: earlyMonsterIdleTex,
+      idleFrame: earlyMonsterIdleFrame,
       walkAnimKey: earlyMonsterWalkAnimKey,
       flying: false,
       hp: spec.hp,
@@ -8860,7 +8877,7 @@ export class BaseScene extends Phaser.Scene {
         isFlying: false,
         hasWalkFrames: earlyMonsterWalkAnimKey !== undefined,
         phaseOffset: 0.7,
-        heightOffsetY: hasGiantMonstersSheet ? 80 : 66,
+        heightOffsetY: useEarlyGiantMonsterArt ? 80 : 66,
         defaultFacesLeft: true,
       }),
       burnMs: 0,
@@ -9631,6 +9648,22 @@ export class BaseScene extends Phaser.Scene {
         const mFrame = getGiantMonsterSheetFrame(monsterDef.id);
         const giantMonstersTexKey = resolveGiantMonstersSheetKey(this.textures);
         const hasGiantMonstersSheet = this.textures.exists(giantMonstersTexKey);
+        const monsterWalkSpec = getGiantWalkAnimSpec(monsterDef.id);
+        const hasMonsterWalkSheet = Boolean(
+          monsterWalkSpec && this.textures.exists(monsterWalkSpec.sheetKey)
+        );
+        const useGiantMonsterArt =
+          hasMonsterWalkSheet || (hasGiantMonstersSheet && mFrame !== undefined);
+        const monsterIdleTex = hasMonsterWalkSheet
+          ? monsterWalkSpec!.sheetKey
+          : hasGiantMonstersSheet && mFrame !== undefined
+            ? giantMonstersTexKey
+            : undefined;
+        const monsterIdleFrame = hasMonsterWalkSheet
+          ? 0
+          : hasGiantMonstersSheet && mFrame !== undefined
+            ? mFrame
+            : undefined;
         const bossX = ox + (centerTx + 11.4 + bIdx * 1.4) * tw;
         const bossShadow = this.add
           .image(bossX, groundY + 1, 'unit-shadow')
@@ -9638,10 +9671,10 @@ export class BaseScene extends Phaser.Scene {
           .setScale(endlessSpec?.isMilestoneBossWave ? 3.4 : 3.1);
 
         let bossSpr: Phaser.GameObjects.Sprite;
-        if (hasGiantMonstersSheet && mFrame !== undefined) {
+        if (useGiantMonsterArt && monsterIdleTex !== undefined) {
           const bSize = endlessSpec?.isMilestoneBossWave && bIdx === 0 ? 172 : 156;
           bossSpr = this.add
-            .sprite(bossX, groundY, giantMonstersTexKey, mFrame)
+            .sprite(bossX, groundY, monsterIdleTex, monsterIdleFrame)
             .setOrigin(0.5, 1)
             .setDisplaySize(bSize, bSize);
         } else if (hasEnemyMechSheet) {
@@ -9693,10 +9726,8 @@ export class BaseScene extends Phaser.Scene {
         const bossFireCd = Math.round(
           Math.max(820, 1150 - (enemyScaling.devLevel - 1) * 55) * effectiveFireCdMult
         );
-        const monsterWalkSpec = getGiantWalkAnimSpec(monsterDef.id);
         const monsterWalkAnimKey =
-          hasGiantMonstersSheet &&
-          mFrame !== undefined &&
+          hasMonsterWalkSheet &&
           monsterWalkSpec &&
           this.anims.exists(monsterWalkSpec.animKey)
             ? monsterWalkSpec.animKey
@@ -9706,11 +9737,10 @@ export class BaseScene extends Phaser.Scene {
           shadow: bossShadow,
           name: bossDisplayName,
           isGiant: true,
-          isGiantMonster: hasGiantMonstersSheet && mFrame !== undefined,
+          isGiantMonster: useGiantMonsterArt,
           isR1Villain: false,
-          idleTextureKey:
-            hasGiantMonstersSheet && mFrame !== undefined ? giantMonstersTexKey : undefined,
-          idleFrame: hasGiantMonstersSheet && mFrame !== undefined ? mFrame : undefined,
+          idleTextureKey: monsterIdleTex,
+          idleFrame: monsterIdleFrame,
           walkAnimKey: monsterWalkAnimKey,
           flying: false,
           hp: bossMaxHp,
@@ -10282,9 +10312,32 @@ export class BaseScene extends Phaser.Scene {
     const giantHeroFrame = giantHeroDef ? getGiantRobotSheetFrame(giantHeroDef.id) : undefined;
     const hasGiantRobotsSheet =
       giantHeroFrame !== undefined && this.textures.exists(GIANT_ROBOTS_SHEET_KEY);
+    const giantWalkSpec = giantHeroDef ? getGiantWalkAnimSpec(giantHeroDef.id) : undefined;
+    const hasGiantWalkSheet = Boolean(
+      giantWalkSpec && this.textures.exists(giantWalkSpec.sheetKey)
+    );
+    const giantActionSpec = giantHeroDef ? getGiantActionAnimSpec(giantHeroDef.id) : undefined;
+    const hasGiantActionSheet = Boolean(
+      giantActionSpec && this.textures.exists(giantActionSpec.sheetKey)
+    );
+    const hasGiantArt = hasGiantActionSheet || hasGiantWalkSheet || hasGiantRobotsSheet;
+    const giantIdleTex = hasGiantActionSheet
+      ? giantActionSpec!.sheetKey
+      : hasGiantWalkSheet
+        ? giantWalkSpec!.sheetKey
+        : hasGiantRobotsSheet
+          ? GIANT_ROBOTS_SHEET_KEY
+          : undefined;
+    const giantIdleFrame = hasGiantActionSheet
+      ? giantActionSpec!.idleFrame
+      : hasGiantWalkSheet
+        ? 0
+        : hasGiantRobotsSheet
+          ? giantHeroFrame
+          : undefined;
     const hasHeroMechSheet = this.textures.exists('hero-mech-sheet');
     if (
-      hasGiantRobotsSheet ||
+      hasGiantArt ||
       ((hangarRoom || deployedGiants.length > 0) &&
         (hasHeroMechSheet || this.textures.exists('hero-mech-0')))
     ) {
@@ -10299,12 +10352,12 @@ export class BaseScene extends Phaser.Scene {
       const mechShadow = this.add
         .image(launchX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
-        .setScale(hasGiantRobotsSheet ? 3.1 : 2.6)
+        .setScale(hasGiantArt ? 3.1 : 2.6)
         .setAlpha(0);
       let mechSpr: Phaser.GameObjects.Sprite;
-      if (hasGiantRobotsSheet && giantHeroFrame !== undefined) {
+      if (hasGiantArt && giantIdleTex !== undefined) {
         mechSpr = this.add
-          .sprite(launchX, startY, GIANT_ROBOTS_SHEET_KEY, giantHeroFrame)
+          .sprite(launchX, startY, giantIdleTex, giantIdleFrame)
           .setOrigin(0.5, 1)
           .setDisplaySize(152, 152);
       } else if (hasHeroMechSheet) {
@@ -10341,12 +10394,10 @@ export class BaseScene extends Phaser.Scene {
       const giantAtk = Math.round(baseAtk * giantAtkMult) + pHeroTech.atkFlat;
       const isSentai = giantHeroDef?.id === 'giant_g03';
       const isMeleeBias = loadout.attackMode === 'melee_cleave';
-      const baseDisplayW = hasGiantRobotsSheet ? 152 : hasHeroMechSheet ? 120 : 112;
-      const baseDisplayH = hasGiantRobotsSheet ? 152 : hasHeroMechSheet ? 130 : 112;
-      const giantWalkSpec = giantHeroDef ? getGiantWalkAnimSpec(giantHeroDef.id) : undefined;
+      const baseDisplayW = hasGiantArt ? 152 : hasHeroMechSheet ? 120 : 112;
+      const baseDisplayH = hasGiantArt ? 152 : hasHeroMechSheet ? 130 : 112;
       const giantWalkAnimKey =
-        hasGiantRobotsSheet &&
-        giantHeroFrame !== undefined &&
+        hasGiantWalkSheet &&
         giantWalkSpec &&
         this.anims.exists(giantWalkSpec.animKey)
           ? giantWalkSpec.animKey
@@ -10357,10 +10408,11 @@ export class BaseScene extends Phaser.Scene {
         id: giantHeroDef?.id ?? 'hero_mech',
         name: giantHeroDef?.name ?? '巨大守護機',
         specialName: giantHeroDef?.specialName ?? '高能粒子砲',
-        isGiantSheet: hasGiantRobotsSheet,
-        idleTextureKey: hasGiantRobotsSheet ? GIANT_ROBOTS_SHEET_KEY : undefined,
-        idleFrame: hasGiantRobotsSheet ? giantHeroFrame : undefined,
+        isGiantSheet: hasGiantArt,
+        idleTextureKey: giantIdleTex,
+        idleFrame: giantIdleFrame,
         walkAnimKey: giantWalkAnimKey,
+        actionSpec: hasGiantActionSheet ? giantActionSpec : undefined,
         isSentai,
         isMeleeBias,
         launching: true,
@@ -10377,9 +10429,10 @@ export class BaseScene extends Phaser.Scene {
           isGiant: true,
           isFlying: loadout.flying,
           hasWalkFrames: giantWalkAnimKey !== undefined,
+          hasActionFrames: hasGiantActionSheet,
           weightClass: 'giant',
           phaseOffset: 0.35,
-          heightOffsetY: hasGiantRobotsSheet ? 80 : 64,
+          heightOffsetY: hasGiantArt ? 80 : 64,
         }),
         loadoutId: loadout.id,
         speedPx: loadout.speedPx,
@@ -11256,7 +11309,8 @@ export class BaseScene extends Phaser.Scene {
         cur.walkAnimKey,
         cur.idleTextureKey,
         cur.idleFrame,
-        false
+        false,
+        true
       );
       this.sentaiMechWasSpawnedByFusion = false;
       this.sentaiPreFusionMechState = {
@@ -11436,21 +11490,45 @@ export class BaseScene extends Phaser.Scene {
       );
 
       const sentaiWalkSpec = getGiantWalkAnimSpec(spec.mechId);
+      const hasSentaiWalkSheet = Boolean(
+        sentaiWalkSpec && this.textures.exists(sentaiWalkSpec.sheetKey)
+      );
+      const sentaiActionSpec = getGiantActionAnimSpec(spec.mechId);
+      const hasSentaiActionSheet = Boolean(
+        sentaiActionSpec && this.textures.exists(sentaiActionSpec.sheetKey)
+      );
+      const hasSentaiArt = hasSentaiActionSheet || hasSentaiWalkSheet || hasGiantSheet;
+      const sentaiIdleTex = hasSentaiActionSheet
+        ? sentaiActionSpec!.sheetKey
+        : hasSentaiWalkSheet
+          ? sentaiWalkSpec!.sheetKey
+          : hasGiantSheet
+            ? GIANT_ROBOTS_SHEET_KEY
+            : undefined;
+      const sentaiIdleFrame = hasSentaiActionSheet
+        ? sentaiActionSpec!.idleFrame
+        : hasSentaiWalkSheet
+          ? 0
+          : hasGiantSheet
+            ? sentaiFrame
+            : undefined;
       const sentaiWalkAnimKey =
-        hasGiantSheet && sentaiWalkSpec && this.anims.exists(sentaiWalkSpec.animKey)
+        hasSentaiWalkSheet && sentaiWalkSpec && this.anims.exists(sentaiWalkSpec.animKey)
           ? sentaiWalkSpec.animKey
           : undefined;
 
       if (this.liveHeroMech && this.liveHeroMech.sprite.active) {
         const cur = this.liveHeroMech;
-        if (hasGiantSheet && sentaiFrame !== undefined) {
+        if (hasSentaiArt && sentaiIdleTex !== undefined) {
           cur.sprite.stop();
-          cur.sprite.setTexture(GIANT_ROBOTS_SHEET_KEY, sentaiFrame);
+          cur.sprite.setTexture(sentaiIdleTex, sentaiIdleFrame);
           cur.isGiantSheet = true;
-          cur.idleTextureKey = GIANT_ROBOTS_SHEET_KEY;
-          cur.idleFrame = sentaiFrame;
+          cur.idleTextureKey = sentaiIdleTex;
+          cur.idleFrame = sentaiIdleFrame;
           cur.walkAnimKey = sentaiWalkAnimKey;
+          cur.actionSpec = hasSentaiActionSheet ? sentaiActionSpec : undefined;
           cur.motion.hasWalkFrames = sentaiWalkAnimKey !== undefined;
+          cur.motion.hasActionFrames = hasSentaiActionSheet;
         }
         cur.id = spec.mechId;
         cur.name = spec.mechName;
@@ -11474,9 +11552,9 @@ export class BaseScene extends Phaser.Scene {
           .setOrigin(0.5, 0.5)
           .setScale(3.3);
         let mechSpr: Phaser.GameObjects.Sprite;
-        if (hasGiantSheet && sentaiFrame !== undefined) {
+        if (hasSentaiArt && sentaiIdleTex !== undefined) {
           mechSpr = this.add
-            .sprite(fusionX, groundY - loadout.hoverOffsetY, GIANT_ROBOTS_SHEET_KEY, sentaiFrame)
+            .sprite(fusionX, groundY - loadout.hoverOffsetY, sentaiIdleTex, sentaiIdleFrame)
             .setOrigin(0.5, 1)
             .setDisplaySize(166, 166);
         } else if (this.textures.exists('hero-mech-sheet')) {
@@ -11504,10 +11582,11 @@ export class BaseScene extends Phaser.Scene {
           id: spec.mechId,
           name: spec.mechName,
           specialName: spec.finisherName,
-          isGiantSheet: hasGiantSheet,
-          idleTextureKey: hasGiantSheet ? GIANT_ROBOTS_SHEET_KEY : undefined,
-          idleFrame: hasGiantSheet ? sentaiFrame : undefined,
+          isGiantSheet: hasSentaiArt,
+          idleTextureKey: sentaiIdleTex,
+          idleFrame: sentaiIdleFrame,
           walkAnimKey: sentaiWalkAnimKey,
+          actionSpec: hasSentaiActionSheet ? sentaiActionSpec : undefined,
           isSentai: true,
           isMeleeBias: loadout.attackMode === 'melee_cleave',
           launching: false,
@@ -11524,9 +11603,10 @@ export class BaseScene extends Phaser.Scene {
             isGiant: true,
             isFlying: loadout.flying,
             hasWalkFrames: sentaiWalkAnimKey !== undefined,
+            hasActionFrames: hasSentaiActionSheet,
             weightClass: 'giant',
             phaseOffset: 0.35,
-            heightOffsetY: hasGiantSheet ? 80 : 64,
+            heightOffsetY: hasSentaiArt ? 80 : 64,
           }),
           loadoutId: loadout.id,
           speedPx: loadout.speedPx,
@@ -11534,8 +11614,8 @@ export class BaseScene extends Phaser.Scene {
           stopDistPx: loadout.stopDistPx,
           flying: loadout.flying,
           hoverOffsetY: loadout.hoverOffsetY,
-          baseDisplayW: hasGiantSheet ? 152 : 126,
-          baseDisplayH: hasGiantSheet ? 152 : 134,
+          baseDisplayW: hasSentaiArt ? 152 : 126,
+          baseDisplayH: hasSentaiArt ? 152 : 134,
           thrusterAccumMs: 0,
           isFusedSentai: true,
           burnMs: 0,
@@ -11740,10 +11820,16 @@ export class BaseScene extends Phaser.Scene {
           restoredWalkSpec && this.anims.exists(restoredWalkSpec.animKey)
             ? restoredWalkSpec.animKey
             : undefined;
+        const restoredActionSpec = pre.isGiantSheet ? getGiantActionAnimSpec(pre.id) : undefined;
+        const hasRestoredActionSheet = Boolean(
+          restoredActionSpec && this.textures.exists(restoredActionSpec.sheetKey)
+        );
         m.idleTextureKey = pre.isGiantSheet ? pre.textureKey : undefined;
         m.idleFrame = pre.isGiantSheet ? pre.frame : undefined;
         m.walkAnimKey = restoredWalkAnimKey;
+        m.actionSpec = hasRestoredActionSheet ? restoredActionSpec : undefined;
         m.motion.hasWalkFrames = restoredWalkAnimKey !== undefined;
+        m.motion.hasActionFrames = hasRestoredActionSheet;
         m.sprite.setVisible(true);
         m.shadow.setVisible(true);
         this.applyMechLoadoutVisual(m, loadout);
@@ -12269,9 +12355,26 @@ export class BaseScene extends Phaser.Scene {
     walkAnimKey: string | undefined,
     idleTextureKey: string | undefined,
     idleFrame: number | undefined,
-    shouldWalk: boolean
+    shouldWalk: boolean,
+    forceIdle = false
   ): void {
     if (!walkAnimKey || !idleTextureKey || idleFrame === undefined || !sprite.active) return;
+    if (forceIdle) {
+      if (sprite.anims.isPlaying) {
+        sprite.stop();
+      }
+      if (
+        this.textures.exists(idleTextureKey) &&
+        (sprite.texture.key !== idleTextureKey || Number(sprite.frame.name) !== idleFrame)
+      ) {
+        sprite.setTexture(idleTextureKey, idleFrame);
+      }
+      return;
+    }
+    // 若正在播放專屬動作動畫（如 attack / block / hurt / special），唔好中斷，播完會自然交返 idle／walk
+    if (sprite.anims.isPlaying && sprite.anims.currentAnim?.key !== walkAnimKey) {
+      return;
+    }
     if (shouldWalk && this.anims.exists(walkAnimKey)) {
       if (!sprite.anims.isPlaying || sprite.anims.currentAnim?.key !== walkAnimKey) {
         sprite.play(walkAnimKey, true);
@@ -12281,11 +12384,31 @@ export class BaseScene extends Phaser.Scene {
       if (this.textures.exists(idleTextureKey)) {
         sprite.setTexture(idleTextureKey, idleFrame);
       }
-    } else if (sprite.texture.key !== idleTextureKey) {
+    } else if (
+      !sprite.anims.isPlaying &&
+      (sprite.texture.key !== idleTextureKey || Number(sprite.frame.name) !== idleFrame)
+    ) {
       if (this.textures.exists(idleTextureKey)) {
         sprite.setTexture(idleTextureKey, idleFrame);
       }
     }
+  }
+
+  private playGiantActionAnim(
+    sprite: Phaser.GameObjects.Sprite,
+    animKey: string | undefined,
+    priority: 'low' | 'normal' | 'high' = 'normal'
+  ): boolean {
+    if (!animKey || !sprite.active || !this.anims.exists(animKey)) return false;
+    if (
+      priority === 'low' &&
+      sprite.anims.isPlaying &&
+      sprite.anims.currentAnim?.key.endsWith('-special')
+    ) {
+      return false;
+    }
+    sprite.play(animKey, false);
+    return true;
   }
 
   private playOneShotAnim(
@@ -13766,6 +13889,19 @@ export class BaseScene extends Phaser.Scene {
 
           if (loadout.attackMode === 'melee_cleave' || Math.abs(dist) <= 130) {
             triggerProceduralAttack(m.motion, dir, 'melee', true);
+            if (m.actionSpec) {
+              const meleeAnimKey =
+                m.attackCount % 3 === 0
+                  ? m.actionSpec.specialAnimKey
+                  : m.attackCount % 2 === 1
+                    ? m.actionSpec.attackAxeAnimKey
+                    : m.actionSpec.attackPunchAnimKey;
+              this.playGiantActionAnim(
+                m.sprite,
+                meleeAnimKey,
+                m.attackCount % 3 === 0 ? 'high' : 'normal'
+              );
+            }
             this.battleParticlePool.spawnSpecialBurst(
               target.sprite.x - dir * 16,
               targetY,
@@ -13837,6 +13973,9 @@ export class BaseScene extends Phaser.Scene {
             (m.isSentai && m.attackCount % 3 === 0)
           ) {
             // HEAD 專屬必殺：g04／合體機鐳射（炮擊形態已由齊射分支處理，避免重複）
+            if (m.actionSpec) {
+              this.playGiantActionAnim(m.sprite, m.actionSpec.specialAnimKey, 'high');
+            }
             triggerProceduralSpecialBurst(
               m.motion,
               m.sprite.x + dir * 46,
@@ -13939,6 +14078,19 @@ export class BaseScene extends Phaser.Scene {
           } else if (loadout.attackMode === 'artillery_salvo') {
             // 遠程炮擊「重砲殲滅」：雙肩導彈齊射＋每第 2 發追加貫穿鐳射！
             triggerProceduralRecoil(m.motion, dir, true);
+            if (m.actionSpec) {
+              const salvoAnimKey =
+                m.attackCount % 3 === 0
+                  ? m.actionSpec.specialAnimKey
+                  : m.attackCount % 2 === 1
+                    ? m.actionSpec.attackAxeAnimKey
+                    : m.actionSpec.attackPunchAnimKey;
+              this.playGiantActionAnim(
+                m.sprite,
+                salvoAnimKey,
+                m.attackCount % 3 === 0 ? 'high' : 'normal'
+              );
+            }
             this.spawnMuzzleFlash(m.sprite.x + dir * 48, fireY, dir, 0.34);
             if (m.attackCount % 2 === 0 || m.id === 'giant_g04') {
               this.spawnLaserBeam(m.sprite.x + dir * 46, fireY, target.sprite.x, targetY);
@@ -13999,6 +14151,13 @@ export class BaseScene extends Phaser.Scene {
           } else {
             // 飛行高速「蒼穹疾翼」：高速雙聯電漿光彈連射
             triggerProceduralRecoil(m.motion, dir, false);
+            if (m.actionSpec) {
+              const rapidAnimKey =
+                m.attackCount % 2 === 1
+                  ? m.actionSpec.attackAxeAnimKey
+                  : m.actionSpec.attackPunchAnimKey;
+              this.playGiantActionAnim(m.sprite, rapidAnimKey, 'normal');
+            }
             this.spawnMuzzleFlash(m.sprite.x + dir * 46, fireY, dir, 0.28);
             for (let b = 0; b < 2; b += 1) {
               const orb = this.createEnergyOrbSprite(
@@ -14311,7 +14470,8 @@ export class BaseScene extends Phaser.Scene {
           enemy.walkAnimKey,
           enemy.idleTextureKey,
           enemy.idleFrame,
-          false
+          false,
+          true
         );
         continue;
       }
@@ -14710,6 +14870,9 @@ export class BaseScene extends Phaser.Scene {
             : undefined;
           if (m.hp > 0 && (m.shield > 0 || (hasShieldTurret && dealt < m.maxHp * 0.12))) {
             this.applyUnitBlockFeedback(m.sprite, p.vx >= 0 ? 1 : -1, m.motion);
+            if (m.actionSpec) {
+              this.playGiantActionAnim(m.sprite, m.actionSpec.blockAnimKey, 'low');
+            }
           } else {
             this.applyUnitHitFeedback(
               m.sprite,
@@ -14720,6 +14883,9 @@ export class BaseScene extends Phaser.Scene {
               walkAnim,
               m.motion
             );
+            if (m.hp > 0 && m.actionSpec) {
+              this.playGiantActionAnim(m.sprite, m.actionSpec.hurtAnimKey, 'low');
+            }
           }
           this.spawnSparkBurst(p.sprite.x, p.sprite.y, true);
           this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
@@ -14729,7 +14895,8 @@ export class BaseScene extends Phaser.Scene {
               m.walkAnimKey,
               m.idleTextureKey,
               m.idleFrame,
-              false
+              false,
+              true
             );
             this.spawnSurfaceExplosion(m.sprite.x, groundY - 48, true);
             audioSystem.playSfx('explosion');
@@ -14823,7 +14990,8 @@ export class BaseScene extends Phaser.Scene {
             e.walkAnimKey,
             e.idleTextureKey,
             e.idleFrame,
-            false
+            false,
+            true
           );
           this.enqueueDyingUnit(
             e.sprite,
