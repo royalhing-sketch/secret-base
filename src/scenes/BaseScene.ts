@@ -741,6 +741,7 @@ interface UndergroundInvaderUnit {
   waypointIndex: number;
   usesAiSheet: boolean;
   surrendered: boolean;
+  source: 'breach' | 'event';
   motion: ProceduralMotionState;
 }
 
@@ -1104,10 +1105,13 @@ export class BaseScene extends Phaser.Scene {
   private undergroundInvasionActive = false;
   private undergroundInvasionCaptured = 0;
   private undergroundBreachTriggered = false;
+  private undergroundBreachDeferred = false;
+  private undergroundReinforceDeferred = false;
   private undergroundBreachDelayMs = 0;
   private undergroundReinforceTimerMs = 0;
   private undergroundCommandAlarmed = false;
   private pendingInvaderSpawns = 0;
+  private nextInvaderSpawnSource: 'breach' | 'event' = 'event';
   private nextInvaderSpawnCooldownMs = 0;
   private nextInvaderUid = 1;
   private wolverineInterceptCooldownMs = 0;
@@ -1398,10 +1402,13 @@ export class BaseScene extends Phaser.Scene {
     this.undergroundInvasionActive = false;
     this.undergroundInvasionCaptured = 0;
     this.undergroundBreachTriggered = false;
+    this.undergroundBreachDeferred = false;
+    this.undergroundReinforceDeferred = false;
     this.undergroundBreachDelayMs = 0;
     this.undergroundReinforceTimerMs = 0;
     this.undergroundCommandAlarmed = false;
     this.pendingInvaderSpawns = 0;
+    this.nextInvaderSpawnSource = 'event';
     this.nextInvaderSpawnCooldownMs = 0;
     this.nextInvaderUid = 1;
     this.wolverineInterceptCooldownMs = 0;
@@ -1798,7 +1805,9 @@ export class BaseScene extends Phaser.Scene {
       const underAlert =
         this.liveBattleActive ||
         this.undergroundInvasionActive ||
-        this.undergroundInvaderUnits.length > 0;
+        this.undergroundInvaderUnits.length > 0 ||
+        this.undergroundBreachDeferred ||
+        this.undergroundReinforceDeferred;
       if (this.visualEffectsEnabled) {
         this.roomMicroMotion.update(delta, this.simTimeMs, this.roomParticlePool, underAlert);
       }
@@ -6330,7 +6339,10 @@ export class BaseScene extends Phaser.Scene {
   /**
    * 地下入侵戰鬥：敵軍突擊小隊（3–5 人）突破入口，沿電梯／樓梯侵入 B1–B3 走廊並向司令室推進。
    */
-  public spawnUndergroundInvasionSquad(requestedCount?: number): number {
+  public spawnUndergroundInvasionSquad(
+    requestedCount?: number,
+    source: 'breach' | 'event' = 'event'
+  ): number {
     const capRemaining =
       UNDERGROUND_INVASION_CONFIG.MAX_ACTIVE_INVADERS -
       (this.undergroundInvaderUnits.length + this.pendingInvaderSpawns);
@@ -6351,8 +6363,11 @@ export class BaseScene extends Phaser.Scene {
       this.undergroundCommandAlarmed = false;
     }
 
-    this.spawnSingleUndergroundInvader(this.undergroundInvaderUnits.length);
+    this.spawnSingleUndergroundInvader(this.undergroundInvaderUnits.length, source);
     this.pendingInvaderSpawns += Math.max(0, count - 1);
+    if (count > 1) {
+      this.nextInvaderSpawnSource = source;
+    }
     this.nextInvaderSpawnCooldownMs = UNDERGROUND_INVASION_CONFIG.STAGGER_SPAWN_MS;
     this.spawnUndergroundHeroInterceptor();
 
@@ -6679,7 +6694,10 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
-  private spawnSingleUndergroundInvader(slotIdx: number): boolean {
+  private spawnSingleUndergroundInvader(
+    slotIdx: number,
+    source: 'breach' | 'event' = 'event'
+  ): boolean {
     if (this.undergroundInvaderUnits.length >= UNDERGROUND_INVASION_CONFIG.MAX_ACTIVE_INVADERS) {
       return false;
     }
@@ -6767,6 +6785,7 @@ export class BaseScene extends Phaser.Scene {
       waypointIndex: 0,
       usesAiSheet: hasTrooperSheet,
       surrendered: false,
+      source,
       motion: createProceduralMotionState(spr, shadow, {
         isGiant: false,
         weightClass: 'light',
@@ -6846,39 +6865,102 @@ export class BaseScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * 判斷地面戰是否正處於雙方交戰未分勝負階段：
+   * 我方仍有出擊單位（英雄／載具或巨大機甲）且敵方仍有地面單位存活。
+   */
+  private isSurfaceCombatOngoing(): boolean {
+    if (!this.liveBattleActive) return false;
+    const hasAliveEnemy = this.liveEnemies.some((e) => e.hp > 0 && e.sprite.active);
+    const hasAliveAlly =
+      this.liveDefenders.some((d) => d.hp > 0 && (d.sprite.active || d.fusedHidden)) ||
+      (this.liveHeroMech !== null && this.liveHeroMech.hp > 0 && this.liveHeroMech.sprite.active);
+    return hasAliveEnemy && hasAliveAlly;
+  }
+
   private updateUndergroundInvasion(delta: number): void {
-    // 1. 地面戰進行中觸發初始地下突破＋長戰定期增援（反攻據點模式不觸發地下入侵）
-    if (this.liveBattleActive && !this.liveWaveIsCounterattack) {
-      if (!this.undergroundBreachTriggered) {
-        this.undergroundBreachDelayMs -= delta;
-        if (this.undergroundBreachDelayMs <= 0) {
-          this.undergroundBreachTriggered = true;
-          this.spawnUndergroundInvasionSquad();
-          this.game.events.emit('transition:waveWarning', {
-            title: '敵軍突破入口潛入地底！',
-            subtitle: '警衛與留守英雄立即迎擊！',
-            level: 'critical',
-          });
+    const surfaceCombatOngoing = this.isSurfaceCombatOngoing();
+
+    // 1. 地面戰交戰未分勝負期間暫停地下突破與增援生成，延遲至地面戰結束先觸發
+    // （反攻據點與早期教學怪獸不觸發地下入侵；潛伏／間諜事件單位除外保留）
+    if (this.liveBattleActive && !this.liveWaveIsCounterattack && !this.liveWaveIsEarlyMonster) {
+      if (surfaceCombatOngoing) {
+        if (!this.undergroundBreachTriggered) {
+          this.undergroundBreachDelayMs = Math.max(0, this.undergroundBreachDelayMs - delta);
+          if (this.undergroundBreachDelayMs <= 0) {
+            this.undergroundBreachDeferred = true;
+          }
+        } else if (
+          this.undergroundInvaderUnits.length === 0 &&
+          this.pendingInvaderSpawns === 0
+        ) {
+          this.undergroundReinforceTimerMs = Math.max(0, this.undergroundReinforceTimerMs - delta);
+          if (this.undergroundReinforceTimerMs <= 0) {
+            this.undergroundReinforceDeferred = true;
+          }
         }
+      } else {
+        if (!this.undergroundBreachTriggered) {
+          this.undergroundBreachDelayMs -= delta;
+          if (this.undergroundBreachDelayMs <= 0) {
+            this.undergroundBreachTriggered = true;
+            this.undergroundBreachDeferred = false;
+            this.spawnUndergroundInvasionSquad(undefined, 'breach');
+            this.game.events.emit('transition:waveWarning', {
+              title: '敵軍突破入口潛入地底！',
+              subtitle: '警衛與留守英雄立即迎擊！',
+              level: 'critical',
+            });
+          }
+        } else if (
+          this.undergroundInvaderUnits.length === 0 &&
+          this.pendingInvaderSpawns === 0
+        ) {
+          this.undergroundReinforceTimerMs -= delta;
+          if (this.undergroundReinforceTimerMs <= 0) {
+            this.undergroundReinforceDeferred = false;
+            this.undergroundReinforceTimerMs = UNDERGROUND_INVASION_CONFIG.REINFORCE_INTERVAL_MS;
+            this.spawnUndergroundInvasionSquad(
+              UNDERGROUND_INVASION_CONFIG.MIN_SQUAD_SIZE,
+              'breach'
+            );
+          }
+        }
+      }
+    } else if (!this.liveBattleActive && !surfaceCombatOngoing) {
+      if (this.undergroundBreachDeferred && !this.undergroundBreachTriggered) {
+        this.undergroundBreachDeferred = false;
+        this.undergroundBreachTriggered = true;
+        this.spawnUndergroundInvasionSquad(undefined, 'breach');
+        this.game.events.emit('transition:waveWarning', {
+          title: '敵軍突破入口潛入地底！',
+          subtitle: '警衛與留守英雄立即迎擊！',
+          level: 'critical',
+        });
       } else if (
+        this.undergroundReinforceDeferred &&
         this.undergroundInvaderUnits.length === 0 &&
         this.pendingInvaderSpawns === 0
       ) {
-        this.undergroundReinforceTimerMs -= delta;
-        if (this.undergroundReinforceTimerMs <= 0) {
-          this.undergroundReinforceTimerMs = UNDERGROUND_INVASION_CONFIG.REINFORCE_INTERVAL_MS;
-          this.spawnUndergroundInvasionSquad(UNDERGROUND_INVASION_CONFIG.MIN_SQUAD_SIZE);
-        }
+        this.undergroundReinforceDeferred = false;
+        this.undergroundReinforceTimerMs = UNDERGROUND_INVASION_CONFIG.REINFORCE_INTERVAL_MS;
+        this.spawnUndergroundInvasionSquad(
+          UNDERGROUND_INVASION_CONFIG.MIN_SQUAD_SIZE,
+          'breach'
+        );
       }
     }
 
-    // 2. 分批投放剩餘突破步兵，避免同幀重疊
+    // 2. 分批投放剩餘突破步兵，避免同幀重疊（潛伏／間諜事件單位照常分批生成）
     if (this.pendingInvaderSpawns > 0) {
       this.nextInvaderSpawnCooldownMs -= delta;
       if (this.nextInvaderSpawnCooldownMs <= 0) {
         this.nextInvaderSpawnCooldownMs = UNDERGROUND_INVASION_CONFIG.STAGGER_SPAWN_MS;
         this.pendingInvaderSpawns -= 1;
-        this.spawnSingleUndergroundInvader(this.undergroundInvaderUnits.length);
+        this.spawnSingleUndergroundInvader(
+          this.undergroundInvaderUnits.length,
+          this.nextInvaderSpawnSource
+        );
       }
     }
 
@@ -7275,6 +7357,9 @@ export class BaseScene extends Phaser.Scene {
       this.undergroundInvasionActive = false;
       this.removeTemporaryHeroInterceptors();
       this.clearUndergroundInvaders();
+      if (!this.liveBattleActive && this.battleHpGraphics) {
+        this.battleHpGraphics.clear();
+      }
       this.recordAchievementProgress('repel_invasion', 1, 'add');
       const reward = UNDERGROUND_INVASION_CONFIG.VICTORY_REWARD_FUNDS;
       this.economySystem.addFunds(reward);
@@ -7304,10 +7389,13 @@ export class BaseScene extends Phaser.Scene {
     this.undergroundInvasionActive = false;
     this.undergroundInvasionCaptured = 0;
     this.undergroundBreachTriggered = false;
+    this.undergroundBreachDeferred = false;
+    this.undergroundReinforceDeferred = false;
     this.undergroundBreachDelayMs = 0;
     this.undergroundReinforceTimerMs = 0;
     this.undergroundCommandAlarmed = false;
     this.pendingInvaderSpawns = 0;
+    this.nextInvaderSpawnSource = 'event';
     this.nextInvaderSpawnCooldownMs = 0;
     this.invasionAlarmSfxTimerMs = 0;
     if (this.invasionAlertTint) {
@@ -15714,7 +15802,18 @@ export class BaseScene extends Phaser.Scene {
     if (this.battleLaserGraphics) this.battleLaserGraphics.clear();
     this.clearActiveBeams();
     this.releaseAllBattlePools();
-    this.cleanupUndergroundInvasion();
+    if (wasCounterattack || wasEarlyMonster) {
+      this.undergroundBreachDeferred = false;
+      this.undergroundReinforceDeferred = false;
+    }
+    const hasActiveEventInvaders =
+      this.undergroundInvaderUnits.some((inv) => inv.source === 'event') ||
+      (this.pendingInvaderSpawns > 0 && this.nextInvaderSpawnSource === 'event');
+    const hasDeferredUndergroundInvasion =
+      this.undergroundBreachDeferred || this.undergroundReinforceDeferred;
+    if (!hasDeferredUndergroundInvasion && !hasActiveEventInvaders) {
+      this.cleanupUndergroundInvasion();
+    }
     this.battleAuraGraphics.clear();
     this.battleHpGraphics.clear();
     this.bossTelegraphGraphics.clear();
