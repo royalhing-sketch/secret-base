@@ -8839,18 +8839,18 @@ export class BaseScene extends Phaser.Scene {
       earlyMonsterActionSpec && this.textures.exists(earlyMonsterActionSpec.sheetKey)
     );
     const useEarlyGiantMonsterArt =
-      hasEarlyMonsterActionSheet || hasEarlyMonsterWalkSheet || hasGiantMonstersSheet;
-    const earlyMonsterIdleTex = hasEarlyMonsterActionSheet
-      ? earlyMonsterActionSpec!.sheetKey
-      : hasEarlyMonsterWalkSheet
-        ? earlyMonsterWalkSpec!.sheetKey
+      hasEarlyMonsterWalkSheet || hasEarlyMonsterActionSheet || hasGiantMonstersSheet;
+    const earlyMonsterIdleTex = hasEarlyMonsterWalkSheet
+      ? earlyMonsterWalkSpec!.sheetKey
+      : hasEarlyMonsterActionSheet
+        ? earlyMonsterActionSpec!.sheetKey
         : hasGiantMonstersSheet
           ? giantMonstersTexKey
           : undefined;
-    const earlyMonsterIdleFrame = hasEarlyMonsterActionSheet
-      ? earlyMonsterActionSpec!.idleFrame
-      : hasEarlyMonsterWalkSheet
-        ? 0
+    const earlyMonsterIdleFrame = hasEarlyMonsterWalkSheet
+      ? 0
+      : hasEarlyMonsterActionSheet
+        ? earlyMonsterActionSpec!.idleFrame
         : hasGiantMonstersSheet
           ? mFrame
           : undefined;
@@ -9688,20 +9688,20 @@ export class BaseScene extends Phaser.Scene {
           monsterActionSpec && this.textures.exists(monsterActionSpec.sheetKey)
         );
         const useGiantMonsterArt =
-          hasMonsterActionSheet ||
           hasMonsterWalkSheet ||
+          hasMonsterActionSheet ||
           (hasGiantMonstersSheet && mFrame !== undefined);
-        const monsterIdleTex = hasMonsterActionSheet
-          ? monsterActionSpec!.sheetKey
-          : hasMonsterWalkSheet
-            ? monsterWalkSpec!.sheetKey
+        const monsterIdleTex = hasMonsterWalkSheet
+          ? monsterWalkSpec!.sheetKey
+          : hasMonsterActionSheet
+            ? monsterActionSpec!.sheetKey
             : hasGiantMonstersSheet && mFrame !== undefined
               ? giantMonstersTexKey
               : undefined;
-        const monsterIdleFrame = hasMonsterActionSheet
-          ? monsterActionSpec!.idleFrame
-          : hasMonsterWalkSheet
-            ? 0
+        const monsterIdleFrame = hasMonsterWalkSheet
+          ? 0
+          : hasMonsterActionSheet
+            ? monsterActionSpec!.idleFrame
             : hasGiantMonstersSheet && mFrame !== undefined
               ? mFrame
               : undefined;
@@ -10364,18 +10364,18 @@ export class BaseScene extends Phaser.Scene {
     const hasGiantActionSheet = Boolean(
       giantActionSpec && this.textures.exists(giantActionSpec.sheetKey)
     );
-    const hasGiantArt = hasGiantActionSheet || hasGiantWalkSheet || hasGiantRobotsSheet;
-    const giantIdleTex = hasGiantActionSheet
-      ? giantActionSpec!.sheetKey
-      : hasGiantWalkSheet
-        ? giantWalkSpec!.sheetKey
+    const hasGiantArt = hasGiantWalkSheet || hasGiantActionSheet || hasGiantRobotsSheet;
+    const giantIdleTex = hasGiantWalkSheet
+      ? giantWalkSpec!.sheetKey
+      : hasGiantActionSheet
+        ? giantActionSpec!.sheetKey
         : hasGiantRobotsSheet
           ? GIANT_ROBOTS_SHEET_KEY
           : undefined;
-    const giantIdleFrame = hasGiantActionSheet
-      ? giantActionSpec!.idleFrame
-      : hasGiantWalkSheet
-        ? 0
+    const giantIdleFrame = hasGiantWalkSheet
+      ? 0
+      : hasGiantActionSheet
+        ? giantActionSpec!.idleFrame
         : hasGiantRobotsSheet
           ? giantHeroFrame
           : undefined;
@@ -11541,18 +11541,18 @@ export class BaseScene extends Phaser.Scene {
       const hasSentaiActionSheet = Boolean(
         sentaiActionSpec && this.textures.exists(sentaiActionSpec.sheetKey)
       );
-      const hasSentaiArt = hasSentaiActionSheet || hasSentaiWalkSheet || hasGiantSheet;
-      const sentaiIdleTex = hasSentaiActionSheet
-        ? sentaiActionSpec!.sheetKey
-        : hasSentaiWalkSheet
-          ? sentaiWalkSpec!.sheetKey
+      const hasSentaiArt = hasSentaiWalkSheet || hasSentaiActionSheet || hasGiantSheet;
+      const sentaiIdleTex = hasSentaiWalkSheet
+        ? sentaiWalkSpec!.sheetKey
+        : hasSentaiActionSheet
+          ? sentaiActionSpec!.sheetKey
           : hasGiantSheet
             ? GIANT_ROBOTS_SHEET_KEY
             : undefined;
-      const sentaiIdleFrame = hasSentaiActionSheet
-        ? sentaiActionSpec!.idleFrame
-        : hasSentaiWalkSheet
-          ? 0
+      const sentaiIdleFrame = hasSentaiWalkSheet
+        ? 0
+        : hasSentaiActionSheet
+          ? sentaiActionSpec!.idleFrame
           : hasGiantSheet
             ? sentaiFrame
             : undefined;
@@ -12407,7 +12407,7 @@ export class BaseScene extends Phaser.Scene {
     shouldWalk: boolean,
     forceIdle = false
   ): void {
-    if (!walkAnimKey || !idleTextureKey || idleFrame === undefined || !sprite.active) return;
+    if (!idleTextureKey || idleFrame === undefined || !sprite.active) return;
     if (forceIdle) {
       if (sprite.anims.isPlaying) {
         sprite.stop();
@@ -12424,11 +12424,15 @@ export class BaseScene extends Phaser.Scene {
     if (sprite.anims.isPlaying && sprite.anims.currentAnim?.key !== walkAnimKey) {
       return;
     }
-    if (shouldWalk && this.anims.exists(walkAnimKey)) {
+    if (shouldWalk && walkAnimKey && this.anims.exists(walkAnimKey)) {
       if (!sprite.anims.isPlaying || sprite.anims.currentAnim?.key !== walkAnimKey) {
         sprite.play(walkAnimKey, true);
       }
-    } else if (sprite.anims.isPlaying && sprite.anims.currentAnim?.key === walkAnimKey) {
+    } else if (
+      walkAnimKey &&
+      sprite.anims.isPlaying &&
+      sprite.anims.currentAnim?.key === walkAnimKey
+    ) {
       sprite.stop();
       if (this.textures.exists(idleTextureKey)) {
         sprite.setTexture(idleTextureKey, idleFrame);
