@@ -55,10 +55,20 @@ export interface PersonnelSummary {
   canTransformCount: number;
 }
 
+export interface HeroMedicalStatus {
+  operationalMedicalRooms: number;
+  medicalEfficiency: number;
+  hpPerHour: number;
+  injuredCount: number;
+  criticalCount: number;
+  summaryText: string;
+}
+
 export class PersonnelSystem {
   public faction: FactionId = 'justice';
   public roster: PersonnelInstance[] = [];
   private recruitedDocSeq = 1;
+  private heroHealFrac = new Map<string, number>();
 
   constructor(faction: FactionId = 'justice') {
     this.resetForFaction(faction);
@@ -66,6 +76,7 @@ export class PersonnelSystem {
 
   public resetForFaction(faction: FactionId): void {
     this.faction = faction;
+    this.heroHealFrac.clear();
     const baseUnits = getRosterByFaction(faction);
     this.roster = baseUnits.map((u) => ({
       id: u.id,
@@ -334,31 +345,97 @@ export class PersonnelSystem {
     };
   }
 
+  /**
+   * 計算英雄保健室治療狀態（所有難度適用）：
+   * - 有運作中保健室（medical）：回復速度 ＝ 2.5 × 保健室數 × 醫護人手效率（最低 0.8 HP/h）
+   * - 冇運作中保健室：極慢自然回復（0.25 HP/h，約 +6 HP/日）
+   */
+  public getHeroMedicalStatus(rooms: RoomInstance[], medicalEff = 1): HeroMedicalStatus {
+    const operationalMedicalRooms = rooms.filter(
+      (r) => r.type === 'medical' && r.status === 'operational'
+    ).length;
+    const clampedEff = Math.max(0.1, Math.min(1, Number.isFinite(medicalEff) ? medicalEff : 1));
+    const hpPerHour =
+      operationalMedicalRooms > 0
+        ? Math.round(Math.max(0.8, 2.5 * operationalMedicalRooms * clampedEff) * 10) / 10
+        : 0.25;
+    const heroes = this.roster.filter((u) => u.active && u.category === 'hero');
+    const injuredCount = heroes.filter((h) => h.hp < h.maxHp).length;
+    const criticalCount = heroes.filter(
+      (h) => h.maxHp > 0 && h.hp / h.maxHp <= 0.35
+    ).length;
+    const summaryText =
+      operationalMedicalRooms > 0
+        ? `🏥 保健室 ${operationalMedicalRooms}間（效率${Math.round(clampedEff * 100)}%・+${hpPerHour}HP/h）`
+        : '⚠ 無運作中保健室：回復極慢(+0.25/h)，建議建保健室';
+    return {
+      operationalMedicalRooms,
+      medicalEfficiency: Math.round(clampedEff * 1000) / 1000,
+      hpPerHour,
+      injuredCount,
+      criticalCount,
+      summaryText,
+    };
+  }
+
+  /**
+   * 隨遊戲時間連續回復受傷英雄體力（於 BaseScene.advanceSimulation 呼叫）
+   */
+  public advanceMedicalRecovery(
+    deltaGameHours: number,
+    rooms: RoomInstance[],
+    medicalEff = 1
+  ): { healedHeroes: number; totalHpRestored: number } {
+    if (deltaGameHours <= 0) return { healedHeroes: 0, totalHpRestored: 0 };
+    const status = this.getHeroMedicalStatus(rooms, medicalEff);
+    let healedHeroes = 0;
+    let totalHpRestored = 0;
+    for (const u of this.roster) {
+      if (!u.active || u.category !== 'hero' || u.hp >= u.maxHp) {
+        this.heroHealFrac.delete(u.id);
+        continue;
+      }
+      const acc = (this.heroHealFrac.get(u.id) ?? 0) + deltaGameHours * status.hpPerHour;
+      const whole = Math.floor(acc);
+      if (whole >= 1) {
+        const before = u.hp;
+        u.hp = Math.min(u.maxHp, u.hp + whole);
+        const gained = u.hp - before;
+        if (gained > 0) {
+          healedHeroes += 1;
+          totalHpRestored += gained;
+        }
+        this.heroHealFrac.set(u.id, u.hp >= u.maxHp ? 0 : acc - whole);
+      } else {
+        this.heroHealFrac.set(u.id, acc);
+      }
+    }
+    return { healedHeroes, totalHpRestored };
+  }
+
   public onNewDay(
     foodShortage: boolean,
     rooms: RoomInstance[],
     efficiency?: { medicalEff?: number; securityEff?: number; restEff?: number }
   ): string[] {
     const logs: string[] = [];
-    const poweredSecurityIds = new Set(
-      rooms
-        .filter((r) => (r.type === 'security' || r.type === 'medical') && r.status === 'operational')
-        .map((r) => r.id)
-    );
     const hasRestRoom = rooms.some(
       (r) => r.type === 'rest' && r.status === 'operational'
     );
-    const hasMedicalRoom = rooms.some(
+    const operationalMedicalRooms = rooms.filter(
       (r) => r.type === 'medical' && r.status === 'operational'
-    );
+    ).length;
     const restEff = Math.max(0.25, Math.min(1, efficiency?.restEff ?? 1));
-    const medicalEff = Math.max(0.25, Math.min(1, efficiency?.medicalEff ?? 1));
-    const securityEff = Math.max(0.25, Math.min(1, efficiency?.securityEff ?? 1));
-    const healEff = hasMedicalRoom ? medicalEff : securityEff;
-    const healAmount = Math.max(10, Math.round(45 * healEff));
+    const medicalEff = Math.max(0.1, Math.min(1, efficiency?.medicalEff ?? 1));
+    // 有運作中保健室：每日額外診治回血（隨保健室數及醫護效率提升）；冇保健室只靠極慢自然回復
+    const dailyMedicalBonus =
+      operationalMedicalRooms > 0
+        ? Math.max(8, Math.round(18 * operationalMedicalRooms * medicalEff))
+        : 0;
     const restDelta = Math.max(1, Math.round(5 * restEff));
 
     let healedCount = 0;
+    let stillInjuredCount = 0;
     for (const u of this.roster) {
       if (!u.active) continue;
 
@@ -373,19 +450,27 @@ export class PersonnelSystem {
         }
       }
 
-      if (
-        u.category === 'hero' &&
-        u.hp < u.maxHp &&
-        ((u.assignedRoomId !== null && poweredSecurityIds.has(u.assignedRoomId)) ||
-          hasMedicalRoom)
-      ) {
-        u.hp = Math.min(u.maxHp, u.hp + healAmount);
-        healedCount += 1;
+      if (u.category === 'hero' && u.hp < u.maxHp) {
+        if (dailyMedicalBonus > 0) {
+          u.hp = Math.min(u.maxHp, u.hp + dailyMedicalBonus);
+          healedCount += 1;
+        }
+        if (u.hp < u.maxHp) {
+          stillInjuredCount += 1;
+        }
       }
     }
 
     if (healedCount > 0) {
-      logs.push(`基地醫療／保安室運作：${healedCount} 名戰鬥員回復體力（+${healAmount} HP）。`);
+      const lowMedHint =
+        medicalEff < 0.6 ? '（聘用更多醫護可進一步加速治療）' : '';
+      logs.push(
+        `🏥 保健室日結治療（${operationalMedicalRooms}間・效率 ${Math.round(medicalEff * 100)}%）：${healedCount} 名英雄額外回復 +${dailyMedicalBonus} HP${lowMedHint}。`
+      );
+    } else if (stillInjuredCount > 0 && operationalMedicalRooms === 0) {
+      logs.push(
+        `⚠ 未有運作中保健室：${stillInjuredCount} 名受傷英雄回復極慢，請建造通電【保健室】並聘用醫護！`
+      );
     }
 
     return logs;

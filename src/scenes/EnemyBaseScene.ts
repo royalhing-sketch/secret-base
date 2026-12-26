@@ -114,6 +114,7 @@ interface AssaultFacilityNode {
 }
 
 interface EvilAmbientStaff {
+  role: 'engineer' | 'soldier' | 'clerk';
   floor: number;
   x: number;
   y: number;
@@ -194,7 +195,7 @@ const FACILITY_H = 118;
 
 const MAX_PROJECTILES = 48;
 const MAX_POPUPS = 20;
-const MAX_EVIL_ROOM_SMOKE = 18;
+const MAX_EVIL_ROOM_SMOKE = 24;
 const MAX_EVIL_AMBIENT_STAFF = 10;
 
 /**
@@ -350,9 +351,15 @@ export class EnemyBaseScene extends Phaser.Scene {
       this.input.keyboard?.off('keydown-ESC', onKeyEsc);
       this.input.keyboard?.off('keydown-SPACE', onKeyAdvance);
       this.input.keyboard?.off('keydown-ENTER', onKeyAdvance);
+      this.tweens.killAll();
       this.bossIntroOverlay?.destroy();
       this.bossIntroOverlay = null;
       this.particlePool?.destroy();
+      this.allies = [];
+      this.enemies = [];
+      this.facilities = [];
+      this.projectiles = [];
+      this.popups = [];
       this.roomSmokePool = [];
       this.evilStaff = [];
     });
@@ -491,6 +498,74 @@ export class EnemyBaseScene extends Phaser.Scene {
     g.fillRect(850, 124, 16, 7);
     g.fillRect(938, 138, 12, 6);
 
+    // 1.5 地面層偽裝建築、砲塔底座、雷達站與裝甲入口結構
+    // 左側偽裝工廠（「黑鐵物流」偽裝外殼＋透出紅光裝甲縫）
+    g.fillStyle(0x282233, 1);
+    g.fillRect(46, SURFACE_Y - 62, 118, 54);
+    g.fillStyle(0x1b1624, 1);
+    g.fillRect(42, SURFACE_Y - 70, 126, 10);
+    // 鋸齒屋頂與煙囪
+    g.fillTriangle(46, SURFACE_Y - 70, 74, SURFACE_Y - 86, 102, SURFACE_Y - 70);
+    g.fillTriangle(102, SURFACE_Y - 70, 132, SURFACE_Y - 86, 164, SURFACE_Y - 70);
+    g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+    g.fillRect(142, SURFACE_Y - 104, 14, 34);
+    g.lineStyle(1.5, EVIL_COLORS.STEEL_EDGE, 0.9);
+    g.strokeRect(46, SURFACE_Y - 62, 118, 54);
+    // 偽裝窗與露出嘅暗紅裝甲縫
+    for (let wx = 56; wx <= 136; wx += 24) {
+      g.fillStyle(0x120d1a, 1);
+      g.fillRect(wx, SURFACE_Y - 48, 14, 12);
+      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.45);
+      g.fillRect(wx + 2, SURFACE_Y - 46, 10, 3);
+    }
+    const fakeSign1 = this.add
+      .text(105, SURFACE_Y - 22, '黑鐵物流倉', {
+        fontFamily: UI_FONT,
+        fontSize: '9px',
+        color: PALETTE.SILVER_MIST,
+        backgroundColor: 'rgba(18, 13, 26, 0.85)',
+        padding: { x: 3, y: 1 },
+      })
+      .setOrigin(0.5, 0.5);
+    this.worldContainer.add(fakeSign1);
+
+    // 右側偽裝通訊塔／變電所與雷達天線
+    g.fillStyle(0x231b30, 1);
+    g.fillRect(700, SURFACE_Y - 56, 104, 48);
+    g.lineStyle(1.5, EVIL_COLORS.STEEL_EDGE, 0.85);
+    g.strokeRect(700, SURFACE_Y - 56, 104, 48);
+    g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.55);
+    g.fillRect(712, SURFACE_Y - 44, 24, 10);
+    g.fillRect(744, SURFACE_Y - 44, 24, 10);
+    g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+    g.fillRect(776, SURFACE_Y - 94, 8, 38);
+    g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.85);
+    g.strokeCircle(780, SURFACE_Y - 98, 12);
+    g.lineBetween(780, SURFACE_Y - 98, 792, SURFACE_Y - 110);
+    const fakeSign2 = this.add
+      .text(752, SURFACE_Y - 20, '暗影變電站', {
+        fontFamily: UI_FONT,
+        fontSize: '9px',
+        color: PALETTE.SILVER_MIST,
+        backgroundColor: 'rgba(18, 13, 26, 0.85)',
+        padding: { x: 3, y: 1 },
+      })
+      .setOrigin(0.5, 0.5);
+    this.worldContainer.add(fakeSign2);
+
+    // 地表 2 座防禦砲塔強化裝甲底座（對應 turretXs = [410, 610]）
+    const turretPlinthXs = [410, 610];
+    for (let ti = 0; ti < turretPlinthXs.length; ti += 1) {
+      const px = turretPlinthXs[ti]!;
+      g.fillStyle(0x241c30, 1);
+      g.fillRect(px - 28, SURFACE_Y - 18, 56, 12);
+      g.lineStyle(1.5, EVIL_COLORS.CRIMSON_NEON, 0.85);
+      g.strokeRect(px - 28, SURFACE_Y - 18, 56, 12);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.75);
+      g.fillRect(px - 22, SURFACE_Y - 12, 10, 3);
+      g.fillRect(px + 12, SURFACE_Y - 12, 10, 3);
+    }
+
     // 2. 地表裝甲路面與紅紫警示帶
     g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
     g.fillRect(0, SURFACE_Y - 8, WORLD_W, 14);
@@ -516,18 +591,50 @@ export class EnemyBaseScene extends Phaser.Scene {
       g.lineBetween(vx + 60, FLOOR1_Y + 26, vx + 18, FLOOR2_Y + 34);
     }
 
-    // 4. B1 與 B2 橫向裝甲走廊
+    // 4. B1 與 B2 橫向裝甲走廊（含結構樑柱、走廊門框、管線橋與各房結構連接）
     const drawCorridor = (floorY: number, label: string): void => {
-      const topY = floorY - 118;
-      g.fillStyle(0x110c18, 0.95);
-      g.fillRect(SHAFT_X - 36, topY, WORLD_W - SHAFT_X + 16, 124);
+      const topY = floorY - 126;
+      const corridorLeft = SHAFT_X - 36;
+      const corridorW = WORLD_W - SHAFT_X + 16;
+      // 走廊背牆與裝甲分節
+      g.fillStyle(0x110c18, 0.96);
+      g.fillRect(corridorLeft, topY, corridorW, 132);
       g.lineStyle(2, EVIL_COLORS.STEEL_EDGE, 0.85);
-      g.strokeRect(SHAFT_X - 36, topY, WORLD_W - SHAFT_X + 16, 124);
-      // 地板鋼板條
+      g.strokeRect(corridorLeft, topY, corridorW, 132);
+
+      // 頂部承重工字鋼樑與管線托架（橫貫整條走廊連接各房）
       g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
-      g.fillRect(SHAFT_X - 36, floorY - 4, WORLD_W - SHAFT_X + 16, 10);
+      g.fillRect(corridorLeft, topY, corridorW, 10);
+      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.4);
+      g.fillRect(corridorLeft, topY + 9, corridorW, 2);
+
+      // 房與房之間嘅結構隔牆支柱＋連接氣閘門框（唔再係浮空格仔）
+      const connectorXs = [318, 575, 815, 1054];
+      for (let ci = 0; ci < connectorXs.length; ci += 1) {
+        const cx = connectorXs[ci]!;
+        g.fillStyle(0x1d1629, 1);
+        g.fillRect(cx - 16, topY + 10, 32, 112);
+        g.lineStyle(1.5, EVIL_COLORS.STEEL_EDGE, 0.85);
+        g.strokeRect(cx - 16, topY + 10, 32, 112);
+        // 走廊連接氣閘門洞
+        g.fillStyle(0x0b0710, 1);
+        g.fillRect(cx - 9, floorY - 56, 18, 52);
+        g.lineStyle(1.5, EVIL_COLORS.PURPLE_NEON, 0.75);
+        g.strokeRect(cx - 9, floorY - 56, 18, 52);
+        // 門頂小指示燈
+        g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.85);
+        g.fillRect(cx - 5, floorY - 64, 10, 3);
+      }
+
+      // 地板裝甲鋼板條＋格柵紋
+      g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+      g.fillRect(corridorLeft, floorY - 4, corridorW, 10);
       g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.45);
-      g.fillRect(SHAFT_X - 36, floorY - 4, WORLD_W - SHAFT_X + 16, 2);
+      g.fillRect(corridorLeft, floorY - 4, corridorW, 2);
+      g.lineStyle(1, EVIL_COLORS.STEEL_EDGE, 0.4);
+      for (let gx = corridorLeft + 24; gx < WORLD_W - 24; gx += 32) {
+        g.lineBetween(gx, floorY - 2, gx, floorY + 5);
+      }
 
       const floorTag = this.add
         .text(SHAFT_X - 66, floorY - 60, label, {
@@ -544,22 +651,67 @@ export class EnemyBaseScene extends Phaser.Scene {
     drawCorridor(FLOOR1_Y, '敵B1');
     drawCorridor(FLOOR2_Y, '敵B2');
 
-    // 5. 中央裝甲垂直豎井（連接地表 → B1 → B2）
+    // 4.5 右側緊急裝甲樓梯井（連接 B1 ↔ B2，含階梯與扶手結構）
+    const stairX = 1068;
+    const stairTop = FLOOR1_Y - 116;
+    const stairH = FLOOR2_Y - stairTop + 6;
+    g.fillStyle(0x161022, 0.96);
+    g.fillRect(stairX - 18, stairTop, 36, stairH);
+    g.lineStyle(2, EVIL_COLORS.STEEL_EDGE, 0.9);
+    g.strokeRect(stairX - 18, stairTop, 36, stairH);
+    // 樓梯斜梁與階梯踏板
+    g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.75);
+    g.lineBetween(stairX - 12, FLOOR1_Y - 4, stairX + 12, FLOOR1_Y + 72);
+    g.lineBetween(stairX + 12, FLOOR1_Y + 72, stairX - 12, FLOOR2_Y - 4);
+    g.fillStyle(EVIL_COLORS.STEEL_EDGE, 0.85);
+    for (let step = 0; step < 8; step += 1) {
+      const sy = FLOOR1_Y + 4 + step * 18;
+      const sx = step < 4 ? stairX - 10 + step * 4 : stairX + 6 - (step - 4) * 4;
+      g.fillRect(sx - 6, sy, 14, 3);
+    }
+
+    // 5. 中央裝甲垂直電梯／突入豎井（連接地表 → B1 → B2）
     g.fillStyle(0x1c1229, 0.96);
     g.fillRect(SHAFT_X - 28, SURFACE_Y - 26, 56, FLOOR2_Y - SURFACE_Y + 32);
     g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.9);
     g.strokeRect(SHAFT_X - 28, SURFACE_Y - 26, 56, FLOOR2_Y - SURFACE_Y + 32);
-    // 豎井導軌與發光箭頭
+    // 豎井雙導軌、曳引鋼纜與樓層橫樑
     g.lineStyle(2, EVIL_COLORS.PURPLE_NEON, 0.7);
-    g.lineBetween(SHAFT_X - 10, SURFACE_Y - 10, SHAFT_X - 10, FLOOR2_Y);
-    g.lineBetween(SHAFT_X + 10, SURFACE_Y - 10, SHAFT_X + 10, FLOOR2_Y);
-    // 地表裝甲入口閘門外框
+    g.lineBetween(SHAFT_X - 14, SURFACE_Y - 10, SHAFT_X - 14, FLOOR2_Y);
+    g.lineBetween(SHAFT_X + 14, SURFACE_Y - 10, SHAFT_X + 14, FLOOR2_Y);
+    g.lineStyle(1, EVIL_COLORS.STEEL_EDGE, 0.7);
+    g.lineBetween(SHAFT_X - 4, SURFACE_Y - 10, SHAFT_X - 4, FLOOR2_Y);
+    g.lineBetween(SHAFT_X + 4, SURFACE_Y - 10, SHAFT_X + 4, FLOOR2_Y);
+    // 電梯井道橫檔與樓層閘門框（B1 / B2）
+    for (const fy of [FLOOR1_Y, FLOOR2_Y]) {
+      g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+      g.fillRect(SHAFT_X + 20, fy - 54, 12, 50);
+      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.85);
+      g.fillRect(SHAFT_X + 22, fy - 52, 4, 46);
+    }
+    // 井道內升降平台剪影
     g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
-    g.fillRect(SHAFT_X - 36, SURFACE_Y - 56, 72, 48);
+    g.fillRect(SHAFT_X - 18, FLOOR1_Y - 8, 36, 8);
+    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.8);
+    g.fillRect(SHAFT_X - 14, FLOOR1_Y - 6, 28, 2);
+
+    // 地表裝甲入口堡壘結構（含防爆頂蓋、防撞護墩與警戒閘門）
+    g.fillStyle(0x22182f, 1);
+    g.fillRect(SHAFT_X - 44, SURFACE_Y - 62, 88, 54);
+    g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+    g.fillTriangle(SHAFT_X - 48, SURFACE_Y - 62, SHAFT_X, SURFACE_Y - 78, SHAFT_X + 48, SURFACE_Y - 62);
+    g.fillRect(SHAFT_X - 30, SURFACE_Y - 48, 60, 40);
     g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 1);
-    g.strokeRect(SHAFT_X - 36, SURFACE_Y - 56, 72, 48);
+    g.strokeRect(SHAFT_X - 44, SURFACE_Y - 62, 88, 54);
+    // 閘門條紋
+    g.fillStyle(0x0f0a16, 1);
+    g.fillRect(SHAFT_X - 22, SURFACE_Y - 42, 44, 34);
+    g.lineStyle(1, EVIL_COLORS.PURPLE_NEON, 0.75);
+    for (let gy = SURFACE_Y - 36; gy <= SURFACE_Y - 14; gy += 7) {
+      g.lineBetween(SHAFT_X - 20, gy, SHAFT_X + 20, gy);
+    }
     const gateTxt = this.add
-      .text(SHAFT_X, SURFACE_Y - 64, '▼ 敵基突入口 ▼', {
+      .text(SHAFT_X, SURFACE_Y - 82, '▼ 敵基裝甲突入口 ▼', {
         fontFamily: UI_FONT,
         fontSize: '10px',
         color: PALETTE.GOLD_BRIGHT,
@@ -602,22 +754,31 @@ export class EnemyBaseScene extends Phaser.Scene {
         rubbleOverlay.setVisible(false);
       }
 
-      // 預備被摧毀後嘅焦黑廢墟層
+      // 預備被摧毀後嘅焦黑瓦礫暗房層（與我方基地摧毀視覺一致）
       const rubG = this.add.graphics();
-      rubG.fillStyle(0x0d0912, 0.92);
+      rubG.fillStyle(0x0a0710, 0.95);
       rubG.fillRect(-FACILITY_W / 2, -FACILITY_H / 2, FACILITY_W, FACILITY_H);
-      rubG.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.65);
+      rubG.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.6);
       rubG.strokeRect(-FACILITY_W / 2, -FACILITY_H / 2, FACILITY_W, FACILITY_H);
-      // 焦黑殘骸線條
-      rubG.fillStyle(0x2a1b2d, 1);
-      rubG.fillTriangle(-64, FACILITY_H / 2 - 4, -20, 8, 22, FACILITY_H / 2 - 4);
-      rubG.fillTriangle(12, FACILITY_H / 2 - 4, 54, 14, 84, FACILITY_H / 2 - 4);
+      // 焦黑瓦礫堆＋斷裂鋼筋＋碎塊
+      rubG.fillStyle(0x24192a, 1);
+      rubG.fillTriangle(-78, FACILITY_H / 2 - 4, -30, 6, 18, FACILITY_H / 2 - 4);
+      rubG.fillTriangle(-6, FACILITY_H / 2 - 4, 42, 12, 86, FACILITY_H / 2 - 4);
+      rubG.fillStyle(0x3a2a42, 0.9);
+      rubG.fillRect(-52, FACILITY_H / 2 - 14, 24, 9);
+      rubG.fillRect(26, FACILITY_H / 2 - 12, 22, 8);
+      rubG.lineStyle(2, EVIL_COLORS.STEEL_EDGE, 0.85);
+      rubG.lineBetween(-44, 14, -56, -12);
+      rubG.lineBetween(36, 16, 52, -8);
+      rubG.lineBetween(-10, 26, 4, 4);
       const rubTxt = this.add
-        .text(0, -4, `${fac.shortLabel}\n【設施已摧毀】`, {
+        .text(0, -14, `${fac.shortLabel}\n【瓦礫暗房・已摧毀】`, {
           fontFamily: UI_FONT,
-          fontSize: '12px',
+          fontSize: '11px',
           fontStyle: 'bold',
           color: PALETTE.CRIMSON_RED,
+          backgroundColor: 'rgba(10, 7, 16, 0.82)',
+          padding: { x: 4, y: 2 },
           align: 'center',
         })
         .setOrigin(0.5, 0.5);
@@ -731,61 +892,152 @@ export class EnemyBaseScene extends Phaser.Scene {
     const hw = w / 2;
     const hh = h / 2;
     if (type === 'power') {
-      // 暗黑動力爐：紫紅能量反應堆柱
+      // 暗黑動力爐：雙側蓄電容柱＋中央高壓反應爐核心＋約束環
       g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
-      g.fillRect(-34, -hh + 18, 68, h - 26);
-      g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.75);
-      g.fillRect(-16, -hh + 26, 32, h - 42);
-      g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.9);
-      g.strokeCircle(0, 2, 24);
-    } else if (type === 'command') {
-      // 敵方司令室：大型血紅監控主屏＋控制台
-      g.fillStyle(0x280d1b, 1);
-      g.fillRect(-66, -hh + 24, 132, 44);
+      g.fillRect(-76, -hh + 26, 24, h - 36);
+      g.fillRect(52, -hh + 26, 24, h - 36);
+      g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.45);
+      g.fillRect(-72, -hh + 34, 16, 12);
+      g.fillRect(-72, 2, 16, 12);
+      g.fillRect(56, -hh + 34, 16, 12);
+      g.fillRect(56, 2, 16, 12);
+      // 中央反應爐護罩與電漿核心柱
+      g.fillStyle(0x160c24, 1);
+      g.fillRect(-34, -hh + 20, 68, h - 28);
+      g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.78);
+      g.fillRect(-16, -hh + 26, 32, h - 40);
+      g.fillStyle(EVIL_COLORS.MAGENTA_GLOW, 0.85);
+      g.fillRect(-8, -hh + 28, 16, h - 44);
       g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.95);
-      g.strokeRect(-66, -hh + 24, 132, 44);
-      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.7);
-      g.fillCircle(0, -hh + 46, 12);
+      g.strokeCircle(0, 2, 24);
+      g.lineStyle(2, EVIL_COLORS.STEEL_EDGE, 0.95);
+      for (let ry = -20; ry <= 24; ry += 14) {
+        g.lineBetween(-34, ry, 34, ry);
+      }
+    } else if (type === 'command') {
+      // 敵方司令室：三聯血紅監控大屏＋戰術全息指揮桌＋通訊座席
+      g.fillStyle(0x280d1b, 1);
+      g.fillRect(-78, -hh + 24, 34, 34);
+      g.fillRect(-40, -hh + 22, 80, 38);
+      g.fillRect(44, -hh + 24, 34, 34);
+      g.lineStyle(1.5, EVIL_COLORS.CRIMSON_NEON, 0.95);
+      g.strokeRect(-78, -hh + 24, 34, 34);
+      g.strokeRect(-40, -hh + 22, 80, 38);
+      g.strokeRect(44, -hh + 24, 34, 34);
+      // 側屏數據條與主屏雷達圓
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.65);
+      g.fillRect(-74, -hh + 32, 22, 3);
+      g.fillRect(-74, -hh + 40, 16, 3);
+      g.fillRect(48, -hh + 32, 24, 3);
+      g.fillRect(48, -hh + 42, 18, 3);
+      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.65);
+      g.fillCircle(0, -hh + 41, 13);
       g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.9);
-      g.fillCircle(0, -hh + 46, 4);
-      // 下方指揮台
+      g.fillCircle(0, -hh + 41, 4);
+      // 戰術指揮桌＋全息投影座
       g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
-      g.fillRect(-52, hh - 26, 104, 18);
+      g.fillRect(-58, hh - 28, 116, 18);
+      g.lineStyle(1.5, EVIL_COLORS.PURPLE_NEON, 0.9);
+      g.strokeRect(-58, hh - 28, 116, 18);
+      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.35);
+      g.fillTriangle(-24, hh - 28, 0, hh - 46, 24, hh - 28);
     } else if (type === 'factory') {
-      // 邪惡兵器工場：暗紅熔爐＋裝配機械臂
+      // 邪惡兵器工場：左側高溫熔爐＋右側龍門裝配機械臂＋輸送帶半成品機甲
       g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
-      g.fillRect(-74, -hh + 24, 52, h - 34);
-      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.8);
-      g.fillRect(-62, 0, 28, 34);
+      g.fillRect(-82, -hh + 22, 58, h - 32);
+      g.fillStyle(0x160b10, 1);
+      g.fillRect(-72, -4, 38, 42);
+      g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.85);
+      g.fillRect(-68, 4, 30, 32);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.8);
+      g.fillRect(-62, 16, 18, 18);
+      // 熔爐鐵柵
+      g.lineStyle(1.5, EVIL_COLORS.STEEL_DARK, 0.95);
+      for (let gx = -64; gx <= -44; gx += 6) {
+        g.lineBetween(gx, 4, gx, 36);
+      }
+      // 輸送帶與未完成敵機剪影
+      g.fillStyle(0x261d33, 1);
+      g.fillRect(-16, hh - 20, 96, 10);
+      g.fillStyle(EVIL_COLORS.STEEL_EDGE, 0.9);
+      g.fillRect(14, hh - 46, 32, 26);
+      g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.85);
+      g.fillRect(22, hh - 40, 16, 5);
+      // 裝配機械臂
       g.lineStyle(3, EVIL_COLORS.STEEL_EDGE, 1);
-      g.lineBetween(10, -hh + 16, 48, 4);
-      g.lineBetween(48, 4, 34, 28);
+      g.lineBetween(4, -hh + 18, 44, -6);
+      g.lineBetween(44, -6, 30, 14);
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.95);
+      g.fillCircle(44, -6, 4);
     } else if (type === 'research') {
-      // 邪惡研究室：三支紫色怪人培養槽
+      // 邪惡研究室：三支高壓怪人培養槽（內含暗影標本剪影）＋底部檢驗控制台
       for (let i = -1; i <= 1; i += 1) {
-        const tx = i * 48;
-        g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.42);
-        g.fillRect(tx - 14, -hh + 26, 28, h - 40);
+        const tx = i * 52;
+        g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+        g.fillRect(tx - 18, -hh + 22, 36, 7);
+        g.fillRect(tx - 18, hh - 20, 36, 9);
+        g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.44);
+        g.fillRect(tx - 15, -hh + 29, 30, h - 49);
+        // 槽內怪人標本剪影
+        g.fillStyle(0x13081e, 0.88);
+        g.fillCircle(tx, -6, 7);
+        g.fillRect(tx - 6, 1, 12, 18);
+        g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.8);
+        g.fillRect(tx - 4, -8, 3, 2);
+        g.fillRect(tx + 1, -8, 3, 2);
         g.lineStyle(1.5, EVIL_COLORS.MAGENTA_GLOW, 0.95);
-        g.strokeRect(tx - 14, -hh + 26, 28, h - 40);
+        g.strokeRect(tx - 15, -hh + 29, 30, h - 49);
       }
     } else if (type === 'security') {
-      // 改造兵兵營：紅外線警戒柵欄＋武器架
+      // 改造兵兵營：左右雙重武器架（槍械/盾牌剪影）＋中央紅外線雷射警戒網
       g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
-      g.fillRect(-hw + 14, -hh + 26, 44, h - 36);
-      g.fillRect(hw - 58, -hh + 26, 44, h - 36);
+      g.fillRect(-hw + 14, -hh + 24, 48, h - 34);
+      g.fillRect(hw - 62, -hh + 24, 48, h - 34);
+      g.lineStyle(1.5, EVIL_COLORS.STEEL_EDGE, 0.9);
+      g.strokeRect(-hw + 14, -hh + 24, 48, h - 34);
+      g.strokeRect(hw - 62, -hh + 24, 48, h - 34);
+      // 武器架橫桿與槍械剪影
+      g.fillStyle(0x110b19, 1);
+      for (let ry = -22; ry <= 22; ry += 14) {
+        g.fillRect(-hw + 20, ry, 36, 4);
+        g.fillRect(hw - 56, ry, 36, 4);
+        g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.7);
+        g.fillRect(-hw + 46, ry, 6, 4);
+        g.fillRect(hw - 56, ry, 6, 4);
+        g.fillStyle(0x110b19, 1);
+      }
+      // 中央紅外線雷射柵欄
       g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.85);
-      for (let ly = -20; ly <= 28; ly += 12) {
-        g.lineBetween(-26, ly, 26, ly);
+      for (let ly = -22; ly <= 28; ly += 12) {
+        g.lineBetween(-30, ly, 30, ly);
       }
     } else {
-      // 巨獸格納庫：斜紋裝甲巨門＋暗紅巨影
-      g.fillStyle(0x130b1a, 1);
-      g.fillRect(-72, -hh + 22, 144, h - 28);
-      g.fillStyle(EVIL_COLORS.MAGENTA_GLOW, 0.35);
-      g.fillCircle(0, 6, 36);
-      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.8);
-      g.fillRect(-72, hh - 10, 144, 4);
+      // 巨獸格納庫：重型發射導軌＋液壓固定鉗＋巨獸／黑鐵巨影剪影＋地面警戒斑馬紋
+      g.fillStyle(0x110918, 1);
+      g.fillRect(-78, -hh + 20, 156, h - 26);
+      // 左右發射導軌與支架
+      g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+      g.fillRect(-68, -hh + 20, 12, h - 28);
+      g.fillRect(56, -hh + 20, 12, h - 28);
+      g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.85);
+      g.lineBetween(-62, -hh + 20, -62, hh - 10);
+      g.lineBetween(62, -hh + 20, 62, hh - 10);
+      // 巨獸／黑鐵巨影剪影
+      g.fillStyle(0x231331, 1);
+      g.fillRect(-30, -hh + 30, 60, 64);
+      g.fillTriangle(-44, -4, -26, -26, -26, 26);
+      g.fillTriangle(44, -4, 26, -26, 26, 26);
+      g.fillStyle(EVIL_COLORS.MAGENTA_GLOW, 0.32);
+      g.fillCircle(0, 2, 34);
+      // 液壓固定鉗
+      g.lineStyle(3, EVIL_COLORS.STEEL_EDGE, 0.95);
+      g.lineBetween(-56, -12, -30, -6);
+      g.lineBetween(56, -12, 30, -6);
+      // 底部發射台警示條
+      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.85);
+      for (let sx = -70; sx <= 56; sx += 18) {
+        g.fillRect(sx, hh - 11, 10, 5);
+      }
     }
   }
 
@@ -1012,12 +1264,30 @@ export class EnemyBaseScene extends Phaser.Scene {
       });
     }
 
-    // 4. 敵方地底工作人員（每間完好房內來回行走＋轉身翻轉，遇襲驚慌逃跑，上限 MAX_EVIL_AMBIENT_STAFF）
+    // 4. 敵方地底工作人員（按房間職種色分：工程／士兵／文職；房內行走＋遇襲逃跑，保留上限 MAX_EVIL_AMBIENT_STAFF）
     for (let i = 0; i < this.facilities.length; i += 1) {
       if (this.evilStaff.length >= MAX_EVIL_AMBIENT_STAFF) break;
       const fac = this.facilities[i]!;
       if (!fac.intact) continue;
       const fy = fac.floor === 1 ? FLOOR1_Y - 4 : FLOOR2_Y - 4;
+      const staffRole: EvilAmbientStaff['role'] =
+        fac.data.type === 'security'
+          ? 'soldier'
+          : fac.data.type === 'command' || fac.data.type === 'research'
+            ? 'clerk'
+            : 'engineer';
+      const uniformCol =
+        staffRole === 'engineer'
+          ? PALETTE_HEX.AMBER_ORANGE
+          : staffRole === 'soldier'
+            ? EVIL_COLORS.CRIMSON_NEON
+            : 0x8f7cc4;
+      const helmetCol =
+        staffRole === 'engineer'
+          ? PALETTE_HEX.GOLD_BRIGHT
+          : staffRole === 'soldier'
+            ? 0x45121e
+            : PALETTE_HEX.SILVER_MIST;
       const staffInRoom = this.evilStaff.length + 2 <= MAX_EVIL_AMBIENT_STAFF ? 2 : 1;
       for (let s = 0; s < staffInRoom; s += 1) {
         const minX = fac.cx - fac.w * 0.5 + 20;
@@ -1025,13 +1295,26 @@ export class EnemyBaseScene extends Phaser.Scene {
         const sx = Phaser.Math.Clamp(fac.cx + (s === 0 ? -36 : 36), minX, maxX);
         const c = this.add.container(sx, fy);
         const g = this.add.graphics();
-        // 敵方人員剪影（頭盔＋面罩＋制服＋前傾方向視覺）
+        // 敵方人員剪影（依職種色分：頭盔/帽＋制服＋手持裝備）
         g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
         g.fillRect(-6, -24, 12, 24);
-        g.fillStyle(s === 0 ? EVIL_COLORS.MAGENTA_GLOW : EVIL_COLORS.PURPLE_NEON, 1);
-        g.fillRect(-5, -22, 10, 14);
+        g.fillStyle(helmetCol, 1);
+        g.fillRect(-5, -24, 10, 5);
+        g.fillStyle(uniformCol, 1);
+        g.fillRect(-5, -19, 10, 11);
         g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
-        g.fillRect(0, -21, 5, 4);
+        g.fillRect(0, -21, 5, 3);
+        // 職種特徵小物：士兵槍管 / 工程師工具 / 文職檔案板
+        if (staffRole === 'soldier') {
+          g.fillStyle(EVIL_COLORS.STEEL_EDGE, 1);
+          g.fillRect(4, -15, 7, 3);
+        } else if (staffRole === 'engineer') {
+          g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.9);
+          g.fillRect(4, -14, 5, 2);
+        } else {
+          g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.85);
+          g.fillRect(4, -16, 4, 6);
+        }
         g.fillStyle(EVIL_COLORS.STEEL_EDGE, 1);
         g.fillRect(-4, -8, 3, 8);
         g.fillRect(1, -8, 3, 8);
@@ -1051,13 +1334,14 @@ export class EnemyBaseScene extends Phaser.Scene {
         const dir: 1 | -1 = s % 2 === 0 ? 1 : -1;
         c.setScale(dir, 1);
         this.evilStaff.push({
+          role: staffRole,
           floor: fac.floor,
           x: sx,
           y: fy,
           minX,
           maxX,
           dir,
-          speed: 26 + (i % 3) * 5,
+          speed: (staffRole === 'soldier' ? 30 : 25) + (i % 3) * 4,
           bobPhase: i * 1.1 + s * 2.3,
           fleeing: false,
           visual: c,
@@ -1616,45 +1900,116 @@ export class EnemyBaseScene extends Phaser.Scene {
         g.fillCircle(ledX, ledY, 2.5);
       }
 
-      // 2. 螢幕掃描線（司令室主屏／研究室培養槽／動力爐／工場顯示器）
+      // 2. 六類設施專屬動態光效（動力核心脈衝／司令掃描雷達／工場熔爐火光／培養槽氣泡／兵營雷射警示／巨獸庫雙眼與導軌燈）
       if (f.data.type === 'command') {
-        const scrX = f.cx - 64;
-        const scrY = top + 26;
-        const scrW = 128;
-        const scrH = 40;
+        const scrX = f.cx - 38;
+        const scrY = top + 24;
+        const scrW = 76;
+        const scrH = 34;
         for (let sy = scrY + 3; sy < scrY + scrH; sy += 6) {
           g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.14);
           g.fillRect(scrX, sy, scrW, 1);
         }
         const scanY = scrY + ((this.simTimeMs * 0.045 + i * 19) % scrH);
-        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.42);
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.45);
         g.fillRect(scrX, scanY, scrW, 2);
         const angle = this.simTimeMs * 0.003;
-        g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.8);
+        g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.85);
         g.lineBetween(
           f.cx,
-          f.cy - 12,
-          f.cx + Math.cos(angle) * 16,
-          f.cy - 12 + Math.sin(angle) * 10
+          top + 41,
+          f.cx + Math.cos(angle) * 13,
+          top + 41 + Math.sin(angle) * 9
         );
-      } else if (f.data.type === 'power' || f.data.type === 'research') {
-        g.lineStyle(2, EVIL_COLORS.PURPLE_NEON, 0.35 + pulse * 0.5);
-        g.strokeCircle(f.cx, f.cy + 4, 14 + pulse * 10);
-        const scanH = f.h - 42;
-        const scanY = top + 26 + ((this.simTimeMs * 0.035 + i * 23) % Math.max(12, scanH));
-        g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.3);
-        g.fillRect(f.cx - 56, scanY, 112, 2);
+        // 指揮桌全息閃爍
+        g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.14 + pulse * 0.2);
+        g.fillTriangle(f.cx - 22, top + f.h - 28, f.cx, top + f.h - 46, f.cx + 22, top + f.h - 28);
+      } else if (f.data.type === 'power') {
+        g.lineStyle(2, EVIL_COLORS.PURPLE_NEON, 0.4 + pulse * 0.55);
+        g.strokeCircle(f.cx, f.cy + 2, 14 + pulse * 11);
+        g.fillStyle(EVIL_COLORS.MAGENTA_GLOW, 0.22 + pulse * 0.28);
+        g.fillRect(f.cx - 12, top + 28, 24, f.h - 44);
+      } else if (f.data.type === 'research') {
+        // 培養槽上升氣泡與生物掃描線
+        for (let tank = -1; tank <= 1; tank += 1) {
+          const tx = f.cx + tank * 52;
+          const by = top + f.h - 24 - ((this.simTimeMs * 0.03 + (tank + 2) * 17) % (f.h - 56));
+          g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.55);
+          g.fillCircle(tx - 5 + ((tank + 1) % 2) * 8, by, 2);
+        }
+        const scanH = f.h - 48;
+        const scanY = top + 29 + ((this.simTimeMs * 0.032 + i * 23) % Math.max(12, scanH));
+        g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.34);
+        g.fillRect(f.cx - 66, scanY, 132, 2);
       } else if (f.data.type === 'factory') {
-        const glowAlpha = 0.25 + pulse * 0.35;
+        const glowAlpha = 0.25 + pulse * 0.4;
         g.fillStyle(PALETTE_HEX.AMBER_ORANGE, glowAlpha);
-        g.fillRect(f.cx - 62, f.cy - 2, 28, 34);
+        g.fillRect(f.cx - 68, f.cy + 4, 30, 32);
+        // 機械臂電焊火花
+        if (Math.sin(this.simTimeMs * 0.02 + i) > 0.65) {
+          g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.9);
+          g.fillCircle(f.cx + 30, f.cy + 14, 3.5);
+        }
+      } else if (f.data.type === 'security') {
+        const laserSweep = Math.sin(this.simTimeMs * 0.008 + i) * 14;
+        g.lineStyle(1.5, EVIL_COLORS.CRIMSON_NEON, 0.45 + pulse * 0.45);
+        g.lineBetween(f.cx - 28, f.cy + laserSweep, f.cx + 28, f.cy - laserSweep);
+      } else {
+        // 巨獸格納庫：巨獸紅眼發光＋發射軌導引燈
+        g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.55 + pulse * 0.45);
+        g.fillRect(f.cx - 12, f.cy - 18, 7, 4);
+        g.fillRect(f.cx + 5, f.cy - 18, 7, 4);
+        const railY = top + f.h - 14 - ((this.simTimeMs * 0.05) % (f.h - 34));
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.85);
+        g.fillRect(f.cx - 65, railY, 6, 4);
+        g.fillRect(f.cx + 59, railY, 6, 4);
       }
 
-      // 3. 受損房間冒煙（hp < 70%）與起火火星（hp < 35%）
-      if (emitSmokeNow && hpRatio < 0.7) {
-        this.spawnEvilRoomSmoke(f.cx, f.cy - 8, false);
-        if (hpRatio < 0.35) {
-          this.spawnEvilRoomSmoke(f.cx, f.cy + 4, true);
+      // 3. 房間受損分級視覺（與我方基地一致：輕損火花 <85%、中損冒煙 <65%、重損起火 <35%）
+      if (hpRatio < 0.85) {
+        // 輕損：間歇電火花
+        const sparkTick = Math.sin(this.simTimeMs * 0.025 + i * 2.7);
+        if (sparkTick > 0.55) {
+          const sx = f.cx + Math.cos(i * 1.9 + this.simTimeMs * 0.004) * (f.w * 0.28);
+          const sy = f.cy - 10 + Math.sin(i * 2.3) * 18;
+          g.lineStyle(1.5, PALETTE_HEX.GOLD_BRIGHT, 0.95);
+          g.lineBetween(sx - 6, sy - 4, sx + 4, sy + 5);
+          g.lineBetween(sx + 5, sy - 5, sx - 4, sy + 4);
+          g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.9);
+          g.fillCircle(sx, sy, 2.5);
+        }
+      }
+      if (hpRatio < 0.65) {
+        // 中損：暗色裂紋＋持續冒煙
+        g.lineStyle(1.5, 0x09060d, 0.85);
+        g.lineBetween(f.cx - 34, top + 18, f.cx - 12, f.cy + 4);
+        g.lineBetween(f.cx - 12, f.cy + 4, f.cx - 22, f.cy + 28);
+        if (emitSmokeNow) {
+          this.spawnEvilRoomSmoke(f.cx, f.cy - 10, false);
+        }
+      }
+      if (hpRatio < 0.35) {
+        // 重損：紅色警報閃光＋底部／結構明火＋飛濺火星
+        g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.08 + pulse * 0.14);
+        g.fillRect(left + 2, top + 2, f.w - 4, f.h - 4);
+        const flameH = 12 + pulse * 10;
+        g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.78);
+        g.fillTriangle(f.cx - 38, top + f.h - 6, f.cx - 28, top + f.h - 6 - flameH, f.cx - 18, top + f.h - 6);
+        g.fillTriangle(f.cx + 14, top + f.h - 6, f.cx + 26, top + f.h - 6 - flameH * 1.1, f.cx + 38, top + f.h - 6);
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.85);
+        g.fillTriangle(f.cx - 33, top + f.h - 6, f.cx - 28, top + f.h - 6 - flameH * 0.55, f.cx - 23, top + f.h - 6);
+        if (emitSmokeNow) {
+          this.spawnEvilRoomSmoke(f.cx, f.cy + 6, true);
+        }
+      }
+    }
+
+    // 已摧毀瓦礫暗房亦間歇飄出餘煙
+    if (emitSmokeNow) {
+      for (let i = 0; i < this.facilities.length; i += 1) {
+        const f = this.facilities[i]!;
+        if (!f.intact && (f.destroyedNow || f.data.destroyed)) {
+          this.spawnEvilRoomSmoke(f.cx, f.cy + 8, false);
         }
       }
     }
