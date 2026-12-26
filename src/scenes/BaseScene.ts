@@ -207,6 +207,10 @@ import { ECONOMY_LIMITS, EconomySystem } from '../systems/economy';
 import { ENEMY_UNIT_COSTS, EnemyAISystem, MissionClearScore } from '../systems/enemyAI';
 import {
   FacilitySystem,
+  getSurfaceFacilityAllowedZone,
+  getSurfaceSlotZone,
+  getSurfaceZoneLabel,
+  isSurfaceFacilityAllowedInSlot,
   MAX_SURFACE_FACILITIES,
   MAX_TURRETS,
 } from '../systems/facilitySystem';
@@ -618,6 +622,28 @@ const SENTAI_SORTIE_AMMO_COST = 5;
 const SUPPORT_JET_FUNDS_COST = 300;
 const SUPPORT_JET_AMMO_COST = 4;
 const HANGAR_LOCK_REASON = '需要格納庫＋發射井';
+const SUPPORT_JET_HANGAR_LOCK_REASON = '需要小型格納庫';
+
+/**
+ * 視覺顯示尺寸集中常數表（只控視覺 displaySize／scale／offset，不影響玩法判定半徑）：
+ * 層級比例：基地人員(42) < 敵兵(46高) < 英雄(56/66) < 砲台(68) <= 地上設施(76) < 支援戰機(150x56) ≈ 巨機(152) / 五機巨機部件(152–208)
+ */
+const VISUAL_SCALE_CONSTANTS = {
+  AMBIENT_STAFF_SIZE: 42,
+  AMBIENT_STAFF_FALLBACK_SCALE: 1.25,
+  HERO_STANDARD_SIZE: 56,
+  HERO_BULKY_SIZE: 66,
+  TURRET_SIZE: 68,
+  SURFACE_FACILITY_SIZE: 76,
+  SURFACE_ENTRANCE_W: 108,
+  SURFACE_ENTRANCE_H: 92,
+  SUPPORT_JET_ART_W: 150,
+  SUPPORT_JET_ART_H: 46,
+  SUPPORT_JET_W: 150,
+  SUPPORT_JET_H: 56,
+  SUPPORT_JET_FALLBACK_SCALE: 1.85,
+  GIANT_PRIMARY_SIZE: 152,
+} as const;
 
 export type ProjectileKind = 'missile' | 'scatter' | 'homing' | 'beam' | 'orb' | 'tracer';
 
@@ -804,6 +830,7 @@ const SURFACE_SHORT_LABEL: Record<SurfaceFacilityId, string> = {
   hospital: '醫院',
   broadcast: '放送',
   onsen: '溫泉',
+  hotel: '旅館',
 };
 
 const TURRET_SHORT_LABEL: Record<TurretId, string> = {
@@ -1032,6 +1059,9 @@ export class BaseScene extends Phaser.Scene {
   private onboardingWorldHighlight: Phaser.GameObjects.Graphics | null = null;
   private turretFireCooldowns: number[] = [];
   private turretSprites: Array<{ img: Phaser.GameObjects.Image; baseX: number } | null> = [];
+  private pendingSurfaceBuildType: SurfaceFacilityId | null = null;
+  private surfaceDemolishMode = false;
+  private surfacePlacementOverlay: Phaser.GameObjects.Container | null = null;
   // 原作演出強化層狀態（純視覺，戰鬥結束與場景 SHUTDOWN 統一清理）
   private surfaceFacilityVisuals: Array<{
     key: string;
@@ -1772,6 +1802,7 @@ export class BaseScene extends Phaser.Scene {
 
     this.staffLayer = this.add.container(0, 0);
     this.staffLayer.setDepth(4600);
+    this.staffLayer.setAlpha(1);
     ensureCleanRosterSheets(this.textures);
     this.spawnAmbientStaff();
 
@@ -2281,6 +2312,7 @@ export class BaseScene extends Phaser.Scene {
       rawBase += facilityRev;
 
       if (s.type === 'dept_store') retailDemandUnits += 8 * lvlMult;
+      else if (s.type === 'hotel') retailDemandUnits += 7 * lvlMult;
       else if (s.type === 'onsen') retailDemandUnits += 6 * lvlMult;
       else if (s.type === 'hospital') retailDemandUnits += 4 * lvlMult;
       else if (s.type === 'broadcast') retailDemandUnits += 3 * lvlMult;
@@ -3483,6 +3515,7 @@ export class BaseScene extends Phaser.Scene {
 
   private readonly onHudRequest = (): void => this.emitHudState();
   private readonly onToolSelect = (tool: BaseToolMode): void => {
+    this.cancelSurfaceMode(true);
     this.currentTool = tool;
     audioSystem.playSfx('click');
     this.emitHudState();
@@ -3528,15 +3561,40 @@ export class BaseScene extends Phaser.Scene {
     });
     this.emitHudState();
   };
-  private readonly onBuildFarm = (): void => {
-    const res = this.economySystem.buildFarm();
-    if (res.ok) {
-      this.applyHeroTechCostRebate(-ECONOMY_LIMITS.FARM_COST);
-      audioSystem.playSfx('build');
-      this.rebuildSurfaceVisuals();
+  private getTotalSurfaceCount(): number {
+    return (
+      this.facilitySystem.surface.length +
+      this.economySystem.state.farmCount +
+      this.economySystem.state.farmQueue.length
+    );
+  }
+
+  private cancelSurfaceMode(silent = false): void {
+    const wasActive = this.pendingSurfaceBuildType !== null || this.surfaceDemolishMode;
+    this.pendingSurfaceBuildType = null;
+    this.surfaceDemolishMode = false;
+    if (this.surfacePlacementOverlay) {
+      this.surfacePlacementOverlay.removeAll(true);
+      this.surfacePlacementOverlay.setVisible(false);
     }
-    this.lastMessage = res.message;
-    this.emitHudState();
+    if (wasActive && !silent) {
+      this.lastMessage = '已取消地上設施放置／拆除模式。';
+      audioSystem.playSfx('click');
+      this.emitHudState();
+    }
+  }
+
+  private focusCameraOnSurfaceSlots(): void {
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const leftSlotStart = centerTx - 11;
+    const focusX = this.mapOriginX + (leftSlotStart + MAX_SURFACE_FACILITIES * 0.5) * tw;
+    const focusY = this.getSurfaceGroundY() - 36;
+    this.focusCameraSmooth(focusX, focusY, undefined, 'none', 0);
+  }
+
+  private readonly onBuildFarm = (): void => {
+    this.onBuildSurface('farm');
   };
   private readonly onCycleFood = (): void => {
     const res = this.economySystem.cycleFoodRecipe();
@@ -3544,26 +3602,51 @@ export class BaseScene extends Phaser.Scene {
     this.emitHudState();
   };
   private readonly onBuildSurface = (id: SurfaceFacilityId): void => {
-    if (id === 'farm') {
-      this.onBuildFarm();
+    if (this.economySystem.state.bankrupt || this.enemyAISystem.state.missionCleared) return;
+    const def = SURFACE_FACILITIES[id];
+    if (this.missionId < def.minMission) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = `【${def.name}】需於第 ${def.minMission} 關起先會解鎖！`;
+      this.emitHudState();
       return;
     }
-    const res = this.facilitySystem.buildSurface(id, this.missionId, this.economySystem.state.funds);
-    if (res.ok) {
-      if (res.fundsDelta) {
-        this.economySystem.addFunds(res.fundsDelta);
-        this.applyHeroTechCostRebate(res.fundsDelta);
-      }
-      audioSystem.playSfx('build');
-      this.rebuildSurfaceVisuals();
+    if (this.getTotalSurfaceCount() >= MAX_SURFACE_FACILITIES) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = `地上偽裝設施已達上限（${MAX_SURFACE_FACILITIES} 座）。`;
+      this.emitHudState();
+      return;
     }
-    this.lastMessage = res.message;
+    const cost = id === 'farm' ? ECONOMY_LIMITS.FARM_COST : def.cost;
+    if (this.economySystem.state.funds < cost) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = `資金不足：建造【${def.name}】需要 ${cost.toLocaleString()} 萬元。`;
+      this.emitHudState();
+      return;
+    }
+
+    // 進入互動放置模式：未點地面空位前唔扣費，ESC 或右鍵可取消
+    this.pendingSurfaceBuildType = id;
+    this.surfaceDemolishMode = false;
+    const allowedZone = getSurfaceFacilityAllowedZone(id);
+    this.lastMessage = `📍 放置模式：請點擊地面高亮空位建造【${def.name}】（${getSurfaceZoneLabel(allowedZone)}，ESC／右鍵取消）`;
+    audioSystem.playSfx('click');
+    this.focusCameraOnSurfaceSlots();
+    this.refreshSurfacePlacementOverlay();
     this.emitHudState();
   };
   private readonly onDemolishSurface = (): void => {
-    const res = this.facilitySystem.demolishLastSurface();
-    if (res.ok) this.rebuildSurfaceVisuals();
-    this.lastMessage = res.message;
+    if (this.getTotalSurfaceCount() <= 0) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = '目前沒有地上偽裝設施可以拆除。';
+      this.emitHudState();
+      return;
+    }
+    this.pendingSurfaceBuildType = null;
+    this.surfaceDemolishMode = true;
+    this.lastMessage = '🗑 拆除模式：請點擊地面上要拆除嘅指定設施（ESC／右鍵取消）。';
+    audioSystem.playSfx('click');
+    this.focusCameraOnSurfaceSlots();
+    this.refreshSurfacePlacementOverlay();
     this.emitHudState();
   };
   private readonly onBuildTurret = (id: TurretId): void => {
@@ -3937,6 +4020,9 @@ export class BaseScene extends Phaser.Scene {
     } catch {
       // 忽略瀏覽器儲存限制
     }
+    if (this.roomVisualLayer) {
+      this.rebuildRoomVisuals();
+    }
   }
 
   private isHangarOperational(): boolean {
@@ -4086,8 +4172,16 @@ export class BaseScene extends Phaser.Scene {
 
     const sentaiLockReason = !hangarReady ? HANGAR_LOCK_REASON : sentaiResourceLock;
     const sentaiLocked = sentaiLockReason !== undefined;
-    const jetAvailable = this.textures.exists('hero-jet-sheet') || this.textures.exists('hero-jet');
-    const jetLocked = !jetAvailable || jetResourceLock !== undefined;
+    const jetAvailable =
+      this.textures.exists('support-jet-art') ||
+      this.textures.exists('hero-jet-sheet') ||
+      this.textures.exists('hero-jet');
+    const jetLockReason = !jetAvailable
+      ? '戰機未整備'
+      : !hangarReady
+        ? SUPPORT_JET_HANGAR_LOCK_REASON
+        : jetResourceLock;
+    const jetLocked = jetLockReason !== undefined;
 
     // 2. R1/R2 英雄（跟現有 squad / 出擊池邏輯一致，並顯示目前血量%與重傷提示）
     const facEffForMedical = this.getFacilityEfficiencies();
@@ -4283,7 +4377,7 @@ export class BaseScene extends Phaser.Scene {
         fundsCost: SUPPORT_JET_FUNDS_COST,
         ammoCost: SUPPORT_JET_AMMO_COST,
         locked: jetLocked,
-        lockReason: !jetAvailable ? '戰機未整備' : jetResourceLock,
+        lockReason: jetLockReason,
       },
       initialSelection,
       difficulty: this.difficulty,
@@ -4348,6 +4442,7 @@ export class BaseScene extends Phaser.Scene {
     }
     let validJet = false;
     if (
+      hangarReady &&
       Boolean(selection.includeSupportJet) &&
       remFunds >= SUPPORT_JET_FUNDS_COST &&
       remAmmo >= SUPPORT_JET_AMMO_COST
@@ -5535,6 +5630,39 @@ export class BaseScene extends Phaser.Scene {
     return { key: `struct-${structure}`, flipX: false };
   }
 
+  /**
+   * 保持原圖（或子影格）長寬比，以 cover 模式等比縮放並置中裁切填滿指定矩形（不拉長不壓扁）。
+   */
+  private applyCoverCropToImage(
+    img: Phaser.GameObjects.Image,
+    targetW: number,
+    targetH: number,
+    verticalAlign: 'center' | 'bottom' | 'top' = 'center'
+  ): void {
+    img.setCrop();
+    const srcW = Math.max(1, img.frame?.width ?? img.width);
+    const srcH = Math.max(1, img.frame?.height ?? img.height);
+    const scale = Math.max(targetW / srcW, targetH / srcH);
+    const cropW = Math.min(srcW, targetW / scale);
+    const cropH = Math.min(srcH, targetH / scale);
+    const cropX = Math.max(0, (srcW - cropW) * 0.5);
+    const cropY =
+      verticalAlign === 'top'
+        ? 0
+        : verticalAlign === 'bottom'
+          ? Math.max(0, srcH - cropH)
+          : Math.max(0, (srcH - cropH) * 0.5);
+
+    img.setScale(scale, scale);
+    img.setCrop(cropX, cropY, cropW, cropH);
+
+    if (verticalAlign !== 'center') {
+      const croppedCenterY = cropY + cropH * 0.5;
+      const frameCenterY = srcH * 0.5;
+      img.y += (frameCenterY - croppedCenterY) * scale;
+    }
+  }
+
   private applyStructureSpriteVisual(
     sprite: Phaser.GameObjects.Image,
     structure: StructureType,
@@ -5542,16 +5670,26 @@ export class BaseScene extends Phaser.Scene {
     ty: number
   ): void {
     const spec = this.resolveStructureVisual(structure, tx, ty);
+    sprite.setCrop();
     if (spec.frame !== undefined) {
       sprite.setTexture(spec.key, spec.frame);
     } else {
       sprite.setTexture(spec.key);
     }
     sprite.setFlipX(spec.flipX);
-    sprite.setDisplaySize(
-      GAME_CONSTANTS.CROSS_TILE_WIDTH,
-      GAME_CONSTANTS.CROSS_TILE_HEIGHT
-    );
+    if (structure === 'elevator') {
+      // 電梯井以原圖／子影格等比 cover 裁切填滿每格，避免 240x432 或子影格非等比拉長，並保持垂直接縫對齊
+      this.applyCoverCropToImage(
+        sprite,
+        GAME_CONSTANTS.CROSS_TILE_WIDTH,
+        GAME_CONSTANTS.CROSS_TILE_HEIGHT
+      );
+    } else {
+      sprite.setDisplaySize(
+        GAME_CONSTANTS.CROSS_TILE_WIDTH,
+        GAME_CONSTANTS.CROSS_TILE_HEIGHT
+      );
+    }
   }
 
   private rebuildExcavationEdgeShadows(): void {
@@ -5935,8 +6073,325 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private resolveSurfaceSlotAssignments(): Map<
+    number,
+    {
+      key: string;
+      kind: 'facility' | 'farm' | 'farm_queue';
+      facilityId?: number;
+      type: SurfaceFacilityId;
+      constructing: boolean;
+    }
+  > {
+    const slotMap = new Map<
+      number,
+      {
+        key: string;
+        kind: 'facility' | 'farm' | 'farm_queue';
+        facilityId?: number;
+        type: SurfaceFacilityId;
+        constructing: boolean;
+      }
+    >();
+
+    const pickFreeSlot = (type: SurfaceFacilityId): number | null => {
+      for (let s = 0; s < MAX_SURFACE_FACILITIES; s += 1) {
+        if (!slotMap.has(s) && isSurfaceFacilityAllowedInSlot(type, s)) return s;
+      }
+      for (let s = 0; s < MAX_SURFACE_FACILITIES; s += 1) {
+        if (!slotMap.has(s)) return s;
+      }
+      return null;
+    };
+
+    // 1. 先安放已有明確 slot 記錄嘅設施（新存檔與互動放置）
+    const unslottedFacilities: typeof this.facilitySystem.surface = [];
+    for (const s of this.facilitySystem.surface) {
+      if (
+        typeof s.slot === 'number' &&
+        s.slot >= 0 &&
+        s.slot < MAX_SURFACE_FACILITIES &&
+        !slotMap.has(s.slot)
+      ) {
+        slotMap.set(s.slot, {
+          key: `surf-${s.id}`,
+          kind: 'facility',
+          facilityId: s.id,
+          type: s.type,
+          constructing: false,
+        });
+      } else {
+        unslottedFacilities.push(s);
+      }
+    }
+
+    // 2. 已完工農田（優先使用 farmSlots，舊存檔冇記錄就按順序補位）
+    const savedFarmSlots = Array.isArray(this.economySystem.state.farmSlots)
+      ? this.economySystem.state.farmSlots
+      : [];
+    let placedFarms = 0;
+    for (let i = 0; i < this.economySystem.state.farmCount; i += 1) {
+      const explicitSlot = savedFarmSlots[i];
+      if (
+        typeof explicitSlot === 'number' &&
+        explicitSlot >= 0 &&
+        explicitSlot < MAX_SURFACE_FACILITIES &&
+        !slotMap.has(explicitSlot)
+      ) {
+        slotMap.set(explicitSlot, {
+          key: `farm-${explicitSlot}`,
+          kind: 'farm',
+          type: 'farm',
+          constructing: false,
+        });
+        placedFarms += 1;
+      }
+    }
+
+    // 3. 建造中農田（優先使用 item.slot）
+    const unslottedFarmQueue: number[] = [];
+    for (let i = 0; i < this.economySystem.state.farmQueue.length; i += 1) {
+      const q = this.economySystem.state.farmQueue[i]!;
+      if (
+        typeof q.slot === 'number' &&
+        q.slot >= 0 &&
+        q.slot < MAX_SURFACE_FACILITIES &&
+        !slotMap.has(q.slot)
+      ) {
+        slotMap.set(q.slot, {
+          key: `farm-q-${q.id}`,
+          kind: 'farm_queue',
+          type: 'farm',
+          constructing: true,
+        });
+      } else {
+        unslottedFarmQueue.push(i);
+      }
+    }
+
+    // 4. 舊存檔補位：未記錄 slot 嘅設施與農田依區域優先、再依序分配空位
+    for (const s of unslottedFacilities) {
+      const free = pickFreeSlot(s.type);
+      if (free === null) break;
+      s.slot = free;
+      slotMap.set(free, {
+        key: `surf-${s.id}`,
+        kind: 'facility',
+        facilityId: s.id,
+        type: s.type,
+        constructing: false,
+      });
+    }
+    while (placedFarms < this.economySystem.state.farmCount) {
+      const free = pickFreeSlot('farm');
+      if (free === null) break;
+      if (!Array.isArray(this.economySystem.state.farmSlots)) {
+        this.economySystem.state.farmSlots = [];
+      }
+      this.economySystem.state.farmSlots.push(free);
+      slotMap.set(free, {
+        key: `farm-${free}`,
+        kind: 'farm',
+        type: 'farm',
+        constructing: false,
+      });
+      placedFarms += 1;
+    }
+    for (const qi of unslottedFarmQueue) {
+      const q = this.economySystem.state.farmQueue[qi]!;
+      const free = pickFreeSlot('farm');
+      if (free === null) break;
+      q.slot = free;
+      slotMap.set(free, {
+        key: `farm-q-${q.id}`,
+        kind: 'farm_queue',
+        type: 'farm',
+        constructing: true,
+      });
+    }
+
+    return slotMap;
+  }
+
+  private pointerToSurfaceSlot(pointer: Phaser.Input.Pointer): number | null {
+    const cam = this.cameras.main;
+    const worldPt = cam.getWorldPoint(pointer.x, pointer.y);
+    const groundY = this.getSurfaceGroundY();
+    if (worldPt.y < this.mapOriginY || worldPt.y > groundY + 26) return null;
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const leftSlotStart = centerTx - 11;
+    const slot = Math.floor((worldPt.x - (this.mapOriginX + leftSlotStart * tw)) / tw);
+    if (slot < 0 || slot >= MAX_SURFACE_FACILITIES) return null;
+    return slot;
+  }
+
+  private tryPlaceSurfaceAtSlot(slot: number): void {
+    const type = this.pendingSurfaceBuildType;
+    if (!type) return;
+
+    const def = SURFACE_FACILITIES[type];
+    const slotMap = this.resolveSurfaceSlotAssignments();
+    if (slotMap.has(slot)) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = '🚫 該地面空位已有建築，請點擊其他高亮空位（ESC／右鍵取消）。';
+      this.emitHudState();
+      return;
+    }
+    if (!isSurfaceFacilityAllowedInSlot(type, slot)) {
+      audioSystem.playSfx('alert');
+      const allowedLabel = getSurfaceZoneLabel(getSurfaceFacilityAllowedZone(type));
+      const slotLabel = getSurfaceZoneLabel(getSurfaceSlotZone(slot));
+      this.lastMessage = `🚫 【${def.name}】只可建於${allowedLabel}，此格屬${slotLabel}！`;
+      this.emitHudState();
+      return;
+    }
+
+    if (type === 'farm') {
+      const res = this.economySystem.buildFarm(slot);
+      if (res.ok) {
+        this.applyHeroTechCostRebate(-ECONOMY_LIMITS.FARM_COST);
+        audioSystem.playSfx('build');
+        this.pendingSurfaceBuildType = null;
+        this.rebuildSurfaceVisuals();
+      } else {
+        audioSystem.playSfx('alert');
+      }
+      this.lastMessage = res.message;
+      this.emitHudState();
+      return;
+    }
+
+    const res = this.facilitySystem.buildSurface(
+      type,
+      this.missionId,
+      this.economySystem.state.funds,
+      slot
+    );
+    if (res.ok) {
+      if (res.fundsDelta) {
+        this.economySystem.addFunds(res.fundsDelta);
+        this.applyHeroTechCostRebate(res.fundsDelta);
+      }
+      audioSystem.playSfx('build');
+      this.pendingSurfaceBuildType = null;
+      this.rebuildSurfaceVisuals();
+    } else {
+      audioSystem.playSfx('alert');
+    }
+    this.lastMessage = res.message;
+    this.emitHudState();
+  }
+
+  private tryDemolishSurfaceAtSlot(slot: number): void {
+    const slotMap = this.resolveSurfaceSlotAssignments();
+    const target = slotMap.get(slot);
+    if (!target) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = '該位置沒有地上偽裝設施，請點擊標紅嘅建築（ESC／右鍵取消）。';
+      this.emitHudState();
+      return;
+    }
+
+    let res: { ok: boolean; message: string };
+    if (target.kind === 'facility' && target.facilityId !== undefined) {
+      res = this.facilitySystem.demolishSurfaceById(target.facilityId);
+    } else {
+      res = this.economySystem.demolishFarmAtSlot(slot);
+    }
+
+    if (res.ok) {
+      audioSystem.playSfx('click');
+      this.surfaceDemolishMode = false;
+      this.rebuildSurfaceVisuals();
+    } else {
+      audioSystem.playSfx('alert');
+    }
+    this.lastMessage = res.message;
+    this.emitHudState();
+  }
+
+  private refreshSurfacePlacementOverlay(): void {
+    if (!this.surfacePlacementOverlay) {
+      this.surfacePlacementOverlay = this.add.container(0, 0).setDepth(3620);
+    }
+    this.surfacePlacementOverlay.removeAll(true);
+
+    const buildType = this.pendingSurfaceBuildType;
+    const isDemolish = this.surfaceDemolishMode;
+    if (!buildType && !isDemolish) {
+      this.surfacePlacementOverlay.setVisible(false);
+      return;
+    }
+
+    this.surfacePlacementOverlay.setVisible(true);
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const groundY = this.getSurfaceGroundY();
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const leftSlotStart = centerTx - 11;
+    const slotMap = this.resolveSurfaceSlotAssignments();
+
+    for (let slot = 0; slot < MAX_SURFACE_FACILITIES; slot += 1) {
+      const cx = ox + (leftSlotStart + slot) * tw + tw / 2;
+      const occupied = slotMap.get(slot);
+      const boxH = 74;
+      const boxY = groundY - boxH / 2 + 2;
+
+      if (buildType) {
+        if (occupied) {
+          const busyBox = this.add
+            .rectangle(cx, boxY, tw - 4, boxH, PALETTE_HEX.VOID_BLACK, 0.22)
+            .setOrigin(0.5, 0.5)
+            .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.5);
+          this.surfacePlacementOverlay.add(busyBox);
+          continue;
+        }
+        const allowed = isSurfaceFacilityAllowedInSlot(buildType, slot);
+        const boxColor = allowed ? PALETTE_HEX.EMERALD_GREEN : PALETTE_HEX.CRIMSON_RED;
+        const fillAlpha = allowed ? 0.28 : 0.14;
+        const rect = this.add
+          .rectangle(cx, boxY, tw - 4, boxH, boxColor, fillAlpha)
+          .setOrigin(0.5, 0.5)
+          .setStrokeStyle(2, boxColor, allowed ? 0.95 : 0.65);
+        const tagText = allowed ? `+ ${SURFACE_SHORT_LABEL[buildType]}` : '區域不符';
+        const lbl = this.add
+          .text(cx, boxY, tagText, {
+            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+            fontSize: allowed ? '10px' : '8px',
+            fontStyle: 'bold',
+            color: allowed ? PALETTE.PURE_WHITE : PALETTE.SILVER_MIST,
+            backgroundColor: allowed ? 'rgba(14, 52, 30, 0.84)' : 'rgba(42, 14, 18, 0.72)',
+            padding: { x: 3, y: 1 },
+          })
+          .setOrigin(0.5, 0.5)
+          .setResolution(2);
+        this.surfacePlacementOverlay.add([rect, lbl]);
+      } else if (isDemolish && occupied) {
+        const rect = this.add
+          .rectangle(cx, boxY, tw - 4, boxH, PALETTE_HEX.CRIMSON_RED, 0.28)
+          .setOrigin(0.5, 0.5)
+          .setStrokeStyle(2, PALETTE_HEX.CRIMSON_RED, 0.96);
+        const lbl = this.add
+          .text(cx, boxY - 8, `拆除\n${SURFACE_SHORT_LABEL[occupied.type]}`, {
+            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+            fontSize: '10px',
+            fontStyle: 'bold',
+            align: 'center',
+            color: PALETTE.PURE_WHITE,
+            backgroundColor: 'rgba(68, 12, 18, 0.88)',
+            padding: { x: 3, y: 1 },
+          })
+          .setOrigin(0.5, 0.5)
+          .setResolution(2);
+        this.surfacePlacementOverlay.add([rect, lbl]);
+      }
+    }
+  }
+
   /**
-   * 渲染地面帶設施（百貨店／農田／醫院／放送局／溫泉）＋砲台（5 種）＋未建空地裝飾
+   * 渲染地面帶設施（百貨店／農田／醫院／放送局／溫泉／旅館）＋砲台（5 種）＋未建空地裝飾
    */
   private rebuildSurfaceVisuals(): void {
     this.clearSurfaceDisguiseOverlays();
@@ -5947,39 +6402,47 @@ export class BaseScene extends Phaser.Scene {
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
     const groundY = this.getSurfaceGroundY();
-
-    // 組合所有地上偽裝設施（FacilitySystem.surface + EconomySystem 農田／建造中農田）
-    const surfaceEntries: Array<{ key: string; type: SurfaceFacilityId; constructing: boolean }> = [];
-    for (const s of this.facilitySystem.surface) {
-      surfaceEntries.push({ key: `surf-${s.id}`, type: s.type, constructing: false });
-    }
-    for (let i = 0; i < this.economySystem.state.farmCount; i += 1) {
-      surfaceEntries.push({ key: `farm-${i}`, type: 'farm', constructing: false });
-    }
-    for (let i = 0; i < this.economySystem.state.farmQueue.length; i += 1) {
-      surfaceEntries.push({ key: `farm-q-${i}`, type: 'farm', constructing: true });
-    }
+    const slotMap = this.resolveSurfaceSlotAssignments();
 
     this.lastFarmVisualSig =
       this.economySystem.state.farmCount * 100 +
       this.economySystem.state.farmQueue.length;
 
-    // 寬闊地面：左區 10 個地上設施位 + 中央秘密入口 + 右區 10 個砲台位（已移除前景樹／街燈卡通裝飾）
+    // 寬闊地面：左／中／右區 10 個地上設施位 + 中央秘密入口 + 右區 10 個砲台位
     const centerTx = Math.floor(this.mapSystem.width / 2);
     const surfScale = 1.45;
     const leftSlotStart = centerTx - 11;
     const rightSlotStart = centerTx + 1;
 
-    // 左區 10 個地上設施位
+    // 10 個地上偽裝設施位（按實例 slot 放置）
     for (let slot = 0; slot < MAX_SURFACE_FACILITIES; slot += 1) {
       const cx = ox + (leftSlotStart + slot) * tw + tw / 2;
-      const entry = surfaceEntries[slot];
+      const entry = slotMap.get(slot);
       if (entry) {
-        const aiKey = `surf-art-${entry.type}`;
+        // hotel 圖優先用 surf-art-hotel，缺圖 fallback 至 surf-art-dept_store / surf-dept_store
+        const primaryAiKey = `surf-art-${entry.type}`;
+        const aiKey = this.textures.exists(primaryAiKey)
+          ? primaryAiKey
+          : entry.type === 'hotel' && this.textures.exists('surf-art-dept_store')
+            ? 'surf-art-dept_store'
+            : primaryAiKey;
         const hasAi = this.textures.exists(aiKey);
+        const fallbackKey =
+          entry.type === 'hotel' && !this.textures.exists('surf-hotel')
+            ? 'surf-dept_store'
+            : `surf-${entry.type}`;
         const img = hasAi
-          ? this.add.image(cx, groundY + 2, aiKey).setOrigin(0.5, 1).setDisplaySize(76, 76)
-          : this.add.image(cx, groundY, `surf-${entry.type}`).setOrigin(0.5, 1).setScale(surfScale);
+          ? this.add
+              .image(cx, groundY + 2, aiKey)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(
+                VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_SIZE,
+                VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_SIZE
+              )
+          : this.add.image(cx, groundY, fallbackKey).setOrigin(0.5, 1).setScale(surfScale);
+        if (entry.type === 'hotel') {
+          img.setTint(0xffe6c2);
+        }
         if (entry.constructing) {
           img.setAlpha(0.7);
         }
@@ -6012,7 +6475,13 @@ export class BaseScene extends Phaser.Scene {
     // 中央基地秘密入口（tx = centerTx-1..centerTx）
     const hasAiEntrance = this.textures.exists('surf-art-entrance');
     const entrance = hasAiEntrance
-      ? this.add.image(ox + centerTx * tw, groundY + 2, 'surf-art-entrance').setOrigin(0.5, 1).setDisplaySize(108, 92)
+      ? this.add
+          .image(ox + centerTx * tw, groundY + 2, 'surf-art-entrance')
+          .setOrigin(0.5, 1)
+          .setDisplaySize(
+            VISUAL_SCALE_CONSTANTS.SURFACE_ENTRANCE_W,
+            VISUAL_SCALE_CONSTANTS.SURFACE_ENTRANCE_H
+          )
       : this.add.image(ox + centerTx * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
     this.surfaceObjectLayer.add(entrance);
 
@@ -6023,9 +6492,15 @@ export class BaseScene extends Phaser.Scene {
       if (turret) {
         const aiKey = `turret-art-${turret.type}`;
         const hasAi = this.textures.exists(aiKey);
-        // 224x224 半寫實砲台圖統一以 76x76 顯示，貼合 72px 格寬與地上設施比例
+        // 半寫實砲台圖以 68x68 顯示，貼合 72px 格寬且保持細過地上設施與巨機部件
         const img = hasAi
-          ? this.add.image(cx, groundY + 2, aiKey).setOrigin(0.5, 1).setDisplaySize(76, 76)
+          ? this.add
+              .image(cx, groundY + 2, aiKey)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(
+                VISUAL_SCALE_CONSTANTS.TURRET_SIZE,
+                VISUAL_SCALE_CONSTANTS.TURRET_SIZE
+              )
           : this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
         const lbl = this.add
           .text(cx, groundY + 4, TURRET_SHORT_LABEL[turret.type], {
@@ -6044,6 +6519,7 @@ export class BaseScene extends Phaser.Scene {
         this.turretSprites[slot] = null;
       }
     }
+    this.refreshSurfacePlacementOverlay();
   }
 
   private buildCrossSectionMap(): void {
@@ -6069,17 +6545,9 @@ export class BaseScene extends Phaser.Scene {
         sprite.setDepth(1000 + ty);
         spriteRow.push(sprite);
         if (tileData && tileData.structure !== 'none') {
-          const spec = this.resolveStructureVisual(tileData.structure, tx, ty);
-          const structImg =
-            spec.frame !== undefined
-              ? this.add.image(pos.x, pos.y, spec.key, spec.frame)
-              : this.add.image(pos.x, pos.y, spec.key);
+          const structImg = this.add.image(pos.x, pos.y, 'struct-corridor');
           structImg.setOrigin(0.5, 0.5);
-          structImg.setFlipX(spec.flipX);
-          structImg.setDisplaySize(
-            GAME_CONSTANTS.CROSS_TILE_WIDTH,
-            GAME_CONSTANTS.CROSS_TILE_HEIGHT
-          );
+          this.applyStructureSpriteVisual(structImg, tileData.structure, tx, ty);
           structImg.setDepth(2000 + ty);
           structRow.push(structImg);
         } else {
@@ -6116,17 +6584,9 @@ export class BaseScene extends Phaser.Scene {
       this.applyStructureSpriteVisual(existingStruct, tileData.structure, tx, ty);
     } else {
       const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
-      const spec = this.resolveStructureVisual(tileData.structure, tx, ty);
-      const structImg =
-        spec.frame !== undefined
-          ? this.add.image(pos.x, pos.y, spec.key, spec.frame)
-          : this.add.image(pos.x, pos.y, spec.key);
+      const structImg = this.add.image(pos.x, pos.y, 'struct-corridor');
       structImg.setOrigin(0.5, 0.5);
-      structImg.setFlipX(spec.flipX);
-      structImg.setDisplaySize(
-        GAME_CONSTANTS.CROSS_TILE_WIDTH,
-        GAME_CONSTANTS.CROSS_TILE_HEIGHT
-      );
+      this.applyStructureSpriteVisual(structImg, tileData.structure, tx, ty);
       structImg.setDepth(2000 + ty);
       if (this.structureSprites[ty]) this.structureSprites[ty][tx] = structImg;
     }
@@ -6141,6 +6601,165 @@ export class BaseScene extends Phaser.Scene {
         }
       }
       this.rebuildExcavationEdgeShadows();
+    }
+  }
+
+  /**
+   * 決定指定格納庫內應顯示邊部巨機型號（giant_g01 / giant_g02 / giant_g03 / giant_g04）；
+   * 若未有任何巨機可用（建造中、未整備亦未於出擊編成選定）則回傳 null（顯示空庫）。
+   */
+  private resolveHangarDisplayGiantId(
+    room: RoomInstance,
+    hangarIndex: number
+  ): string | null {
+    if (room.status === 'constructing') return null;
+
+    const validGiantIdSet = new Set<string>(GIANT_HERO_UNITS.map((g) => g.id));
+    const saved = this.loadSavedDeploySelection(this.faction);
+    const savedGiantIds = (saved?.giantIds ?? []).filter((id) => validGiantIdSet.has(id));
+
+    const aliveWeapons = this.giantWeaponSystem.getAliveUnits();
+    if (savedGiantIds.length === 0 && aliveWeapons.length === 0) {
+      return null;
+    }
+
+    if (savedGiantIds.length > 0) {
+      return savedGiantIds[hangarIndex] ?? null;
+    }
+
+    const roomWeapons = aliveWeapons.filter((u) => u.hangarRoomId === room.id);
+    const assigned = roomWeapons[0] ?? aliveWeapons[hangarIndex];
+    if (!assigned) return null;
+
+    switch (assigned.defId) {
+      case 'gw_robot_mk1':
+        return 'giant_g01';
+      case 'gw_fighter_hawk':
+      case 'gw_vehicle_apc':
+        return 'giant_g02';
+      case 'gw_ship_radiant':
+        return 'giant_g03';
+      case 'gw_justice_titan':
+        return 'giant_g04';
+      default:
+        return 'giant_g01';
+    }
+  }
+
+  /**
+   * 格納庫中央停泊位覆蓋層：
+   * - 遮蔽房圖原本烘死嘅預設機影；
+   * - 無可用巨機時顯示空庫暗色停泊位＋「空庫」標示；
+   * - 有可用／已選巨機時，按機型（g01/g02/g03/g04）以等比縮放顯示對應巨機 sprite 企喺停泊位。
+   */
+  private renderHangarBayOverlay(
+    room: RoomInstance,
+    hangarIndex: number,
+    centerX: number,
+    centerY: number,
+    boxW: number,
+    boxH: number
+  ): void {
+    const parkedGiantId = this.resolveHangarDisplayGiantId(room, hangarIndex);
+    const bayW = Math.round(boxW * 0.72);
+    const bayH = Math.round(boxH * 0.74);
+    const bayCenterY = centerY + Math.round(boxH * 0.04);
+    const bayTopY = bayCenterY - bayH * 0.5;
+    const bayBottomY = bayCenterY + bayH * 0.5;
+    const bayLeftX = centerX - bayW * 0.5;
+
+    // 暗色停泊位底板（覆蓋 room-art-hangar 原圖剪影，建造中保持半透明不蓋走施工感）
+    const bayAlpha =
+      room.status === 'constructing'
+        ? 0.56
+        : parkedGiantId === null
+          ? 0.92
+          : 0.86;
+    const bayBg = this.add
+      .rectangle(centerX, bayCenterY, bayW, bayH, PALETTE_HEX.VOID_BLACK, bayAlpha)
+      .setOrigin(0.5, 0.5)
+      .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, room.status === 'constructing' ? 0.45 : 0.78);
+    this.roomVisualLayer.add(bayBg);
+
+    const bayGfx = this.add.graphics();
+    // 停泊位背景格紋＋底部停泊台階線
+    bayGfx.fillStyle(PALETTE_HEX.DEEP_NAVY, room.status === 'constructing' ? 0.35 : 0.55);
+    bayGfx.fillRect(bayLeftX + 2, bayTopY + 2, bayW - 4, bayH - 12);
+    bayGfx.lineStyle(1, PALETTE_HEX.SLATE_BLUE, 0.48);
+    for (let gy = bayTopY + 14; gy < bayBottomY - 12; gy += 16) {
+      bayGfx.lineBetween(bayLeftX + 3, gy, bayLeftX + bayW - 3, gy);
+    }
+    bayGfx.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.85);
+    bayGfx.fillRect(bayLeftX + 2, bayBottomY - 10, bayW - 4, 8);
+    bayGfx.lineStyle(1, PALETTE_HEX.GOLD_BRIGHT, parkedGiantId === null ? 0.55 : 0.75);
+    bayGfx.lineBetween(bayLeftX + 6, bayBottomY - 10, bayLeftX + bayW - 6, bayBottomY - 10);
+    this.roomVisualLayer.add(bayGfx);
+
+    if (parkedGiantId === null) {
+      if (room.status !== 'constructing') {
+        const emptyLbl = this.add
+          .text(centerX, bayCenterY - 4, '空庫', {
+            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: PALETTE.SILVER_MIST,
+            backgroundColor: 'rgba(13, 14, 21, 0.72)',
+            padding: { x: 5, y: 2 },
+          })
+          .setOrigin(0.5, 0.5)
+          .setAlpha(0.88)
+          .setResolution(2);
+        this.roomVisualLayer.add(emptyLbl);
+      }
+      return;
+    }
+
+    // 依巨機型號揀選現有精靈表（優先 action sheet frame0 → walk sheet frame0 → giant-robots-sheet 對應格）
+    let texKey: string | null = null;
+    let texFrame: number = 0;
+    const actionSpec = getGiantActionAnimSpec(parkedGiantId);
+    const walkSpec = getGiantWalkAnimSpec(parkedGiantId);
+    const robotSheetFrame = getGiantRobotSheetFrame(parkedGiantId);
+
+    if (actionSpec && this.textures.exists(actionSpec.sheetKey)) {
+      texKey = actionSpec.sheetKey;
+      texFrame = actionSpec.idleFrame;
+    } else if (walkSpec && this.textures.exists(walkSpec.sheetKey)) {
+      texKey = walkSpec.sheetKey;
+      texFrame = 0;
+    } else if (robotSheetFrame !== undefined && this.textures.exists(GIANT_ROBOTS_SHEET_KEY)) {
+      texKey = GIANT_ROBOTS_SHEET_KEY;
+      texFrame = robotSheetFrame;
+    }
+
+    if (texKey !== null) {
+      const mechImg = this.add
+        .image(centerX, bayBottomY - 5, texKey, texFrame)
+        .setOrigin(0.5, 1);
+      const natW = Math.max(1, mechImg.frame?.width ?? mechImg.width);
+      const natH = Math.max(1, mechImg.frame?.height ?? mechImg.height);
+      const fitScale = Math.min((bayW * 0.94) / natW, (bayH * 0.9) / natH);
+      mechImg.setScale(fitScale, fitScale);
+      if (room.status === 'unpowered') {
+        mechImg.setTint(0x6c7a91);
+        mechImg.setAlpha(0.86);
+      } else if (room.hp < room.maxHp) {
+        mechImg.setTint(0xd4b2b2);
+      }
+      this.roomVisualLayer.add(mechImg);
+
+      const codeTag = parkedGiantId.replace('giant_', '').toUpperCase();
+      const modelLbl = this.add
+        .text(bayLeftX + bayW - 3, bayBottomY - 2, codeTag, {
+          fontFamily: 'monospace',
+          fontSize: '8px',
+          color: PALETTE.GOLD_BRIGHT,
+          backgroundColor: 'rgba(11, 16, 32, 0.78)',
+          padding: { x: 2, y: 0 },
+        })
+        .setOrigin(1, 1)
+        .setResolution(2);
+      this.roomVisualLayer.add(modelLbl);
     }
   }
 
@@ -6185,6 +6804,7 @@ export class BaseScene extends Phaser.Scene {
       this.roomVisualLayer.add(trapLbl);
     }
 
+    let hangarOrdinal = 0;
     for (const room of this.roomSystem.rooms) {
       const artKey = `room-art-${room.type}`;
       const useAiArt = AI_ART_ROOMS.has(room.type) && this.textures.exists(artKey);
@@ -6216,7 +6836,7 @@ export class BaseScene extends Phaser.Scene {
                 ? this.add.image(centerX, shaftY, shaftTexKey, shaftFrame)
                 : this.add.image(centerX, shaftY, shaftTexKey);
             shaftImg.setOrigin(0.5, 0.5);
-            shaftImg.setDisplaySize(boxW, th);
+            this.applyCoverCropToImage(shaftImg, boxW, th);
             this.roomVisualLayer.add(shaftImg);
           }
           if (room.ty > 0) {
@@ -6251,7 +6871,8 @@ export class BaseScene extends Phaser.Scene {
           img = this.add.image(centerX, centerY, painterlyKey);
         }
         img.setOrigin(0.5, 0.5);
-        img.setDisplaySize(boxW, boxH);
+        // 全部房間圖統一保持原圖長寬比 cover 裁切填滿房格（不拉長不壓扁，command wide-3x1 影格保持）
+        this.applyCoverCropToImage(img, boxW, boxH);
 
         // 停電／建造中／受損視覺狀態回饋（不破壞原有覆蓋層）
         if (room.status === 'constructing') {
@@ -6264,6 +6885,11 @@ export class BaseScene extends Phaser.Scene {
           img.setTint(0xd4b2b2);
         }
         this.roomVisualLayer.add(img);
+
+        if (room.type === 'hangar') {
+          this.renderHangarBayOverlay(room, hangarOrdinal, centerX, centerY, boxW, boxH);
+          hangarOrdinal += 1;
+        }
 
         // 深暗外框陰影＋細鋼構邊線，令房間由深沉泥層中清晰跳出並與相鄰走廊銜接
         const shadowFrame = this.add.rectangle(centerX, centerY, boxW + 2, boxH + 2);
@@ -6632,11 +7258,16 @@ export class BaseScene extends Phaser.Scene {
         ? this.add
             .sprite(x, floorY, spriteTexKey, visual.frame)
             .setOrigin(0.5, 1)
-            .setDisplaySize(46, 46)
+            .setDisplaySize(
+              VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE,
+              VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE
+            )
+            .setAlpha(1)
         : this.add
             .sprite(x, floorY, spriteTexKey, visual.frame)
             .setOrigin(0.5, 1)
-            .setScale(1.35);
+            .setScale(VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_FALLBACK_SCALE)
+            .setAlpha(1);
 
     if (this.anims.exists(walkAnimKey)) {
       spr.play(walkAnimKey);
@@ -7111,6 +7742,7 @@ export class BaseScene extends Phaser.Scene {
         .setScale(1.4);
     }
 
+    spr.setAlpha(1);
     this.applyFactionOutlineGlow(spr, 'ally', false);
     this.staffLayer.add([shadow, spr]);
     const agent: AmbientStaffAgent = {
@@ -8028,6 +8660,7 @@ export class BaseScene extends Phaser.Scene {
     for (const st of this.ambientStaff) {
       st.hp = st.maxHp;
       st.sprite.clearTint();
+      st.sprite.setAlpha(1);
       if (!this.liveBattleActive) {
         st.sprite.setVisible(true);
         st.shadow.setVisible(true);
@@ -8183,6 +8816,10 @@ export class BaseScene extends Phaser.Scene {
     effectiveSpeed: number,
     inView: boolean
   ): void {
+    // 確保所有基地人員停留／移動／作業狀態一律為實色 alpha=1（不影響房間建造中／停電透明度）
+    if (agent.sprite.alpha !== 1) {
+      agent.sprite.setAlpha(1);
+    }
     if (!inView) {
       agent.sprite.y = floorY;
       agent.shadow.setPosition(agent.sprite.x, floorY + 1);
@@ -11615,29 +12252,46 @@ export class BaseScene extends Phaser.Scene {
       });
     });
 
-    // 高空特攝支援戰機進場（僅於我方有派駐地面部隊／巨機時提供空中支援）
+    // 高空特攝支援戰機進場（須格納庫完工運作中先可出動；優先用 support-jet-art 729x222 保持原比例，缺圖 fallback hero-jet-sheet）
+    const hasSupportJetArt = this.textures.exists('support-jet-art');
     const hasHeroJetSheet = this.textures.exists('hero-jet-sheet');
+    const canLaunchSupportJet = this.isHangarOperational() || this.qaBypassDeployGatesOnce;
     this.qaBypassDeployGatesOnce = false;
-    const jetRequested = Boolean(selection?.includeSupportJet);
+    const jetRequested = canLaunchSupportJet && Boolean(selection?.includeSupportJet);
     this.lastJetSelected = jetRequested;
     if (
       !this.liveJet &&
       jetRequested &&
-      (hasHeroJetSheet || this.textures.exists('hero-jet'))
+      (hasSupportJetArt || hasHeroJetSheet || this.textures.exists('hero-jet'))
     ) {
       let jetSpr: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
-      if (hasHeroJetSheet) {
+      if (hasSupportJetArt) {
+        const artJet = this.add
+          .image(ox + 2 * tw, this.mapOriginY + 86, 'support-jet-art')
+          .setOrigin(0.5, 0.5);
+        const natW = Math.max(1, artJet.width);
+        const natH = Math.max(1, artJet.height);
+        const fitScale = Math.min(
+          VISUAL_SCALE_CONSTANTS.SUPPORT_JET_ART_W / natW,
+          VISUAL_SCALE_CONSTANTS.SUPPORT_JET_ART_H / natH
+        );
+        artJet.setScale(fitScale, fitScale);
+        jetSpr = artJet;
+      } else if (hasHeroJetSheet) {
         const animJet = this.add
           .sprite(ox + 2 * tw, this.mapOriginY + 86, 'hero-jet-sheet', 0)
           .setOrigin(0.5, 0.5)
-          .setDisplaySize(110, 41);
+          .setDisplaySize(
+            VISUAL_SCALE_CONSTANTS.SUPPORT_JET_W,
+            VISUAL_SCALE_CONSTANTS.SUPPORT_JET_H
+          );
         animJet.play('hero-jet-ai-fly');
         jetSpr = animJet;
       } else {
         jetSpr = this.add
           .image(ox + 2 * tw, this.mapOriginY + 86, 'hero-jet')
           .setOrigin(0.5, 0.5)
-          .setScale(1.35);
+          .setScale(VISUAL_SCALE_CONSTANTS.SUPPORT_JET_FALLBACK_SCALE);
       }
       this.applyFactionOutlineGlow(jetSpr, 'ally', false);
       this.surfaceBattleLayer.add(jetSpr);
@@ -12009,46 +12663,47 @@ export class BaseScene extends Phaser.Scene {
     readonly shadowScale: number;
     readonly heightOffsetY: number;
   } {
+    // 巨機部件視覺比例（放大約 1.6x，與 152px 巨機／56px 英雄／46px 敵兵拉開明確量級差）
     switch (kind) {
       case 'tank':
         return {
-          displayWidth: 108,
-          displayHeight: 54,
-          labelOffsetY: 50,
-          shadowScale: 2.05,
-          heightOffsetY: 24,
+          displayWidth: 176,
+          displayHeight: 88,
+          labelOffsetY: 82,
+          shadowScale: 3.3,
+          heightOffsetY: 40,
         };
       case 'car':
         return {
-          displayWidth: 114,
-          displayHeight: 57,
-          labelOffsetY: 44,
-          shadowScale: 2.15,
-          heightOffsetY: 22,
+          displayWidth: 184,
+          displayHeight: 92,
+          labelOffsetY: 74,
+          shadowScale: 3.45,
+          heightOffsetY: 36,
         };
       case 'submarine_train':
         return {
-          displayWidth: 120,
-          displayHeight: 60,
-          labelOffsetY: 42,
-          shadowScale: 2.25,
-          heightOffsetY: 22,
+          displayWidth: 208,
+          displayHeight: 104,
+          labelOffsetY: 76,
+          shadowScale: 3.85,
+          heightOffsetY: 38,
         };
       case 'jet':
         return {
-          displayWidth: 104,
-          displayHeight: 52,
-          labelOffsetY: 46,
-          shadowScale: 1.25,
-          heightOffsetY: 22,
+          displayWidth: 168,
+          displayHeight: 84,
+          labelOffsetY: 76,
+          shadowScale: 2.0,
+          heightOffsetY: 36,
         };
       case 'helicopter':
         return {
-          displayWidth: 96,
-          displayHeight: 48,
-          labelOffsetY: 50,
-          shadowScale: 1.2,
-          heightOffsetY: 24,
+          displayWidth: 152,
+          displayHeight: 76,
+          labelOffsetY: 78,
+          shadowScale: 1.9,
+          heightOffsetY: 38,
         };
     }
   }
@@ -16183,6 +16838,10 @@ export class BaseScene extends Phaser.Scene {
         j.dir = 1;
         j.sprite.setFlipX(false);
       }
+      const isStaticJetArt = j.sprite.texture.key === 'support-jet-art';
+      if (isStaticJetArt && j.divingMs <= 0 && !this.tweens.isTweening(j.sprite)) {
+        j.sprite.setAngle(j.dir * Math.cos(this.simTimeMs * 0.005) * 3.5);
+      }
       j.fireCooldownMs -= delta;
       const target = !isBaseDefenseWave || hasAnyAliveSurfaceAlly ? this.liveEnemies[0] : undefined;
       if (
@@ -16193,7 +16852,19 @@ export class BaseScene extends Phaser.Scene {
         Math.abs(target.sprite.x - j.sprite.x) < 420
       ) {
         j.divingMs = 450;
-        if (j.sprite instanceof Phaser.GameObjects.Sprite && this.textures.exists('hero-jet-sheet')) {
+        if (isStaticJetArt) {
+          this.tweens.killTweensOf(j.sprite);
+          this.tweens.add({
+            targets: j.sprite,
+            angle: j.dir * 13,
+            duration: 210,
+            yoyo: true,
+            ease: 'Sine.easeInOut',
+          });
+        } else if (
+          j.sprite instanceof Phaser.GameObjects.Sprite &&
+          j.sprite.texture.key === 'hero-jet-sheet'
+        ) {
           this.playOneShotAnim(j.sprite, 'hero-jet-ai-dive', 'hero-jet-ai-fly');
         }
       }
@@ -16218,7 +16889,19 @@ export class BaseScene extends Phaser.Scene {
           attackWeaknessTypes: ['artillery'],
         });
         this.spawnMuzzleFlash(j.sprite.x + j.dir * 26, j.sprite.y + 8, j.dir, 0.18);
-        if (j.sprite instanceof Phaser.GameObjects.Sprite && this.textures.exists('hero-jet-sheet')) {
+        if (isStaticJetArt) {
+          this.tweens.killTweensOf(j.sprite);
+          this.tweens.add({
+            targets: j.sprite,
+            angle: -j.dir * 6,
+            duration: 120,
+            yoyo: true,
+            ease: 'Quad.easeOut',
+          });
+        } else if (
+          j.sprite instanceof Phaser.GameObjects.Sprite &&
+          j.sprite.texture.key === 'hero-jet-sheet'
+        ) {
           this.playOneShotAnim(j.sprite, 'hero-jet-ai-fire', 'hero-jet-ai-fly');
         }
         j.fireCooldownMs = 1150;
@@ -18408,6 +19091,10 @@ export class BaseScene extends Phaser.Scene {
       this.input.keyboard.on(
         'keydown-ESC',
         guardKey(() => {
+          if (this.pendingSurfaceBuildType !== null || this.surfaceDemolishMode) {
+            this.cancelSurfaceMode(false);
+            return;
+          }
           if (this.photoModeActive) this.onPhotoExit();
         })
       );
@@ -18580,6 +19267,13 @@ export class BaseScene extends Phaser.Scene {
       }
 
       if (pointer.rightButtonDown() || pointer.middleButtonDown()) {
+        if (
+          pointer.rightButtonDown() &&
+          (this.pendingSurfaceBuildType !== null || this.surfaceDemolishMode)
+        ) {
+          this.cancelSurfaceMode(false);
+          return;
+        }
         this.cancelCameraAutoFocus();
         this.isPanning = true;
         this.panStartX = pointer.x;
@@ -18603,6 +19297,17 @@ export class BaseScene extends Phaser.Scene {
           return;
         }
         if (this.economySystem.state.bankrupt || this.enemyAISystem.state.missionCleared) return;
+        if (this.pendingSurfaceBuildType !== null || this.surfaceDemolishMode) {
+          const hitSlot = this.pointerToSurfaceSlot(pointer);
+          if (hitSlot !== null) {
+            if (this.pendingSurfaceBuildType !== null) {
+              this.tryPlaceSurfaceAtSlot(hitSlot);
+            } else {
+              this.tryDemolishSurfaceAtSlot(hitSlot);
+            }
+            return;
+          }
+        }
         const tile = this.pointerToTile(pointer);
         if (!this.mapSystem.isPointerAllowed(tile.tx, tile.ty)) return;
         this.handleTileAction(tile);
@@ -18637,6 +19342,17 @@ export class BaseScene extends Phaser.Scene {
           !this.economySystem.state.bankrupt &&
           !this.enemyAISystem.state.missionCleared
         ) {
+          if (this.pendingSurfaceBuildType !== null || this.surfaceDemolishMode) {
+            const hitSlot = this.pointerToSurfaceSlot(pointer);
+            if (hitSlot !== null) {
+              if (this.pendingSurfaceBuildType !== null) {
+                this.tryPlaceSurfaceAtSlot(hitSlot);
+              } else {
+                this.tryDemolishSurfaceAtSlot(hitSlot);
+              }
+              return;
+            }
+          }
           const tile = this.pointerToTile(pointer);
           if (this.mapSystem.isPointerAllowed(tile.tx, tile.ty)) {
             const pos = crossTileToWorld(tile.tx, tile.ty, this.mapOriginX, this.mapOriginY);
@@ -19737,7 +20453,10 @@ export class BaseScene extends Phaser.Scene {
       d.motion.desiredFlipX = defFlipX;
       d.shadow.setPosition(px, groundY + 1);
       if (d.vehicleLabel && d.vehicleLabel.active) {
-        d.vehicleLabel.setPosition(px, py - 40);
+        const qaLabelOffsetY = d.vehicleSpec
+          ? this.getSentaiVehicleVisualMetrics(d.vehicleSpec.vehicleKind).labelOffsetY
+          : 40;
+        d.vehicleLabel.setPosition(px, py - qaLabelOffsetY);
       }
     }
 

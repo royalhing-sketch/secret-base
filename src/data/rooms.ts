@@ -294,7 +294,8 @@ export type SurfaceFacilityId =
   | 'farm'
   | 'hospital'
   | 'broadcast'
-  | 'onsen';
+  | 'onsen'
+  | 'hotel';
 
 export interface SurfaceFacilityDef {
   id: SurfaceFacilityId;
@@ -350,7 +351,16 @@ export const SURFACE_FACILITIES: Record<SurfaceFacilityId, SurfaceFacilityDef> =
     buildHours: 20,
     minMission: 3,
     dailyIncome: 3500,
-    description: '第三關起解鎖；高收益地上設施。',
+    description: '第三關起解鎖；高收益地上設施（右區）。',
+  },
+  hotel: {
+    id: 'hotel',
+    name: '旅館',
+    cost: 600,
+    buildHours: 12,
+    minMission: 1,
+    dailyIncome: 500,
+    description: '接待旅客掩護基地運作；穩定收益並帶動商品銷量（右區）。',
   },
 };
 
