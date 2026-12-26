@@ -88,6 +88,7 @@ import {
   R1_VILLAINS_SHEET_KEY,
 } from '../graphics/rosterSprites';
 import { audioSystem } from '../systems/audioSystem';
+import { isScreenShakeEnabled, setScreenShakeEnabled } from '../systems/screenShake';
 import {
   QUALITY_MODE_LABELS,
   QUALITY_MODE_ORDER,
@@ -115,6 +116,8 @@ import {
 import type {
   BaseToolMode,
   DefenseSummaryHud,
+  DeployPromptPayload,
+  DeploySelection,
   GameSpeedMode,
   HudStatePayload,
   InvasionAlarmHudState,
@@ -772,6 +775,20 @@ export class UIScene extends Phaser.Scene {
   >();
   private settingsEffectsBtnRect!: Phaser.GameObjects.Rectangle;
   private settingsEffectsBtnText!: Phaser.GameObjects.Text;
+  private settingsShakeBtnRect!: Phaser.GameObjects.Rectangle;
+  private settingsShakeBtnText!: Phaser.GameObjects.Text;
+
+  // 出戰編成選擇面板（敵襲觸發時先勾選出戰單位）
+  private deployOverlay!: Phaser.GameObjects.Container;
+  private deployHeaderSubText!: Phaser.GameObjects.Text;
+  private deploySummaryText!: Phaser.GameObjects.Text;
+  private deployContentContainer!: Phaser.GameObjects.Container;
+  private deployConfirmBtnRect!: Phaser.GameObjects.Rectangle;
+  private deployConfirmBtnText!: Phaser.GameObjects.Text;
+  private activeDeployPrompt: DeployPromptPayload | null = null;
+  private deploySelectedGiants = new Set<string>();
+  private deploySelectedHeroes = new Set<string>();
+  private deployIncludeSentai = false;
 
   // 過場演出：敵襲警示橫幅／勝利敗北 Stinger（章節過場與 Boss 登場由 storyPresentation 統一管理）
   private waveWarningContainer!: Phaser.GameObjects.Container;
@@ -845,6 +862,7 @@ export class UIScene extends Phaser.Scene {
     this.createBankruptOverlay();
     this.createMissionClearOverlay();
     this.createEventChoiceOverlay();
+    this.createDeployOverlay();
     this.createWaveWarningBanner();
     this.createStingerOverlay();
     this.createChapterTransitionOverlay();
@@ -915,6 +933,10 @@ export class UIScene extends Phaser.Scene {
       this.openEventChoiceModal(payload);
     };
     this.game.events.on('event:prompt', onEventPrompt);
+    const onDeployPrompt = (payload: DeployPromptPayload): void => {
+      this.openDeployOverlay(payload);
+    };
+    this.game.events.on('deploy:prompt', onDeployPrompt);
     const onComboCutin = (payload: ComboCutinPayload): void => {
       this.showComboCutin(payload);
     };
@@ -971,6 +993,10 @@ export class UIScene extends Phaser.Scene {
         this.portraitDialogueOverlay.skipAll();
         return;
       }
+      if (this.deployOverlay?.visible) {
+        this.cancelDeployOverlay();
+        return;
+      }
       if (this.settingsOverlay?.visible) {
         this.settingsOverlay.setVisible(false);
         this.registry.set('pointerOverUI', false);
@@ -1001,6 +1027,10 @@ export class UIScene extends Phaser.Scene {
     this.game.events.on('photo:captureRequest', onPhotoCaptureRequest);
 
     this.qualityUnsubscribe = qualitySystem.onChange((_snap: QualitySnapshot) => {
+      if (this.deployOverlay?.visible) {
+        this.cancelDeployOverlay();
+        return;
+      }
       if (this.settingsOverlay?.visible) {
         this.refreshSettingsOverlay();
       }
@@ -1023,6 +1053,7 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('special:closeup', onSpecialCloseup);
       this.game.events.off('special:closeupEnd', onSpecialCloseupEnd);
       this.game.events.off('event:prompt', onEventPrompt);
+      this.game.events.off('deploy:prompt', onDeployPrompt);
       this.game.events.off('transition:chapter', onChapterTransition);
       this.game.events.off('transition:waveWarning', onWaveWarning);
       this.game.events.off('transition:stinger', onStinger);
@@ -1101,6 +1132,7 @@ export class UIScene extends Phaser.Scene {
       this.tutorialOverlay?.visible ||
       this.codexOverlay?.visible ||
       this.settingsOverlay?.visible ||
+      this.deployOverlay?.visible ||
       this.saveOverlay?.visible ||
       this.replayOverlay?.visible ||
       this.bankruptOverlay?.visible ||
@@ -1367,6 +1399,7 @@ export class UIScene extends Phaser.Scene {
           obj === this.bankruptOverlay ||
           obj === this.clearOverlay ||
           obj === this.eventOverlay ||
+          obj === this.deployOverlay ||
           obj === this.specialBanner ||
           obj === this.combatComboBar ||
           obj === this.comboCutinOverlay ||
@@ -2328,7 +2361,11 @@ export class UIScene extends Phaser.Scene {
         onClick: () => {
           const on = audioSystem.toggleBgm('base');
           this.setCrispText(this.bgmBtnText, on ? '♪' : '✕');
-          if (this.settingsOverlay?.visible) {
+          if (this.deployOverlay?.visible) {
+        this.cancelDeployOverlay();
+        return;
+      }
+      if (this.settingsOverlay?.visible) {
             this.refreshSettingsOverlay();
           }
         },
@@ -7304,17 +7341,8 @@ export class UIScene extends Phaser.Scene {
       this.settingsQualityBtns.set(opt.id, { rect: r, text: t });
     });
 
-    const fxLbl = this.add
-      .text(x + 28, y + 524, '震屏與視覺特效：', {
-        fontFamily: UI_FONT_FAMILY,
-        fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
-        color: PALETTE.PURE_WHITE,
-      })
-      .setOrigin(0, 0.5);
-
     this.settingsEffectsBtnRect = this.add
-      .rectangle(x + 196, y + 504, 496, 40, PALETTE_HEX.EMERALD_GREEN, 1)
+      .rectangle(x + 28, y + 504, 324, 40, PALETTE_HEX.EMERALD_GREEN, 1)
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.settingsEffectsBtnRect);
@@ -7325,11 +7353,30 @@ export class UIScene extends Phaser.Scene {
       audioSystem.playSfx('click');
     });
     this.settingsEffectsBtnText = this.add
-      .text(x + 444, y + 524, '視覺特效：開啟（震屏／紅光／房間微動）', {
+      .text(x + 190, y + 524, '視覺特效：開啟（紅光／微動）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
         fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.settingsShakeBtnRect = this.add
+      .rectangle(x + 368, y + 504, 324, 40, PALETTE_HEX.ROCK_DARK, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.settingsShakeBtnRect);
+    this.settingsShakeBtnRect.on('pointerdown', () => {
+      setScreenShakeEnabled(!isScreenShakeEnabled());
+      this.syncSettingsOverlayUi();
+      audioSystem.playSfx('click');
+    });
+    this.settingsShakeBtnText = this.add
+      .text(x + 530, y + 524, '畫面震動：關閉（防頭暈）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.SILVER_MIST,
       })
       .setOrigin(0.5, 0.5);
 
@@ -7390,6 +7437,7 @@ export class UIScene extends Phaser.Scene {
     this.bindUiHover(resetBtn);
     resetBtn.on('pointerdown', () => {
       this.gameSettings = { ...DEFAULT_GAME_SETTINGS };
+      setScreenShakeEnabled(false);
       qualitySystem.setMode('auto');
       if (!audioSystem.enabled) {
         audioSystem.toggleMute();
@@ -7428,9 +7476,10 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5);
 
     this.settingsOverlay.add([
-      fxLbl,
       this.settingsEffectsBtnRect,
       this.settingsEffectsBtnText,
+      this.settingsShakeBtnRect,
+      this.settingsShakeBtnText,
       this.settingsFontRect,
       this.settingsFontText,
       this.settingsAutosaveRect,
@@ -7445,6 +7494,12 @@ export class UIScene extends Phaser.Scene {
       this.settingsEffectsBtnText,
       this.settingsOverlay,
       PALETTE_HEX.GOLD_BRIGHT
+    );
+    this.attachButtonBevel(
+      this.settingsShakeBtnRect,
+      this.settingsShakeBtnText,
+      this.settingsOverlay,
+      PALETTE_HEX.AMBER_ORANGE
     );
     this.attachButtonBevel(
       this.settingsFontRect,
@@ -9795,6 +9850,502 @@ export class UIScene extends Phaser.Scene {
     });
   }
 
+  // =========================================================================
+  // 出戰編成選擇面板（敵襲觸發時彈出，勾選巨機／五合一載具組／R1・R2 英雄後出擊）
+  // =========================================================================
+
+  private createDeployOverlay(): void {
+    this.deployOverlay = this.add.container(0, 0);
+    this.deployOverlay.setDepth(10012);
+    this.deployOverlay.setVisible(false);
+
+    const w = 840;
+    const h = 640;
+    const x = -w / 2;
+    const y = -h / 2;
+
+    const backdrop = this.add.rectangle(0, 0, 4000, 3000, PALETTE_HEX.VOID_BLACK, 0.8);
+    backdrop.setOrigin(0.5, 0.5);
+    backdrop.setInteractive();
+    this.bindUiHover(backdrop);
+
+    const cardHit = this.add.rectangle(0, 0, w, h, PALETTE_HEX.DEEP_NAVY, 0.001);
+    cardHit.setOrigin(0.5, 0.5);
+    cardHit.setInteractive();
+    this.bindUiHover(cardHit);
+
+    const chrome = this.add.graphics();
+    this.drawMetalPanel(chrome, x, y, w, h, {
+      baseColor: PALETTE_HEX.DEEP_NAVY,
+      alpha: 0.98,
+      rivets: true,
+      hazardTop: true,
+      hazardColor: PALETTE_HEX.GOLD_BRIGHT,
+      accentBorder: PALETTE_HEX.CYBER_CYAN,
+    });
+    this.drawIndicatorLight(chrome, x + 24, y + 30, PALETTE_HEX.CRIMSON_RED, true);
+    // Section 1: 我方巨機凹槽
+    this.drawRecessedWell(chrome, x + 16, y + 72, w - 32, 144, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    // Section 2: 五合一戰隊載具組凹槽
+    this.drawRecessedWell(chrome, x + 16, y + 224, w - 32, 84, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    // Section 3: 英雄小隊凹槽
+    this.drawRecessedWell(chrome, x + 16, y + 316, w - 32, 220, PALETTE_HEX.VOID_BLACK, 0.92, true);
+
+    const heading = this.add
+      .text(x + 38, y + 30, '⚔ 出戰編成選擇 // DEPLOYMENT ROSTER', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '19px',
+        color: PALETTE.GOLD_BRIGHT,
+        letterSpacing: 0.6,
+      })
+      .setOrigin(0, 0.5);
+
+    this.deployHeaderSubText = this.add
+      .text(x + 38, y + 54, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.CYBER_CYAN,
+      })
+      .setOrigin(0, 0.5);
+
+    const closeBtn = this.add
+      .rectangle(x + w - 98, y + 12, 82, 38, PALETTE_HEX.CRIMSON_RED, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(closeBtn);
+    closeBtn.on('pointerdown', () => this.cancelDeployOverlay());
+    const closeTxt = this.add
+      .text(x + w - 57, y + 31, '✕ 取消', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const sec1Title = this.add
+      .text(x + 28, y + 86, '■ 我方巨機（點擊勾選要出擊嘅巨機）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+      .setOrigin(0, 0.5);
+
+    const sec2Title = this.add
+      .text(x + 28, y + 238, '■ 五合一戰隊載具組（成組出擊，戰中按 [C] 合體）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.CYBER_CYAN,
+      })
+      .setOrigin(0, 0.5);
+
+    const sec3Title = this.add
+      .text(x + 28, y + 330, '■ 英雄小隊（R1 / R2 英雄・自訂英雄・特遣援軍）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.EMERALD_GREEN,
+      })
+      .setOrigin(0, 0.5);
+
+    this.deployContentContainer = this.add.container(0, 0);
+
+    this.deploySummaryText = this.add
+      .text(0, y + 558, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '15px',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+      .setOrigin(0.5, 0.5);
+
+    // 底部 4 粒大掣：全選 / 全清 / 取消 / 確認出擊
+    const btnY = y + 580;
+    const btnH = 46;
+
+    const selectAllBtn = this.add
+      .rectangle(x + 20, btnY, 128, btnH, PALETTE_HEX.SLATE_BLUE, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(selectAllBtn);
+    selectAllBtn.on('pointerdown', () => {
+      const p = this.activeDeployPrompt;
+      if (!p) return;
+      this.deploySelectedGiants = new Set(p.giants.map((g) => g.id));
+      this.deploySelectedHeroes = new Set(p.heroes.slice(0, 8).map((hero) => hero.id));
+      this.deployIncludeSentai = p.sentaiGroup.available;
+      audioSystem.playSfx('click');
+      this.rebuildDeployOverlayContent();
+    });
+    const selectAllTxt = this.add
+      .text(x + 84, btnY + btnH / 2, '☑ 全選', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '15px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const clearAllBtn = this.add
+      .rectangle(x + 158, btnY, 128, btnH, PALETTE_HEX.SLATE_BLUE, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(clearAllBtn);
+    clearAllBtn.on('pointerdown', () => {
+      if (!this.activeDeployPrompt) return;
+      this.deploySelectedGiants.clear();
+      this.deploySelectedHeroes.clear();
+      this.deployIncludeSentai = false;
+      audioSystem.playSfx('click');
+      this.rebuildDeployOverlayContent();
+    });
+    const clearAllTxt = this.add
+      .text(x + 222, btnY + btnH / 2, '☐ 全清', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '15px',
+        color: PALETTE.SILVER_MIST,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const cancelBtn = this.add
+      .rectangle(x + w - 384, btnY, 156, btnH, PALETTE_HEX.ROCK_DARK, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(cancelBtn);
+    cancelBtn.on('pointerdown', () => this.cancelDeployOverlay());
+    const cancelTxt = this.add
+      .text(x + w - 306, btnY + btnH / 2, '取消（保留敵襲）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.deployConfirmBtnRect = this.add
+      .rectangle(x + w - 216, btnY, 196, btnH, PALETTE_HEX.GOLD_BRIGHT, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.deployConfirmBtnRect);
+    this.deployConfirmBtnRect.on('pointerdown', () => this.confirmDeployOverlay());
+    this.deployConfirmBtnText = this.add
+      .text(x + w - 118, btnY + btnH / 2, '⚔ 確認出擊！', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '16px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.deployOverlay.add([
+      backdrop,
+      cardHit,
+      chrome,
+      heading,
+      this.deployHeaderSubText,
+      closeBtn,
+      sec1Title,
+      sec2Title,
+      sec3Title,
+      this.deployContentContainer,
+      this.deploySummaryText,
+      selectAllBtn,
+      clearAllBtn,
+      cancelBtn,
+      this.deployConfirmBtnRect,
+    ]);
+    this.attachButtonBevel(closeBtn, closeTxt, this.deployOverlay);
+    this.attachButtonBevel(selectAllBtn, selectAllTxt, this.deployOverlay, PALETTE_HEX.CYBER_CYAN);
+    this.attachButtonBevel(clearAllBtn, clearAllTxt, this.deployOverlay, PALETTE_HEX.STEEL_GRAY);
+    this.attachButtonBevel(cancelBtn, cancelTxt, this.deployOverlay, PALETTE_HEX.CRIMSON_RED);
+    this.attachButtonBevel(
+      this.deployConfirmBtnRect,
+      this.deployConfirmBtnText,
+      this.deployOverlay,
+      PALETTE_HEX.EMERALD_GREEN
+    );
+    this.deployOverlay.add([
+      closeTxt,
+      selectAllTxt,
+      clearAllTxt,
+      cancelTxt,
+      this.deployConfirmBtnText,
+    ]);
+  }
+
+  private openDeployOverlay(payload: DeployPromptPayload): void {
+    this.activeDeployPrompt = payload;
+    this.deploySelectedGiants = new Set(payload.initialSelection.giantIds);
+    this.deploySelectedHeroes = new Set(payload.initialSelection.heroIds);
+    this.deployIncludeSentai =
+      payload.sentaiGroup.available && payload.initialSelection.includeSentaiGroup;
+
+    const bossTag = payload.isMidBoss ? '【中 Boss 警戒】' : '';
+    this.setCrispText(
+      this.deployHeaderSubText,
+      `來襲目標：${bossTag}${payload.waveLabel}（先遣編制 ${payload.enemyCount} 體）｜編成會自動記住供下次使用`
+    );
+
+    this.rebuildDeployOverlayContent();
+    this.deployOverlay.setVisible(true);
+    this.deployOverlay.setAlpha(0);
+    this.registry.set('pointerOverUI', true);
+    this.layoutResponsiveElements();
+    this.tweens.killTweensOf(this.deployOverlay);
+    this.tweens.add({
+      targets: this.deployOverlay,
+      alpha: 1,
+      duration: 160,
+      ease: 'Cubic.easeOut',
+    });
+  }
+
+  private rebuildDeployOverlayContent(): void {
+    const payload = this.activeDeployPrompt;
+    if (!payload || !this.deployContentContainer) return;
+
+    this.deployContentContainer.removeAll(true);
+    const w = 840;
+    const h = 640;
+    const x = -w / 2;
+    const y = -h / 2;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+
+    const makeToggleCard = (
+      cx: number,
+      cy: number,
+      cw: number,
+      ch: number,
+      checked: boolean,
+      enabled: boolean,
+      title: string,
+      subtitle: string,
+      accentHex: number,
+      onToggle: () => void
+    ): void => {
+      const fillCol = !enabled
+        ? PALETTE_HEX.DEEP_NAVY
+        : checked
+          ? PALETTE_HEX.SLATE_BLUE
+          : PALETTE_HEX.DEEP_NAVY;
+      const borderCol = !enabled
+        ? PALETTE_HEX.STEEL_GRAY
+        : checked
+          ? accentHex
+          : PALETTE_HEX.STEEL_GRAY;
+      const rect = this.add
+        .rectangle(cx, cy, cw, ch, fillCol, enabled ? 0.96 : 0.55)
+        .setOrigin(0, 0)
+        .setStrokeStyle(checked && enabled ? 2 : 1, borderCol, enabled ? 1 : 0.5);
+      if (enabled) {
+        rect.setInteractive({ useHandCursor: true });
+        this.bindUiHover(rect);
+        rect.on('pointerdown', () => {
+          audioSystem.playSfx('click');
+          onToggle();
+        });
+      }
+
+      const checkTxt = this.add
+        .text(cx + 12, cy + ch / 2, !enabled ? '—' : checked ? '☑' : '☐', {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '18px',
+          color: !enabled
+            ? PALETTE.STEEL_GRAY
+            : checked
+              ? PALETTE.GOLD_BRIGHT
+              : PALETTE.SILVER_MIST,
+        })
+        .setOrigin(0, 0.5)
+        .setResolution(dpr);
+      checkTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+      const titleTxt = this.add
+        .text(cx + 38, cy + 7, title, {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '14.5px',
+          color: !enabled
+            ? PALETTE.STEEL_GRAY
+            : checked
+              ? PALETTE.GOLD_BRIGHT
+              : PALETTE.PURE_WHITE,
+        })
+        .setOrigin(0, 0)
+        .setResolution(dpr);
+      titleTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+      const subTxt = this.add
+        .text(cx + 38, cy + ch - 19, subtitle, {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '12.5px',
+          color: !enabled ? PALETTE.STEEL_GRAY : PALETTE.SILVER_MIST,
+        })
+        .setOrigin(0, 0)
+        .setResolution(dpr);
+      subTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+
+      this.deployContentContainer.add([rect, checkTxt, titleTxt, subTxt]);
+    };
+
+    // 1. 我方巨機（2×2 網格）
+    const cardW = 382;
+    const giantH = 48;
+    payload.giants.slice(0, 4).forEach((g, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const gx = x + 28 + col * (cardW + 18);
+      const gy = y + 102 + row * 54;
+      const checked = this.deploySelectedGiants.has(g.id);
+      makeToggleCard(gx, gy, cardW, giantH, checked, true, g.name, g.subtitle, PALETTE_HEX.GOLD_BRIGHT, () => {
+        if (this.deploySelectedGiants.has(g.id)) {
+          this.deploySelectedGiants.delete(g.id);
+        } else {
+          this.deploySelectedGiants.add(g.id);
+        }
+        this.rebuildDeployOverlayContent();
+      });
+    });
+
+    // 2. 五合一戰隊載具組（成組單一選項）
+    const sg = payload.sentaiGroup;
+    const sentaiTitle = sg.available
+      ? `${sg.teamName} — 五機載具組（${sg.memberCount}/5 機就緒）`
+      : `${sg.teamName} — 目前無可用戰隊成員`;
+    const sentaiSub = sg.available
+      ? `戰機＋戰車＋跑車＋直升機＋列車成組出擊｜集齊 5 機可合體【${sg.mechName}】`
+      : '請確保戰隊成員處於健康狀態並編入出擊小隊';
+    makeToggleCard(
+      x + 28,
+      y + 252,
+      782,
+      46,
+      this.deployIncludeSentai,
+      sg.available,
+      sentaiTitle,
+      sentaiSub,
+      PALETTE_HEX.CYBER_CYAN,
+      () => {
+        this.deployIncludeSentai = !this.deployIncludeSentai;
+        this.rebuildDeployOverlayContent();
+      }
+    );
+
+    // 3. 英雄小隊（R1 / R2 英雄，最多 8 名 2×4 網格）
+    const visibleHeroes = payload.heroes.slice(0, 8);
+    if (visibleHeroes.length === 0) {
+      const emptyTxt = this.add
+        .text(0, y + 430, '目前小隊中無額外 R1 / R2 英雄（可勾選巨機或戰隊載具組出擊）', {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '14px',
+          color: PALETTE.SILVER_MIST,
+        })
+        .setOrigin(0.5, 0.5)
+        .setResolution(dpr);
+      emptyTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+      this.deployContentContainer.add(emptyTxt);
+    } else {
+      visibleHeroes.forEach((hero, idx) => {
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const hx = x + 28 + col * (cardW + 18);
+        const hy = y + 346 + row * 46;
+        const checked = this.deploySelectedHeroes.has(hero.id);
+        makeToggleCard(
+          hx,
+          hy,
+          cardW,
+          42,
+          checked,
+          true,
+          hero.name,
+          hero.subtitle,
+          PALETTE_HEX.EMERALD_GREEN,
+          () => {
+            if (this.deploySelectedHeroes.has(hero.id)) {
+              this.deploySelectedHeroes.delete(hero.id);
+            } else {
+              this.deploySelectedHeroes.add(hero.id);
+            }
+            this.rebuildDeployOverlayContent();
+          }
+        );
+      });
+    }
+
+    this.refreshDeploySummary();
+  }
+
+  private refreshDeploySummary(): void {
+    const giantCount = this.deploySelectedGiants.size;
+    const heroCount = this.deploySelectedHeroes.size;
+    const sentaiCount = this.deployIncludeSentai
+      ? Math.max(1, this.activeDeployPrompt?.sentaiGroup.memberCount ?? 5)
+      : 0;
+    const totalUnits = giantCount + heroCount + sentaiCount;
+
+    if (totalUnits <= 0) {
+      this.setCrispText(this.deploySummaryText, '⚠ 請至少勾選 1 項出戰單位先可以確認出擊！');
+      this.setCrispTextColor(this.deploySummaryText, PALETTE.CRIMSON_RED);
+      this.deployConfirmBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.8);
+      this.setCrispTextColor(this.deployConfirmBtnText, PALETTE.STEEL_GRAY);
+    } else {
+      const sentaiLabel = this.deployIncludeSentai ? `是（${sentaiCount}機）` : '否';
+      this.setCrispText(
+        this.deploySummaryText,
+        `已選編成：巨機 ${giantCount} 部 ｜ 戰隊載具組：${sentaiLabel} ｜ 英雄 ${heroCount} 名（合共 ${totalUnits} 單位出擊）`
+      );
+      this.setCrispTextColor(this.deploySummaryText, PALETTE.GOLD_BRIGHT);
+      this.deployConfirmBtnRect.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      this.setCrispTextColor(this.deployConfirmBtnText, PALETTE.VOID_BLACK);
+    }
+  }
+
+  private confirmDeployOverlay(): void {
+    const payload = this.activeDeployPrompt;
+    if (!payload) return;
+    const giantIds = payload.giants
+      .map((g) => g.id)
+      .filter((id) => this.deploySelectedGiants.has(id));
+    const heroIds = payload.heroes
+      .map((h) => h.id)
+      .filter((id) => this.deploySelectedHeroes.has(id));
+    const includeSentaiGroup = payload.sentaiGroup.available && this.deployIncludeSentai;
+
+    if (giantIds.length === 0 && heroIds.length === 0 && !includeSentaiGroup) {
+      audioSystem.playSfx('alert');
+      this.refreshDeploySummary();
+      return;
+    }
+
+    const selection: DeploySelection = {
+      giantIds,
+      heroIds,
+      includeSentaiGroup,
+    };
+    this.activeDeployPrompt = null;
+    this.deployOverlay.setVisible(false);
+    this.registry.set('pointerOverUI', false);
+    audioSystem.playSfx('click');
+    this.game.events.emit('deploy:confirm', selection);
+  }
+
+  private cancelDeployOverlay(): void {
+    this.activeDeployPrompt = null;
+    this.deployOverlay.setVisible(false);
+    this.registry.set('pointerOverUI', false);
+    audioSystem.playSfx('click');
+    this.game.events.emit('deploy:cancel');
+  }
+
   private syncDifficultyButtons(activeId: DifficultyId): void {
     this.currentDifficulty = activeId;
     for (const btn of this.difficultyButtons) {
@@ -10299,6 +10850,11 @@ export class UIScene extends Phaser.Scene {
       const s = Math.min(overlayTargetScale, (w - 28) / 680, (h - 28) / 440);
       this.eventOverlay.setScale(s, s);
       this.eventOverlay.setPosition(cx, cy);
+    }
+    if (this.deployOverlay) {
+      const s = Math.min(overlayTargetScale, (w - 28) / 840, (h - 28) / 640);
+      this.deployOverlay.setScale(s, s);
+      this.deployOverlay.setPosition(cx, cy);
     }
     if (this.customHeroOverlay) {
       const s = Math.min(overlayTargetScale, (w - 28) / 780, (h - 28) / 580);
@@ -11075,11 +11631,27 @@ export class UIScene extends Phaser.Scene {
       );
       this.setCrispText(
         this.settingsEffectsBtnText,
-        on ? '視覺特效：開啟（震屏／紅光／房間微動）' : '視覺特效：關閉（節能穩定模式）'
+        on ? '視覺特效：開啟（紅光／微動）' : '視覺特效：關閉（節能模式）'
       );
       this.setCrispTextColor(
         this.settingsEffectsBtnText,
         on ? PALETTE.VOID_BLACK : PALETTE.SILVER_MIST
+      );
+    }
+
+    if (this.settingsShakeBtnRect && this.settingsShakeBtnText) {
+      const shakeOn = isScreenShakeEnabled();
+      this.settingsShakeBtnRect.setFillStyle(
+        shakeOn ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.ROCK_DARK,
+        1
+      );
+      this.setCrispText(
+        this.settingsShakeBtnText,
+        shakeOn ? '畫面震動：開啟' : '畫面震動：關閉（防頭暈）'
+      );
+      this.setCrispTextColor(
+        this.settingsShakeBtnText,
+        shakeOn ? PALETTE.VOID_BLACK : PALETTE.SILVER_MIST
       );
     }
   }

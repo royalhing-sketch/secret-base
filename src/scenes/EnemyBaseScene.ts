@@ -12,6 +12,7 @@ import {
 } from '../graphics/rosterSprites';
 import { PixelParticlePool } from '../graphics/particlePool';
 import { audioSystem } from '../systems/audioSystem';
+import { isScreenShakeEnabled } from '../systems/screenShake';
 import type { Combatant } from '../systems/combat';
 import type {
   EnemyBaseFacility,
@@ -1446,16 +1447,22 @@ export class EnemyBaseScene extends Phaser.Scene {
     const dt = delta * 0.001;
     this.simTimeMs += delta;
 
-    // 輕微螢幕震動
+    // 輕微螢幕震動（預設關閉，受設定閘門控制）
     if (this.shakeMs > 0) {
-      this.shakeMs = Math.max(0, this.shakeMs - baseDelta);
-      const mag = (this.shakeMs / 240) * this.shakeIntensity;
-      this.cameras.main.setScroll(
-        (this.rng() - 0.5) * mag * 2,
-        (this.rng() - 0.5) * mag * 2
-      );
-      if (this.shakeMs <= 0) {
+      if (!isScreenShakeEnabled()) {
+        this.shakeMs = 0;
+        this.shakeIntensity = 0;
         this.cameras.main.setScroll(0, 0);
+      } else {
+        this.shakeMs = Math.max(0, this.shakeMs - baseDelta);
+        const mag = (this.shakeMs / 240) * this.shakeIntensity;
+        this.cameras.main.setScroll(
+          (this.rng() - 0.5) * mag * 2,
+          (this.rng() - 0.5) * mag * 2
+        );
+        if (this.shakeMs <= 0) {
+          this.cameras.main.setScroll(0, 0);
+        }
       }
     }
 
@@ -1868,6 +1875,7 @@ export class EnemyBaseScene extends Phaser.Scene {
   }
 
   private triggerShake(intensity: number): void {
+    if (!isScreenShakeEnabled()) return;
     this.shakeMs = 240;
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
   }
