@@ -146,6 +146,10 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 192,
       frameHeight: 192,
     });
+    this.load.spritesheet('fx-explosion-big-sheet', './assets/fx/fx-explosion-big-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
     this.load.spritesheet('fx-combat-sheet', './assets/fx/fx-combat-sheet.png', {
       frameWidth: 192,
       frameHeight: 192,
@@ -170,6 +174,51 @@ export class BootScene extends Phaser.Scene {
     });
     // hero_h04（翠嶽巨人）6×6 動作精靈表（1152x1152, 192x192，面向右）
     this.load.spritesheet('hero-h04-action-sheet', './assets/sprites/hero-h04-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h06（雷霆戰神）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h06-action-sheet', './assets/sprites/hero-h06-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h07（秘術法師）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h07-action-sheet', './assets/sprites/hero-h07-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h09（星輝戰姬）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h09-action-sheet', './assets/sprites/hero-h09-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v01（紫曜暴君）6×6 動作精靈表（1152x1152, 192x192，面向左）
+    this.load.spritesheet('villain-v01-action-sheet', './assets/sprites/villain-v01-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v03（鐵面暴君）6×6 動作精靈表（1152x1152, 192x192，面向左）
+    this.load.spritesheet('villain-v03-action-sheet', './assets/sprites/villain-v03-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v04（磁力霸主）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('villain-v04-action-sheet', './assets/sprites/villain-v04-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v05（詭計之神）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('villain-v05-action-sheet', './assets/sprites/villain-v05-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v06（機械主宰）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('villain-v06-action-sheet', './assets/sprites/villain-v06-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v07（赤骷統領）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('villain-v07-action-sheet', './assets/sprites/villain-v07-action-sheet.png', {
       frameWidth: 192,
       frameHeight: 192,
     });
@@ -319,6 +368,7 @@ export class BootScene extends Phaser.Scene {
       'hero-mech-sheet',
       'hero-jet-sheet',
       'fx-explosion-sheet',
+      'fx-explosion-big-sheet',
       'fx-combat-sheet',
       'portrait-operator-justice',
       'portrait-operator-evil',
@@ -326,6 +376,15 @@ export class BootScene extends Phaser.Scene {
       'hero-h01-action-sheet',
       'hero-h02-action-sheet',
       'hero-h04-action-sheet',
+      'hero-h06-action-sheet',
+      'hero-h07-action-sheet',
+      'hero-h09-action-sheet',
+      'villain-v01-action-sheet',
+      'villain-v03-action-sheet',
+      'villain-v04-action-sheet',
+      'villain-v05-action-sheet',
+      'villain-v06-action-sheet',
+      'villain-v07-action-sheet',
       'roster-r1-villains-sheet',
       'giant-robots-sheet',
       'giant-monsters-sheet',
@@ -427,6 +486,24 @@ export class BootScene extends Phaser.Scene {
           frameRate: 2.4,
           repeat: -1,
         });
+        if (role === 'staff-guard') {
+          if (!this.anims.exists('staff-guard-ai-fire')) {
+            this.anims.create({
+              key: 'staff-guard-ai-fire',
+              frames: this.anims.generateFrameNumbers(sheetKey, { frames: [3, 3, 0] }),
+              frameRate: 10,
+              repeat: 0,
+            });
+          }
+          if (!this.anims.exists('staff-guard-ai-hit')) {
+            this.anims.create({
+              key: 'staff-guard-ai-hit',
+              frames: this.anims.generateFrameNumbers(sheetKey, { frames: [2, 0] }),
+              frameRate: 10,
+              repeat: 0,
+            });
+          }
+        }
       }
     }
 
@@ -462,8 +539,21 @@ export class BootScene extends Phaser.Scene {
       }
     }
 
-    // 註冊 hero_h01 / hero_h02 / hero_h04 6×6 動作精靈表動畫（192x192，面向右）
-    for (const prefix of ['hero-h01', 'hero-h02', 'hero-h04'] as const) {
+    // 註冊 hero_h01 / hero_h02 / hero_h04 / hero_h06 / hero_h07 / hero_h09 / villain_v01 / villain_v03 / villain_v04 / villain_v05 / villain_v06 / villain_v07 6×6 動作精靈表動畫（192x192）
+    for (const prefix of [
+      'hero-h01',
+      'hero-h02',
+      'hero-h04',
+      'hero-h06',
+      'hero-h07',
+      'hero-h09',
+      'villain-v01',
+      'villain-v03',
+      'villain-v04',
+      'villain-v05',
+      'villain-v06',
+      'villain-v07',
+    ] as const) {
       const sheetKey = `${prefix}-action-sheet`;
       if (this.textures.exists(sheetKey) && this.textures.get(sheetKey).frameTotal > 33) {
         const heroAnims = [
@@ -604,6 +694,18 @@ export class BootScene extends Phaser.Scene {
         key: 'fx-explosion-anim',
         frames: this.anims.generateFrameNumbers('fx-explosion-sheet', { start: 0, end: 5 }),
         frameRate: 14,
+        repeat: 0,
+      });
+    }
+    // 批7：6 幀大火球爆炸動畫（火花→火球→最大→火球→煙火→餘煙）
+    if (
+      this.textures.exists('fx-explosion-big-sheet') &&
+      !this.anims.exists('fx-explosion-big-anim')
+    ) {
+      this.anims.create({
+        key: 'fx-explosion-big-anim',
+        frames: this.anims.generateFrameNumbers('fx-explosion-big-sheet', { start: 0, end: 5 }),
+        frameRate: 12,
         repeat: 0,
       });
     }

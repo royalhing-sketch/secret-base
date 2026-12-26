@@ -30,18 +30,25 @@
 - `hero_h01`（鋼爪浪人・狼牙）— `hero-h01-action-sheet.png`
 - `hero_h02`（赤金裝甲・曜）— `hero-h02-action-sheet.png`
 - `hero_h04`（翠嶽巨人・巖）— `hero-h04-action-sheet.png`
+- `hero_h06`（雷霆戰神・霆）— `hero-h06-action-sheet.png`（面向右，真步行 4 幀 pingpong＋鎚攻＋閃電攻＋擋格＋受傷＋必殺）
+- `villain_v01`（紫曜暴君・滅）— `villain-v01-action-sheet.png`（面向左；註：walk 幀係由原圖單一 idle 姿勢衍生之重心變體）
+- `villain_v03`（鐵面暴君・維）— `villain-v03-action-sheet.png`（面向左；註：walk 幀係由原圖單一 idle 姿勢衍生之重心變體）
+
+### 已接線特效精靈表
+- 爆炸大火球 — `fx-explosion-big-sheet.png`（1152×192，6 幀 192×192，`fx-explosion-big-anim`，已接線至 `big=true` 主爆路徑；細爆與缺圖 fallback 保留 `fx-explosion-sheet.png`）
 
 ### 待補全套 6 態動作精靈表（目前僅為 Fallback，不可宣稱已有全套動作）
 - **R1 英雄（單格靜態表 fallback）**：
   - `hero_h03`（蛛影遊俠・結）
   - `hero_h05`（星盾隊長・盾）
 - **R2 英雄（程式化 canvas fallback，已縮細至 46–48px 並低飽和細節化）**：
-  - `hero_h06`（雷霆戰神・霆）
   - `hero_h07`（秘術法師・幻）
   - `hero_h08`（黑豹戰士・影）
   - `hero_h09`（星輝戰姬・耀）
   - `hero_h10`（緋紅魔女・緋）
 - **R1 反派（單格靜態表 fallback）**：
-  - `villain_v01`–`villain_v05`
+  - `villain_v02`（滑翔妖人・笑）
+  - `villain_v04`（磁力霸主・磁）
+  - `villain_v05`（詭計之神・詐）
 - **R2 反派（程式化 canvas fallback）**：
   - `villain_v06`–`villain_v10`
