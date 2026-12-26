@@ -182,6 +182,7 @@ interface SaveSlotRowUi {
 }
 
 interface SpecialCloseupPayload {
+  unitId?: string;
   unitName: string;
   specialName: string;
   accentColor?: number;
@@ -572,6 +573,10 @@ export class UIScene extends Phaser.Scene {
   private letterboxBottom!: Phaser.GameObjects.Rectangle;
   private specialBanner!: Phaser.GameObjects.Container;
   private specialBannerBg!: Phaser.GameObjects.Graphics;
+  private specialSpeedLines!: Phaser.GameObjects.Graphics;
+  private specialPortraitImg!: Phaser.GameObjects.Image;
+  private specialSilhouetteGfx!: Phaser.GameObjects.Graphics;
+  private specialNamePlateText!: Phaser.GameObjects.Text;
   private specialUnitText!: Phaser.GameObjects.Text;
   private specialMoveText!: Phaser.GameObjects.Text;
   private specialHideTimer: Phaser.Time.TimerEvent | null = null;
@@ -735,10 +740,14 @@ export class UIScene extends Phaser.Scene {
 
   private comboCutinOverlay!: Phaser.GameObjects.Container;
   private comboCutinBg!: Phaser.GameObjects.Graphics;
+  private comboCutinSpeedLines!: Phaser.GameObjects.Graphics;
+  private comboCutinSilhouetteLeft!: Phaser.GameObjects.Graphics;
+  private comboCutinSilhouetteRight!: Phaser.GameObjects.Graphics;
   private comboCutinLeftPortrait!: Phaser.GameObjects.Image;
   private comboCutinRightPortrait!: Phaser.GameObjects.Image;
   private comboCutinTitle!: Phaser.GameObjects.Text;
   private comboCutinSub!: Phaser.GameObjects.Text;
+  private comboCutinTimer: Phaser.Time.TimerEvent | null = null;
 
   /** HUD 節流與髒檢查快取（避免每幀重繪 HiDPI Canvas2D 文字與 Graphics） */
   private lastHudPayload: HudStatePayload | null = null;
@@ -1086,6 +1095,10 @@ export class UIScene extends Phaser.Scene {
       this.input.keyboard?.off('keydown-SPACE', onKeyDownStoryAdvance);
       this.input.keyboard?.off('keydown-ENTER', onKeyDownEnter);
       this.clearSpecialTimer();
+      if (this.comboCutinTimer) {
+        this.comboCutinTimer.remove(false);
+        this.comboCutinTimer = null;
+      }
       this.clearCutsceneQueue();
       if (this.bossIntroOverlay?.isActive()) {
         this.game.events.emit('boss:introEnd');
@@ -5052,7 +5065,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * 雙人特寫／五機合體／巨機換裝非阻斷 Cut-in 橫幅（單實例重用，零配置）
+   * 雙人特寫／五機合體／巨機換裝原作式斜切 Cut-in 橫幅（單實例重用，零殘留、零阻塞）
    */
   private createComboCutinOverlay(): void {
     this.comboCutinOverlay = this.add.container(0, 0);
@@ -5060,28 +5073,33 @@ export class UIScene extends Phaser.Scene {
     this.comboCutinOverlay.setVisible(false);
 
     this.comboCutinBg = this.add.graphics();
+    this.comboCutinSpeedLines = this.add.graphics();
+    this.comboCutinSilhouetteLeft = this.add.graphics().setVisible(false);
+    this.comboCutinSilhouetteRight = this.add.graphics().setVisible(false);
     this.comboCutinLeftPortrait = this.add
-      .image(-210, 0, 'portrait-justice')
-      .setDisplaySize(76, 76)
+      .image(-245, 0, 'portrait-justice')
+      .setDisplaySize(102, 102)
       .setVisible(false);
     this.comboCutinRightPortrait = this.add
-      .image(210, 0, 'portrait-justice')
-      .setDisplaySize(76, 76)
+      .image(245, 0, 'portrait-justice')
+      .setDisplaySize(102, 102)
       .setVisible(false);
 
     this.comboCutinTitle = this.add
-      .text(0, -12, '', {
+      .text(0, -14, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '22px',
+        fontSize: '26px',
+        fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
         stroke: PALETTE.VOID_BLACK,
-        strokeThickness: 4,
+        strokeThickness: 5,
       })
       .setOrigin(0.5, 0.5);
     this.comboCutinSub = this.add
-      .text(0, 19, '', {
+      .text(0, 22, '', {
         fontFamily: UI_FONT_FAMILY,
         fontSize: '15px',
+        fontStyle: 'bold',
         color: PALETTE.PURE_WHITE,
         stroke: PALETTE.VOID_BLACK,
         strokeThickness: 3,
@@ -5090,6 +5108,9 @@ export class UIScene extends Phaser.Scene {
 
     this.comboCutinOverlay.add([
       this.comboCutinBg,
+      this.comboCutinSpeedLines,
+      this.comboCutinSilhouetteLeft,
+      this.comboCutinSilhouetteRight,
       this.comboCutinLeftPortrait,
       this.comboCutinRightPortrait,
       this.comboCutinTitle,
@@ -5097,96 +5118,272 @@ export class UIScene extends Phaser.Scene {
     ]);
   }
 
-  private applyCutinUnitPortrait(img: Phaser.GameObjects.Image, unitId?: string): boolean {
+  private drawCutinSilhouette(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    accentHex: number,
+    isGiant = false
+  ): void {
+    g.clear();
+    // 英雄／巨機半身剪影（貼圖缺失時嘅程式 fallback）
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.92);
+    if (isGiant) {
+      g.fillRect(cx - 32, cy - 12, 64, 52);
+      g.fillRect(cx - 20, cy - 34, 40, 24);
+      g.fillTriangle(cx - 24, cy - 30, cx - 8, cy - 48, cx - 4, cy - 28);
+      g.fillTriangle(cx + 24, cy - 30, cx + 8, cy - 48, cx + 4, cy - 28);
+    } else {
+      g.fillCircle(cx, cy - 22, 18);
+      g.fillRoundedRect(cx - 28, cy - 4, 56, 46, 10);
+    }
+    g.lineStyle(2.5, accentHex, 0.95);
+    if (isGiant) {
+      g.strokeRect(cx - 32, cy - 12, 64, 52);
+      g.strokeRect(cx - 20, cy - 34, 40, 24);
+    } else {
+      g.strokeCircle(cx, cy - 22, 18);
+      g.strokeRoundedRect(cx - 28, cy - 4, 56, 46, 10);
+    }
+    // 目鏡高光
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.95);
+    g.fillRect(cx - 12, cy - 25, 24, 5);
+    g.fillStyle(accentHex, 0.95);
+    g.fillRect(cx - 10, cy - 24, 20, 3);
+  }
+
+  private drawCutinSpeedLines(
+    g: Phaser.GameObjects.Graphics,
+    halfW: number,
+    halfH: number,
+    accentHex: number
+  ): void {
+    g.clear();
+    const lines = 11;
+    for (let i = 0; i < lines; i += 1) {
+      const y = -halfH + 10 + ((halfH * 2 - 20) * i) / (lines - 1);
+      const len = 70 + ((i * 53) % 140);
+      const xStart = -halfW + ((i * 97) % Math.max(40, Math.round(halfW * 1.4)));
+      const col = i % 3 === 0 ? PALETTE_HEX.PURE_WHITE : accentHex;
+      g.fillStyle(col, i % 2 === 0 ? 0.45 : 0.28);
+      g.fillRect(xStart, y, len, i % 3 === 0 ? 2 : 1.5);
+    }
+  }
+
+  private applyCutinUnitPortrait(img: Phaser.GameObjects.Image, unitId?: string, size = 104): boolean {
     if (!unitId) {
       img.setVisible(false);
       return false;
     }
+    const gFrame = getGiantRobotSheetFrame(unitId);
+    if (gFrame !== undefined && this.textures.exists(GIANT_ROBOTS_SHEET_KEY)) {
+      img.setTexture(GIANT_ROBOTS_SHEET_KEY, gFrame).setDisplaySize(size, size).setVisible(true);
+      return true;
+    }
+    const mFrame = getGiantMonsterSheetFrame(unitId);
+    if (mFrame !== undefined && this.textures.exists(GIANT_MONSTERS_SHEET_KEY)) {
+      img.setTexture(GIANT_MONSTERS_SHEET_KEY, mFrame).setDisplaySize(size, size).setVisible(true);
+      return true;
+    }
     const hFrame = getR1HeroSheetFrame(unitId);
     if (hFrame !== undefined && this.textures.exists(R1_HEROES_SHEET_KEY)) {
-      img.setTexture(R1_HEROES_SHEET_KEY, hFrame).setDisplaySize(78, 78).setVisible(true);
+      img.setTexture(R1_HEROES_SHEET_KEY, hFrame).setDisplaySize(size, size).setVisible(true);
       return true;
     }
     const vFrame = getR1VillainSheetFrame(unitId);
     if (vFrame !== undefined && this.textures.exists(R1_VILLAINS_SHEET_KEY)) {
-      img.setTexture(R1_VILLAINS_SHEET_KEY, vFrame).setDisplaySize(78, 78).setVisible(true);
+      img.setTexture(R1_VILLAINS_SHEET_KEY, vFrame).setDisplaySize(size, size).setVisible(true);
       return true;
     }
     if (this.textures.exists(`portrait-${unitId}`)) {
-      img.setTexture(`portrait-${unitId}`).setDisplaySize(68, 68).setVisible(true);
+      img.setTexture(`portrait-${unitId}`).setDisplaySize(size - 8, size - 8).setVisible(true);
       return true;
     }
     img.setVisible(false);
     return false;
   }
 
+  private resolveCutinUnitIdByName(unitName: string): string | undefined {
+    const clean = unitName.trim();
+    if (!clean) return undefined;
+    const gHero = GIANT_HERO_UNITS.find((u) => clean.includes(u.name) || u.name.includes(clean));
+    if (gHero) return gHero.id;
+    const gMon = GIANT_MONSTER_UNITS.find((u) => clean.includes(u.name) || u.name.includes(clean));
+    if (gMon) return gMon.id;
+    const r1H = R1_HERO_UNITS.find((u) => clean.includes(u.name) || u.name.includes(clean));
+    if (r1H) return r1H.id;
+    const r1V = R1_VILLAIN_UNITS.find((u) => clean.includes(u.name) || u.name.includes(clean));
+    if (r1V) return r1V.id;
+    return undefined;
+  }
+
   private showComboCutin(payload: ComboCutinPayload): void {
+    if (this.comboCutinTimer) {
+      this.comboCutinTimer.remove(false);
+      this.comboCutinTimer = null;
+    }
     const [colA, colB] = payload.colors;
     const g = this.comboCutinBg;
     g.clear();
-    const w = 620;
-    const h = 86;
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.84);
-    g.fillRect(-w / 2, -h / 2, w, h);
-    g.fillStyle(colA, 0.92);
-    g.fillRect(-w / 2, -h / 2, w, 5);
-    g.fillStyle(colB, 0.92);
-    g.fillRect(-w / 2, h / 2 - 5, w, 5);
-    g.lineStyle(2, PALETTE_HEX.PURE_WHITE, 0.55);
-    g.lineBetween(-w / 2 + 12, -h / 2 + 11, w / 2 - 12, -h / 2 + 11);
-    g.lineBetween(-w / 2 + 12, h / 2 - 11, w / 2 - 12, h / 2 - 11);
+    const hw = 340;
+    const hh = 54;
+    const slant = 32;
 
-    const hasLeft = this.applyCutinUnitPortrait(this.comboCutinLeftPortrait, payload.leftUnitId);
-    const hasRight = this.applyCutinUnitPortrait(this.comboCutinRightPortrait, payload.rightUnitId);
+    // 斜切色塊背景（左高右低平行四邊形＋雙色斜切飾帶）
+    const outerPts = [
+      new Phaser.Geom.Point(-hw + slant, -hh),
+      new Phaser.Geom.Point(hw + slant, -hh),
+      new Phaser.Geom.Point(hw - slant, hh),
+      new Phaser.Geom.Point(-hw - slant, hh),
+    ];
+    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+    g.fillPoints(outerPts, true);
+    g.fillStyle(colA, 0.28);
+    g.fillPoints(
+      [
+        new Phaser.Geom.Point(-hw + slant + 16, -hh + 6),
+        new Phaser.Geom.Point(-20, -hh + 6),
+        new Phaser.Geom.Point(-52, hh - 6),
+        new Phaser.Geom.Point(-hw - slant + 16, hh - 6),
+      ],
+      true
+    );
+    g.fillStyle(colB, 0.28);
+    g.fillPoints(
+      [
+        new Phaser.Geom.Point(20, -hh + 6),
+        new Phaser.Geom.Point(hw + slant - 16, -hh + 6),
+        new Phaser.Geom.Point(hw - slant - 16, hh - 6),
+        new Phaser.Geom.Point(-12, hh - 6),
+      ],
+      true
+    );
+    g.lineStyle(4, colA, 0.96);
+    g.lineBetween(-hw + slant, -hh, hw + slant, -hh);
+    g.lineStyle(4, colB, 0.96);
+    g.lineBetween(-hw - slant, hh, hw - slant, hh);
+    g.lineStyle(2, PALETTE_HEX.PURE_WHITE, 0.8);
+    g.lineBetween(-hw + slant + 10, -hh + 7, hw + slant - 10, -hh + 7);
+    g.lineBetween(-hw - slant + 10, hh - 7, hw - slant - 10, hh - 7);
 
-    this.comboCutinTitle.setText(payload.title);
-    this.comboCutinSub.setText(payload.subtitle);
+    this.drawCutinSpeedLines(this.comboCutinSpeedLines, hw, hh - 8, colA);
+
+    const hasLeft = this.applyCutinUnitPortrait(this.comboCutinLeftPortrait, payload.leftUnitId, 104);
+    const hasRight = this.applyCutinUnitPortrait(this.comboCutinRightPortrait, payload.rightUnitId, 104);
+    const isGiantKind = payload.kind === 'sentai_fusion' || payload.kind === 'sentai_finisher' || payload.kind === 'mech_loadout';
+    if (!hasLeft) {
+      this.drawCutinSilhouette(this.comboCutinSilhouetteLeft, -245, 4, colA, isGiantKind);
+      this.comboCutinSilhouetteLeft.setVisible(true);
+    } else {
+      this.comboCutinSilhouetteLeft.setVisible(false);
+    }
+    if (!hasRight && (payload.rightUnitId || payload.kind === 'pair_combo')) {
+      this.drawCutinSilhouette(this.comboCutinSilhouetteRight, 245, 4, colB, false);
+      this.comboCutinSilhouetteRight.setVisible(true);
+    } else {
+      this.comboCutinSilhouetteRight.setVisible(false);
+    }
+
+    this.setCrispText(this.comboCutinTitle, `【${payload.title}】`);
+    this.setCrispText(this.comboCutinSub, payload.subtitle);
 
     this.tweens.killTweensOf(this.comboCutinOverlay);
+    this.tweens.killTweensOf(this.comboCutinSpeedLines);
     this.tweens.killTweensOf(this.comboCutinLeftPortrait);
     this.tweens.killTweensOf(this.comboCutinRightPortrait);
+    this.tweens.killTweensOf(this.comboCutinSilhouetteLeft);
+    this.tweens.killTweensOf(this.comboCutinSilhouetteRight);
+    this.tweens.killTweensOf(this.comboCutinTitle);
 
-    const baseScale = Math.min(1, Math.max(0.72, (this.scale.width - 24) / 640));
+    const baseScale = Math.min(1, Math.max(0.7, (this.scale.width - 24) / 720));
+    const centerX = this.scale.width * 0.5;
+    this.comboCutinOverlay.setPosition(centerX - 120, this.comboCutinOverlay.y || Math.round(this.scale.height * 0.27));
     this.comboCutinOverlay.setVisible(true);
     this.comboCutinOverlay.setAlpha(0);
-    this.comboCutinOverlay.setScale(baseScale * 1.06);
+    this.comboCutinOverlay.setScale(baseScale * 1.08, baseScale * 0.92);
 
-    if (hasLeft) {
-      this.comboCutinLeftPortrait.setX(-290);
-      this.tweens.add({
-        targets: this.comboCutinLeftPortrait,
-        x: -238,
-        duration: 190,
-        ease: 'Back.easeOut',
-      });
+    this.comboCutinSpeedLines.setX(-40);
+    this.tweens.add({
+      targets: this.comboCutinSpeedLines,
+      x: 40,
+      duration: 900,
+      ease: 'Linear',
+    });
+
+    const leftTarget = hasLeft ? this.comboCutinLeftPortrait : this.comboCutinSilhouetteLeft;
+    if (leftTarget.visible) {
+      if (hasLeft) {
+        this.comboCutinLeftPortrait.setX(-330).setScale(this.comboCutinLeftPortrait.scaleX * 1.15);
+        this.tweens.add({
+          targets: this.comboCutinLeftPortrait,
+          x: -245,
+          duration: 180,
+          ease: 'Back.easeOut',
+        });
+      } else {
+        this.comboCutinSilhouetteLeft.setX(-90);
+        this.tweens.add({
+          targets: this.comboCutinSilhouetteLeft,
+          x: 0,
+          duration: 180,
+          ease: 'Back.easeOut',
+        });
+      }
     }
-    if (hasRight) {
-      this.comboCutinRightPortrait.setX(290);
-      this.tweens.add({
-        targets: this.comboCutinRightPortrait,
-        x: 238,
-        duration: 190,
-        ease: 'Back.easeOut',
-      });
+    const rightTarget = hasRight ? this.comboCutinRightPortrait : this.comboCutinSilhouetteRight;
+    if (rightTarget.visible) {
+      if (hasRight) {
+        this.comboCutinRightPortrait.setX(330);
+        this.tweens.add({
+          targets: this.comboCutinRightPortrait,
+          x: 245,
+          duration: 180,
+          ease: 'Back.easeOut',
+        });
+      } else {
+        this.comboCutinSilhouetteRight.setX(90);
+        this.tweens.add({
+          targets: this.comboCutinSilhouetteRight,
+          x: 0,
+          duration: 180,
+          ease: 'Back.easeOut',
+        });
+      }
     }
+
+    this.comboCutinTitle.setX(48);
+    this.tweens.add({
+      targets: this.comboCutinTitle,
+      x: 0,
+      duration: 170,
+      ease: 'Cubic.easeOut',
+    });
 
     this.tweens.add({
       targets: this.comboCutinOverlay,
+      x: centerX,
       alpha: 1,
       scaleX: baseScale,
       scaleY: baseScale,
       duration: 160,
       ease: 'Cubic.easeOut',
-      onComplete: () => {
-        this.tweens.add({
-          targets: this.comboCutinOverlay,
-          alpha: 0,
-          delay: 920,
-          duration: 280,
-          ease: 'Cubic.easeIn',
-          onComplete: () => this.comboCutinOverlay.setVisible(false),
-        });
-      },
+    });
+
+    // 短暫定格後滑出（總時長 ~1180ms，與既有相若且絕不殘留）
+    this.comboCutinTimer = this.time.delayedCall(920, () => {
+      this.comboCutinTimer = null;
+      if (!this.scene.isActive() || !this.comboCutinOverlay.visible) return;
+      this.tweens.add({
+        targets: this.comboCutinOverlay,
+        x: centerX + 140,
+        alpha: 0,
+        duration: 240,
+        ease: 'Cubic.easeIn',
+        onComplete: () => {
+          this.comboCutinOverlay.setVisible(false);
+          this.comboCutinOverlay.setX(centerX);
+        },
+      });
     });
   }
 
@@ -5249,12 +5446,29 @@ export class UIScene extends Phaser.Scene {
       .setDepth(9940)
       .setVisible(false);
 
-    this.specialBanner = this.add.container(w * 0.5, 96).setDepth(9945).setVisible(false);
+    this.specialBanner = this.add.container(w * 0.5, Math.round(h * 0.34)).setDepth(9945).setVisible(false);
     this.specialBannerBg = this.add.graphics();
-    this.specialUnitText = this.add
-      .text(0, -18, '', {
+    this.specialSpeedLines = this.add.graphics();
+    this.specialSilhouetteGfx = this.add.graphics().setVisible(false);
+    this.specialPortraitImg = this.add
+      .image(-190, 0, 'portrait-justice')
+      .setDisplaySize(124, 124)
+      .setVisible(false);
+    this.specialNamePlateText = this.add
+      .text(-190, 44, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+        backgroundColor: 'rgba(13, 14, 21, 0.88)',
+        padding: { x: 5, y: 1 },
+      })
+      .setOrigin(0.5, 0.5)
+      .setVisible(false);
+    this.specialUnitText = this.add
+      .text(44, -22, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '16px',
         fontStyle: 'bold',
         color: PALETTE.CYBER_CYAN,
         stroke: PALETTE.VOID_BLACK,
@@ -5262,16 +5476,24 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0.5);
     this.specialMoveText = this.add
-      .text(0, 12, '', {
+      .text(44, 16, '', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '24px',
+        fontSize: '30px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
         stroke: PALETTE.VOID_BLACK,
-        strokeThickness: 5,
+        strokeThickness: 6,
       })
       .setOrigin(0.5, 0.5);
-    this.specialBanner.add([this.specialBannerBg, this.specialUnitText, this.specialMoveText]);
+    this.specialBanner.add([
+      this.specialBannerBg,
+      this.specialSpeedLines,
+      this.specialSilhouetteGfx,
+      this.specialPortraitImg,
+      this.specialNamePlateText,
+      this.specialUnitText,
+      this.specialMoveText,
+    ]);
   }
 
   private clearSpecialTimer(): void {
@@ -5287,32 +5509,125 @@ export class UIScene extends Phaser.Scene {
     this.tweens.killTweensOf(this.letterboxTop);
     this.tweens.killTweensOf(this.letterboxBottom);
     this.tweens.killTweensOf(this.specialBanner);
+    this.tweens.killTweensOf(this.specialSpeedLines);
+    this.tweens.killTweensOf(this.specialPortraitImg);
+    this.tweens.killTweensOf(this.specialSilhouetteGfx);
+    this.tweens.killTweensOf(this.specialMoveText);
 
     const w = this.scale.width;
     const h = this.scale.height;
     const barH = Math.min(64, Math.max(46, Math.round(h * 0.085)));
     const accent = payload.accentColor ?? PALETTE_HEX.GOLD_BRIGHT;
-    const halfW = Math.min(260, Math.max(170, Math.round(w * 0.28)));
+    const halfW = Math.min(350, Math.max(220, Math.round(w * 0.38)));
+    const halfH = 56;
+    const slant = 36;
 
-    this.specialBannerBg.clear();
-    this.specialBannerBg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.88);
-    this.specialBannerBg.fillRect(-halfW, -28, halfW * 2, 56);
-    this.specialBannerBg.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.72);
-    this.specialBannerBg.fillRect(-halfW + 10, -24, halfW * 2 - 20, 48);
-    this.specialBannerBg.fillStyle(accent, 0.96);
-    this.specialBannerBg.fillRect(-halfW, -28, halfW * 2, 3);
-    this.specialBannerBg.fillRect(-halfW, 25, halfW * 2, 3);
-    this.specialBannerBg.fillStyle(PALETTE_HEX.PURE_WHITE, 0.85);
-    this.specialBannerBg.fillRect(-halfW + 6, -22, 4, 44);
-    this.specialBannerBg.fillRect(halfW - 10, -22, 4, 44);
+    // 原作式斜切色塊背景＋高反差斜邊亮帶
+    const bg = this.specialBannerBg;
+    bg.clear();
+    bg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.92);
+    bg.fillPoints(
+      [
+        new Phaser.Geom.Point(-halfW + slant, -halfH),
+        new Phaser.Geom.Point(halfW + slant, -halfH),
+        new Phaser.Geom.Point(halfW - slant, halfH),
+        new Phaser.Geom.Point(-halfW - slant, halfH),
+      ],
+      true
+    );
+    bg.fillStyle(accent, 0.34);
+    bg.fillPoints(
+      [
+        new Phaser.Geom.Point(-halfW + slant + 8, -halfH + 4),
+        new Phaser.Geom.Point(-halfW + slant + 168, -halfH + 4),
+        new Phaser.Geom.Point(-halfW - slant + 168, halfH - 4),
+        new Phaser.Geom.Point(-halfW - slant + 8, halfH - 4),
+      ],
+      true
+    );
+    bg.fillStyle(PALETTE_HEX.DEEP_NAVY, 0.8);
+    bg.fillPoints(
+      [
+        new Phaser.Geom.Point(-halfW + slant + 164, -halfH + 8),
+        new Phaser.Geom.Point(halfW + slant - 14, -halfH + 8),
+        new Phaser.Geom.Point(halfW - slant - 14, halfH - 8),
+        new Phaser.Geom.Point(-halfW - slant + 164, halfH - 8),
+      ],
+      true
+    );
+    bg.lineStyle(4, accent, 0.98);
+    bg.lineBetween(-halfW + slant, -halfH, halfW + slant, -halfH);
+    bg.lineBetween(-halfW - slant, halfH, halfW - slant, halfH);
+    bg.lineStyle(2, PALETTE_HEX.PURE_WHITE, 0.9);
+    bg.lineBetween(-halfW + slant + 14, -halfH + 8, halfW + slant - 14, -halfH + 8);
+    bg.lineBetween(-halfW - slant + 14, halfH - 8, halfW - slant - 14, halfH - 8);
 
-    this.specialUnitText.setText(`★ ${payload.unitName} // SPECIAL`);
-    this.specialMoveText.setText(`【${payload.specialName}】`);
+    this.drawCutinSpeedLines(this.specialSpeedLines, halfW, halfH - 8, accent);
+
+    // 角色立繪／剪影解析（優先既有 portrait/roster 貼圖，缺圖用程式剪影＋名字牌）
+    const portraitX = -halfW + 96;
+    const resolvedUnitId = payload.unitId ?? this.resolveCutinUnitIdByName(payload.unitName);
+    const hasPortrait = this.applyCutinUnitPortrait(this.specialPortraitImg, resolvedUnitId, 122);
+    const isGiantName = /巨|王|機|霸|獸|神|龍/.test(payload.unitName);
+    if (hasPortrait) {
+      this.specialSilhouetteGfx.setVisible(false);
+      this.specialNamePlateText.setVisible(false);
+      const targetScaleX = this.specialPortraitImg.scaleX;
+      const targetScaleY = this.specialPortraitImg.scaleY;
+      this.specialPortraitImg
+        .setPosition(portraitX - 90, -2)
+        .setScale(targetScaleX * 1.24, targetScaleY * 1.24)
+        .setVisible(true);
+      this.tweens.add({
+        targets: this.specialPortraitImg,
+        x: portraitX,
+        scaleX: targetScaleX,
+        scaleY: targetScaleY,
+        duration: 185,
+        ease: 'Back.easeOut',
+      });
+    } else {
+      this.specialPortraitImg.setVisible(false);
+      this.drawCutinSilhouette(this.specialSilhouetteGfx, portraitX, 2, accent, isGiantName);
+      this.specialSilhouetteGfx.setPosition(-90, 0).setVisible(true);
+      this.setCrispText(this.specialNamePlateText, payload.unitName);
+      this.specialNamePlateText.setPosition(portraitX, 42).setVisible(true);
+      this.tweens.add({
+        targets: this.specialSilhouetteGfx,
+        x: 0,
+        duration: 185,
+        ease: 'Back.easeOut',
+      });
+    }
+
+    const textCenterX = 48;
+    this.setCrispText(this.specialUnitText, `★ ${payload.unitName} // 必殺技發動`);
+    this.setCrispText(this.specialMoveText, `【${payload.specialName}】`);
+    this.specialUnitText.setPosition(textCenterX, -22);
+    this.specialMoveText.setPosition(textCenterX + 86, 16);
+    this.tweens.add({
+      targets: this.specialMoveText,
+      x: textCenterX,
+      duration: 185,
+      ease: 'Cubic.easeOut',
+    });
+
+    this.specialSpeedLines.setX(-55);
+    this.tweens.add({
+      targets: this.specialSpeedLines,
+      x: 55,
+      duration: Math.max(450, (payload.durationMs ?? 1150) - 220),
+      ease: 'Linear',
+    });
+
+    const bannerY = Math.max(barH + 74, Math.round(h * 0.28));
+    const baseScale = Math.min(1, Math.max(0.68, (w - 28) / (halfW * 2 + 80)));
 
     this.letterboxTop.setSize(w, barH).setPosition(0, -barH).setVisible(true);
     this.letterboxBottom.setSize(w, barH).setPosition(0, h).setVisible(true);
     this.specialBanner
-      .setPosition(w * 0.5 - 90, barH + 36)
+      .setPosition(w * 0.5 - 120, bannerY)
+      .setScale(baseScale * 1.06, baseScale * 0.92)
       .setAlpha(0)
       .setVisible(true);
     this.specialActive = true;
@@ -5320,25 +5635,28 @@ export class UIScene extends Phaser.Scene {
     this.tweens.add({
       targets: this.letterboxTop,
       y: 0,
-      duration: 170,
+      duration: 150,
       ease: 'Cubic.easeOut',
     });
     this.tweens.add({
       targets: this.letterboxBottom,
       y: h - barH,
-      duration: 170,
+      duration: 150,
       ease: 'Cubic.easeOut',
     });
     this.tweens.add({
       targets: this.specialBanner,
       x: w * 0.5,
+      scaleX: baseScale,
+      scaleY: baseScale,
       alpha: 1,
-      duration: 190,
+      duration: 165,
       ease: 'Cubic.easeOut',
     });
 
-    const durationMs = payload.durationMs ?? 1150;
-    this.specialHideTimer = this.time.delayedCall(durationMs, () => {
+    const totalMs = Math.max(500, payload.durationMs ?? 1150);
+    const holdUntilMs = Math.max(260, totalMs - 220);
+    this.specialHideTimer = this.time.delayedCall(holdUntilMs, () => {
       this.specialHideTimer = null;
       if (!this.scene.isActive()) return;
       this.hideSpecialCloseup();
@@ -5354,6 +5672,7 @@ export class UIScene extends Phaser.Scene {
     this.tweens.killTweensOf(this.letterboxTop);
     this.tweens.killTweensOf(this.letterboxBottom);
     this.tweens.killTweensOf(this.specialBanner);
+    this.tweens.killTweensOf(this.specialSpeedLines);
 
     const w = this.scale.width;
     const h = this.scale.height;
@@ -5362,7 +5681,7 @@ export class UIScene extends Phaser.Scene {
     this.tweens.add({
       targets: this.letterboxTop,
       y: -barH,
-      duration: 240,
+      duration: 200,
       ease: 'Cubic.easeIn',
       onComplete: () => {
         if (!this.specialActive && this.letterboxTop) this.letterboxTop.setVisible(false);
@@ -5371,7 +5690,7 @@ export class UIScene extends Phaser.Scene {
     this.tweens.add({
       targets: this.letterboxBottom,
       y: h,
-      duration: 240,
+      duration: 200,
       ease: 'Cubic.easeIn',
       onComplete: () => {
         if (!this.specialActive && this.letterboxBottom) this.letterboxBottom.setVisible(false);
@@ -5379,9 +5698,9 @@ export class UIScene extends Phaser.Scene {
     });
     this.tweens.add({
       targets: this.specialBanner,
-      x: w * 0.5 + 80,
+      x: w * 0.5 + 140,
       alpha: 0,
-      duration: 220,
+      duration: 200,
       ease: 'Cubic.easeIn',
       onComplete: () => {
         if (!this.specialActive && this.specialBanner) this.specialBanner.setVisible(false);
