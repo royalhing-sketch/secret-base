@@ -16,6 +16,7 @@ import {
   resolveR1VillainsSheetKey,
 } from '../graphics/rosterSprites';
 import { audioSystem } from '../systems/audioSystem';
+import { isScreenShakeEnabled } from '../systems/screenShake';
 
 const STORY_FONT_FAMILY =
   '"Noto Sans TC", "PingFang TC", "PingFang HK", "Microsoft JhengHei", "Heiti TC", "Noto Sans CJK TC", sans-serif';
@@ -1814,7 +1815,7 @@ export class BossIntroOverlay {
 
     // 警報音效＋震屏
     audioSystem.playAlarm('critical');
-    if (this.scene.cameras?.main) {
+    if (isScreenShakeEnabled() && this.scene.cameras?.main) {
       this.scene.cameras.main.shake(380, 0.0085);
     }
 

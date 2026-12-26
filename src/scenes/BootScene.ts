@@ -238,6 +238,12 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
+    // 五合一戰隊載具半寫實圖（384x192 透明底）
+    this.load.image('sentai-vehicle-jet', './assets/sprites/sentai-vehicle-jet.png');
+    this.load.image('sentai-vehicle-tank', './assets/sprites/sentai-vehicle-tank.png');
+    this.load.image('sentai-vehicle-car', './assets/sprites/sentai-vehicle-car.png');
+    this.load.image('sentai-vehicle-helicopter', './assets/sprites/sentai-vehicle-helicopter.png');
+    this.load.image('sentai-vehicle-submarine_train', './assets/sprites/sentai-vehicle-submarine_train.png');
   }
 
   public create(): void {
@@ -321,6 +327,11 @@ export class BootScene extends Phaser.Scene {
       'monster-m02-action-sheet',
       'monster-m03-action-sheet',
       'monster-m04-action-sheet',
+      'sentai-vehicle-jet',
+      'sentai-vehicle-tank',
+      'sentai-vehicle-car',
+      'sentai-vehicle-helicopter',
+      'sentai-vehicle-submarine_train',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);

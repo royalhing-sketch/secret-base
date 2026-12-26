@@ -197,6 +197,7 @@ import {
   type QualityProfile,
   type QualitySnapshot,
 } from '../systems/qualitySystem';
+import { isScreenShakeEnabled } from '../systems/screenShake';
 import { ECONOMY_LIMITS, EconomySystem } from '../systems/economy';
 import { EnemyAISystem, MissionClearScore } from '../systems/enemyAI';
 import {
@@ -533,6 +534,44 @@ export interface ComboCutinPayload {
   colors: readonly [number, number];
 }
 
+export interface DeployGiantOption {
+  id: string;
+  name: string;
+  subtitle: string;
+}
+
+export interface DeployHeroOption {
+  id: string;
+  name: string;
+  subtitle: string;
+  isCustom?: boolean;
+  isGuestPair?: boolean;
+}
+
+export interface DeploySelection {
+  giantIds: string[];
+  heroIds: string[];
+  includeSentaiGroup: boolean;
+}
+
+export interface DeployPromptPayload {
+  faction: FactionId;
+  waveLabel: string;
+  enemyCount: number;
+  isMidBoss: boolean;
+  giants: DeployGiantOption[];
+  heroes: DeployHeroOption[];
+  sentaiGroup: {
+    available: boolean;
+    teamName: string;
+    mechName: string;
+    memberCount: number;
+  };
+  initialSelection: DeploySelection;
+}
+
+const DEPLOY_SELECTION_STORAGE_KEY = 'secret_base_deploy_selection_v1';
+
 type SaveDataV1WithLoadout = SaveDataV1Extended & {
   heroTechTree?: HeroTechTreeSaveState;
   giantMechLoadout?: GiantMechLoadoutId;
@@ -809,6 +848,10 @@ export class BaseScene extends Phaser.Scene {
   private bossTelegraphGraphics!: Phaser.GameObjects.Graphics;
   private bossTelegraphText!: Phaser.GameObjects.Text;
   private liveBattleActive = false;
+  private pendingDeployWave: {
+    wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>;
+    squad: ReturnType<PersonnelSystem['getSquadMembers']>;
+  } | null = null;
   private liveWaveIsMidBoss = false;
   private liveWaveIsCounterattack = false;
   private liveWaveIsEarlyMonster = false;
@@ -832,7 +875,7 @@ export class BaseScene extends Phaser.Scene {
   private lastShakeAtMs = 0;
   private lastFootstepShakeAtMs = 0;
   private readonly onHeavyFootstepThud = (): void => {
-    if (!this.visualEffectsEnabled || this.qualityProfile.tier === 'low') return;
+    if (!this.visualEffectsEnabled || !isScreenShakeEnabled() || this.qualityProfile.tier === 'low') return;
     const now = this.time.now;
     if (now - this.lastFootstepShakeAtMs < 360) return;
     this.lastFootstepShakeAtMs = now;
@@ -1319,6 +1362,7 @@ export class BaseScene extends Phaser.Scene {
     this.unitTile = { tx: Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2) - 1, ty: 1 };
     this.moveTween = null;
     this.liveBattleActive = false;
+    this.pendingDeployWave = null;
     this.liveWaveIsMidBoss = false;
     this.liveWaveIsCounterattack = false;
     this.liveWaveIsEarlyMonster = false;
@@ -2918,6 +2962,7 @@ export class BaseScene extends Phaser.Scene {
     }
     this.liveWaveIsCounterattack = false;
     this.liveWaveIsEarlyMonster = false;
+    this.pendingDeployWave = null;
     this.cleanupUndergroundInvasion();
     const extData = data as SaveDataV1Extended;
     this.faction = data.faction ?? 'justice';
@@ -3546,8 +3591,221 @@ export class BaseScene extends Phaser.Scene {
   private readonly onSelectMission = (missionId: number): void => {
     this.scene.restart({ faction: this.faction, missionId, difficulty: this.difficulty });
   };
+  private loadSavedDeploySelection(faction: FactionId): DeploySelection | null {
+    const regMap = this.registry.get('deploySelection') as
+      | Partial<Record<FactionId, DeploySelection>>
+      | undefined;
+    const fromReg = regMap?.[faction];
+    if (fromReg && Array.isArray(fromReg.giantIds) && Array.isArray(fromReg.heroIds)) {
+      return {
+        giantIds: [...fromReg.giantIds],
+        heroIds: [...fromReg.heroIds],
+        includeSentaiGroup: Boolean(fromReg.includeSentaiGroup),
+      };
+    }
+    try {
+      const raw = window.localStorage.getItem(DEPLOY_SELECTION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<Record<FactionId, Partial<DeploySelection>>>;
+      const entry = parsed?.[faction];
+      if (!entry || !Array.isArray(entry.giantIds) || !Array.isArray(entry.heroIds)) {
+        return null;
+      }
+      return {
+        giantIds: entry.giantIds.filter((id): id is string => typeof id === 'string'),
+        heroIds: entry.heroIds.filter((id): id is string => typeof id === 'string'),
+        includeSentaiGroup: Boolean(entry.includeSentaiGroup),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private saveDeploySelection(faction: FactionId, selection: DeploySelection): void {
+    const clean: DeploySelection = {
+      giantIds: [...selection.giantIds],
+      heroIds: [...selection.heroIds],
+      includeSentaiGroup: Boolean(selection.includeSentaiGroup),
+    };
+    const prevReg =
+      (this.registry.get('deploySelection') as Partial<Record<FactionId, DeploySelection>> | undefined) ??
+      {};
+    this.registry.set('deploySelection', { ...prevReg, [faction]: clean });
+    try {
+      const raw = window.localStorage.getItem(DEPLOY_SELECTION_STORAGE_KEY);
+      const parsed: Partial<Record<FactionId, DeploySelection>> = raw ? JSON.parse(raw) : {};
+      parsed[faction] = clean;
+      window.localStorage.setItem(DEPLOY_SELECTION_STORAGE_KEY, JSON.stringify(parsed));
+    } catch {
+      // 忽略瀏覽器儲存限制
+    }
+  }
+
+  private buildDeployPromptPayload(
+    wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>,
+    squad: ReturnType<PersonnelSystem['getSquadMembers']>
+  ): DeployPromptPayload {
+    const sentaiSpec = SENTAI_FUSION_CONFIG[this.faction];
+    const sentaiSet = new Set<string>(sentaiSpec.memberIds);
+    const ownedSentaiDefs = squad.filter((u) => sentaiSet.has(u.id));
+    const sentaiAvailable = ownedSentaiDefs.length > 0;
+
+    // 1. 我方巨機（giant_g01-g04，顯示名跟 units.ts）
+    const giants: DeployGiantOption[] = GIANT_HERO_UNITS.map((g) => ({
+      id: g.id,
+      name: g.name,
+      subtitle: `HP${g.maxHp} 攻${g.atk}｜${g.specialName ?? (g.flying ? '空戰型' : '重裝型')}`,
+    }));
+
+    // 2. R1/R2 英雄（跟現有 squad / 出擊池邏輯一致）
+    const heroes: DeployHeroOption[] = [];
+    const pushedHeroIds = new Set<string>();
+    const pushHero = (opt: DeployHeroOption): void => {
+      if (pushedHeroIds.has(opt.id)) return;
+      pushedHeroIds.add(opt.id);
+      heroes.push(opt);
+    };
+
+    const customSquadDef = squad.find((u) => u.id === CUSTOM_HERO_ID);
+    if (customSquadDef) {
+      pushHero({
+        id: customSquadDef.id,
+        name: customSquadDef.name,
+        subtitle: `自訂英雄｜HP${customSquadDef.maxHp} 攻${customSquadDef.atk}`,
+        isCustom: true,
+      });
+    }
+
+    const ownedExpandedDefs = squad.filter(
+      (u) => isExpandedHeroId(u.id) || ALL_EXPANDED_VILLAIN_UNITS.some((v) => v.id === u.id)
+    );
+    for (const u of ownedExpandedDefs) {
+      pushHero({
+        id: u.id,
+        name: u.name,
+        subtitle: `HP${u.maxHp} 攻${u.atk}${u.flying ? '｜空戰' : ''}`,
+      });
+    }
+
+    const factionPairs = HERO_PAIR_COMBOS.filter((c) => c.faction === this.faction);
+    const hasReadyPair = factionPairs.some(
+      (c) => pushedHeroIds.has(c.memberIds[0]) && pushedHeroIds.has(c.memberIds[1])
+    );
+    if (!hasReadyPair && factionPairs.length > 0) {
+      const guestPair = factionPairs[this.wavesCleared % factionPairs.length];
+      if (guestPair) {
+        const pool =
+          this.faction === 'evil' ? ALL_EXPANDED_VILLAIN_UNITS : ALL_EXPANDED_HERO_UNITS;
+        for (const mid of guestPair.memberIds) {
+          const def = pool.find((u) => u.id === mid);
+          if (def) {
+            pushHero({
+              id: def.id,
+              name: def.name,
+              subtitle: `特遣援軍｜HP${def.maxHp} 攻${def.atk}`,
+              isGuestPair: true,
+            });
+          }
+        }
+      }
+    }
+
+    const otherSquadDefs = squad.filter(
+      (u) =>
+        u.id !== CUSTOM_HERO_ID &&
+        !sentaiSet.has(u.id) &&
+        !ownedExpandedDefs.some((e) => e.id === u.id)
+    );
+    for (const u of otherSquadDefs) {
+      pushHero({
+        id: u.id,
+        name: u.name,
+        subtitle: `小隊成員｜HP${u.maxHp} 攻${u.atk}`,
+      });
+    }
+
+    // 3. 讀取上次編成；若無紀錄則採用建議編成（1 巨機 + 最多 2–3 名英雄，唔好全選）
+    const validGiantSet = new Set(giants.map((g) => g.id));
+    const validHeroSet = new Set(heroes.map((h) => h.id));
+    const saved = this.loadSavedDeploySelection(this.faction);
+    let initialSelection: DeploySelection;
+    if (saved) {
+      const filteredGiants = saved.giantIds.filter((id) => validGiantSet.has(id));
+      const filteredHeroes = saved.heroIds.filter((id) => validHeroSet.has(id));
+      const filteredSentai = sentaiAvailable && saved.includeSentaiGroup;
+      if (filteredGiants.length > 0 || filteredHeroes.length > 0 || filteredSentai) {
+        initialSelection = {
+          giantIds: filteredGiants,
+          heroIds: filteredHeroes,
+          includeSentaiGroup: filteredSentai,
+        };
+      } else {
+        initialSelection = this.buildRecommendedDeploySelection(giants, heroes, sentaiAvailable);
+      }
+    } else {
+      initialSelection = this.buildRecommendedDeploySelection(giants, heroes, sentaiAvailable);
+    }
+
+    return {
+      faction: this.faction,
+      waveLabel: wave.label,
+      enemyCount: wave.enemies.length,
+      isMidBoss: wave.isMidBossDirect,
+      giants,
+      heroes,
+      sentaiGroup: {
+        available: sentaiAvailable,
+        teamName: sentaiSpec.teamName,
+        mechName: sentaiSpec.mechName,
+        memberCount: ownedSentaiDefs.length,
+      },
+      initialSelection,
+    };
+  }
+
+  private buildRecommendedDeploySelection(
+    giants: DeployGiantOption[],
+    heroes: DeployHeroOption[],
+    sentaiAvailable: boolean
+  ): DeploySelection {
+    const defaultGiants = giants.length > 0 ? [giants[0]!.id] : [];
+    const defaultHeroes = heroes.slice(0, Math.min(3, heroes.length)).map((h) => h.id);
+    return {
+      giantIds: defaultGiants,
+      heroIds: defaultHeroes,
+      includeSentaiGroup: defaultHeroes.length === 0 && sentaiAvailable,
+    };
+  }
+
+  private readonly onDeployConfirm = (selection: DeploySelection): void => {
+    if (!this.pendingDeployWave || this.inBattle || this.liveBattleActive) return;
+    const { wave, squad } = this.pendingDeployWave;
+    this.pendingDeployWave = null;
+    const clean: DeploySelection = {
+      giantIds: Array.isArray(selection.giantIds) ? [...selection.giantIds] : [],
+      heroIds: Array.isArray(selection.heroIds) ? [...selection.heroIds] : [],
+      includeSentaiGroup: Boolean(selection.includeSentaiGroup),
+    };
+    this.saveDeploySelection(this.faction, clean);
+    this.startLiveSurfaceWave(wave, squad, clean);
+  };
+
+  private readonly onDeployCancel = (): void => {
+    if (!this.pendingDeployWave) return;
+    this.pendingDeployWave = null;
+    this.lastMessage = '已取消出擊編成，敵襲保留，整備後可隨時再按 [K] 出戰。';
+    this.emitHudState();
+  };
+
   private readonly onStartWaveBattle = (): void => {
-    if (this.inBattle || this.liveBattleActive || this.economySystem.state.bankrupt) return;
+    if (
+      this.inBattle ||
+      this.liveBattleActive ||
+      this.pendingDeployWave !== null ||
+      this.economySystem.state.bankrupt
+    ) {
+      return;
+    }
     const squad = this.personnelSystem.getSquadMembers();
     const giants = this.giantWeaponSystem.getDeployedCombatants();
     if (squad.length === 0 && giants.length === 0) {
@@ -3568,7 +3826,18 @@ export class BaseScene extends Phaser.Scene {
 
     const turretPower = this.facilitySystem.getTotalTurretPower();
     const wave = this.enemyAISystem.buildNextIncomingWave(turretPower);
-    this.startLiveSurfaceWave(wave, squad);
+    const promptPayload = this.buildDeployPromptPayload(wave, squad);
+
+    if (!this.scene.isActive('UIScene')) {
+      this.startLiveSurfaceWave(wave, squad, promptPayload.initialSelection);
+      return;
+    }
+
+    this.pendingDeployWave = { wave, squad };
+    audioSystem.playSfx('click');
+    this.lastMessage = `⚔ 偵測到【${wave.label}】來襲，請選擇出戰編成後確認出擊！`;
+    this.game.events.emit('deploy:prompt', promptPayload);
+    this.emitHudState();
   };
   private readonly onRaidEnemyBase = (): void => {
     this.launchEnemyBaseAssault('counterattack');
@@ -4464,6 +4733,8 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('faction:switch', this.onSwitchFaction);
     this.game.events.on('mission:select', this.onSelectMission);
     this.game.events.on('battle:startWave', this.onStartWaveBattle);
+    this.game.events.on('deploy:confirm', this.onDeployConfirm);
+    this.game.events.on('deploy:cancel', this.onDeployCancel);
     this.game.events.on('battle:raidEnemyBase', this.onRaidEnemyBase);
     this.game.events.on('battle:assaultBase', this.onAssaultEnemyBase);
     this.game.events.on('battle:finished', this.onBattleFinished);
@@ -4532,6 +4803,8 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('faction:switch', this.onSwitchFaction);
     this.game.events.off('mission:select', this.onSelectMission);
     this.game.events.off('battle:startWave', this.onStartWaveBattle);
+    this.game.events.off('deploy:confirm', this.onDeployConfirm);
+    this.game.events.off('deploy:cancel', this.onDeployCancel);
     this.game.events.off('battle:raidEnemyBase', this.onRaidEnemyBase);
     this.game.events.off('battle:assaultBase', this.onAssaultEnemyBase);
     this.game.events.off('battle:finished', this.onBattleFinished);
@@ -9138,7 +9411,8 @@ export class BaseScene extends Phaser.Scene {
    */
   private startLiveSurfaceWave(
     wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>,
-    squad: ReturnType<PersonnelSystem['getSquadMembers']>
+    squad: ReturnType<PersonnelSystem['getSquadMembers']>,
+    selection?: DeploySelection
   ): void {
     if (this.counterattackTimer) {
       this.counterattackTimer.remove(false);
@@ -9830,8 +10104,8 @@ export class BaseScene extends Phaser.Scene {
       this.triggerRedVignettePulse(enemyScaling.devLevel >= 4 ? 'major' : 'normal');
     }
 
-    // 2–4. 派出我方英雄小隊、支援戰機與巨大機器人（與反攻事件共用生成邏輯）
-    this.spawnSurfacePlayerForces(squad, entranceX, groundY);
+    // 2–4. 派出我方英雄小隊、支援戰機與巨大機器人（依編成選擇派出）
+    this.spawnSurfacePlayerForces(squad, entranceX, groundY, selection);
 
     // 鏡頭平滑移至戰場：若有巨大兵器／怪獸參戰則自動取景框住雙方巨人，玩家輸入隨時接管
     if (this.liveHeroMech !== null || this.hasGiantEnemy()) {
@@ -9910,7 +10184,8 @@ export class BaseScene extends Phaser.Scene {
   private spawnSurfacePlayerForces(
     squad: ReturnType<PersonnelSystem['getSquadMembers']>,
     entranceX: number,
-    groundY: number
+    groundY: number,
+    selection?: DeploySelection
   ): void {
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
@@ -9959,8 +10234,11 @@ export class BaseScene extends Phaser.Scene {
       activeDefs.push(seed);
     };
 
-    // 0. 自訂英雄優先出戰（玩家親手設計，必定登場）
-    if (customSquadDef) {
+    const selectedHeroSet = selection ? new Set<string>(selection.heroIds) : null;
+    const allowSentaiGroup = selection ? selection.includeSentaiGroup : true;
+
+    // 0. 自訂英雄優先出戰（玩家親手設計，若編成有勾選即登場）
+    if (customSquadDef && (!selectedHeroSet || selectedHeroSet.has(customSquadDef.id))) {
       pushSeed({
         id: customSquadDef.id,
         name: customSquadDef.name,
@@ -9975,7 +10253,7 @@ export class BaseScene extends Phaser.Scene {
     }
 
     // 1. 優先派出戰隊五人組（五人齊集即可於場上觸發五機合體）
-    if (ownedSentaiDefs.length > 0) {
+    if (allowSentaiGroup && ownedSentaiDefs.length > 0) {
       for (const u of ownedSentaiDefs) {
         const colorIdx = sentaiSpec.memberIds.indexOf(u.id);
         pushSeed({
@@ -9994,7 +10272,10 @@ export class BaseScene extends Phaser.Scene {
     }
 
     // 2. 派出已招募嘅 R1/R2 英雄／反派（支援英雄配對組合技）
-    for (const u of ownedExpandedDefs.slice(0, 4)) {
+    const expandedPool = selectedHeroSet
+      ? ownedExpandedDefs.filter((u) => selectedHeroSet.has(u.id))
+      : ownedExpandedDefs.slice(0, 4);
+    for (const u of expandedPool) {
       pushSeed({
         id: u.id,
         name: u.name,
@@ -10008,7 +10289,7 @@ export class BaseScene extends Phaser.Scene {
       });
     }
 
-    // 3. 若尚未湊齊任何一對配對組合技成員，自動派出 1 組同陣營 R1/R2 特遣援軍配對（輪換）
+    // 3. 若尚未湊齊任何一對配對組合技成員，自動派出 1 組同陣營 R1/R2 特遣援軍配對（編成模式只派出有勾選者）
     const factionPairs = HERO_PAIR_COMBOS.filter((c) => c.faction === this.faction);
     const hasReadyPairOnField = factionPairs.some(
       (c) => pushedIds.has(c.memberIds[0]) && pushedIds.has(c.memberIds[1])
@@ -10019,6 +10300,7 @@ export class BaseScene extends Phaser.Scene {
         const pool =
           this.faction === 'evil' ? ALL_EXPANDED_VILLAIN_UNITS : ALL_EXPANDED_HERO_UNITS;
         for (const mid of guestPair.memberIds) {
+          if (selectedHeroSet && !selectedHeroSet.has(mid)) continue;
           const def = pool.find((u) => u.id === mid);
           if (def) {
             pushSeed({
@@ -10037,9 +10319,13 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 4. 補位其他小隊成員（最多保持 7 人在場，確保戰隊 5 人 + 配對 2 人同時登場）
+    // 4. 補位其他小隊成員（編成模式依勾選派出；未指定編成時最多保持 7 人在場）
     for (const u of otherSquadDefs) {
-      if (activeDefs.length >= 7) break;
+      if (selectedHeroSet) {
+        if (!selectedHeroSet.has(u.id)) continue;
+      } else if (activeDefs.length >= 7) {
+        break;
+      }
       pushSeed({
         id: u.id,
         name: u.name,
@@ -10109,6 +10395,7 @@ export class BaseScene extends Phaser.Scene {
       let spr: Phaser.GameObjects.Sprite;
       let vehicleLabel: Phaser.GameObjects.Text | undefined;
       let usesLeftFacingSheet = false;
+      let vehicleEvilTint: number | undefined;
       if (isCustomHero) {
         if (hasR1HeroesSheet) {
           spr = this.add
@@ -10139,10 +10426,26 @@ export class BaseScene extends Phaser.Scene {
         this.surfaceBattleLayer.add([shadow, spr]);
       } else if (vehicleSpec !== undefined) {
         const vehTexKey = this.getSentaiVehicleTextureKey(this.faction, vehicleSpec.vehicleKind);
+        const isSemiRealisticArt = vehTexKey.startsWith('sentai-vehicle-');
         spr = this.add
           .sprite(spawnX, spawnY, vehTexKey)
           .setOrigin(0.5, 1)
           .setDepth(vehicleSpec.flying ? 4960 : 4920);
+        if (isSemiRealisticArt) {
+          const vehDisplaySize: Record<SentaiVehicleSpec['vehicleKind'], readonly [number, number]> = {
+            jet: [78, 39],
+            tank: [76, 38],
+            car: [70, 35],
+            helicopter: [78, 39],
+            submarine_train: [80, 40],
+          };
+          const [vw, vh] = vehDisplaySize[vehicleSpec.vehicleKind];
+          spr.setDisplaySize(vw, vh);
+          if (this.faction === 'evil' && !vehTexKey.startsWith('sentai-vehicle-evil-')) {
+            vehicleEvilTint = 0xd49bff;
+            spr.setTint(vehicleEvilTint);
+          }
+        }
         vehicleLabel = this.add
           .text(spawnX, spawnY - 40, `${vehicleSpec.shortLabel}[${vehicleSpec.partLabel}]`, {
             fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
@@ -10296,7 +10599,7 @@ export class BaseScene extends Phaser.Scene {
           phaseOffset: idx * 1.23,
           heightOffsetY: vehicleSpec !== undefined ? 18 : 26,
           defaultFacesLeft: usesLeftFacingSheet,
-          baseTint: customColor?.hex,
+          baseTint: customColor?.hex ?? vehicleEvilTint,
         }),
         energy: 45,
         fusedHidden: false,
@@ -10343,16 +10646,23 @@ export class BaseScene extends Phaser.Scene {
       };
     }
 
-    // 我方巨大機器人由格納庫／入口區域發進參戰（合體機 giant_g03 保留予五機合體登場，避免巨機變巨機）
+    // 我方巨大機器人由格納庫／入口區域發進參戰（若有編成選擇則嚴格依勾選派出；未指定時保留原本輪換邏輯）
     const hangarRoom = this.roomSystem.rooms.find(
       (r) => r.type === 'hangar' && r.status !== 'constructing'
     );
     const deployedGiants = this.giantWeaponSystem.getDeployedCombatants();
     const standaloneGiants = GIANT_HERO_UNITS.filter((g) => g.id !== 'giant_g03');
-    const giantHeroDef =
-      standaloneGiants.length > 0
-        ? standaloneGiants[this.wavesCleared % standaloneGiants.length]
-        : GIANT_HERO_UNITS[0];
+    const selectedGiantDefs = selection
+      ? selection.giantIds
+          .map((gid) => GIANT_HERO_UNITS.find((g) => g.id === gid))
+          .filter((g): g is (typeof GIANT_HERO_UNITS)[number] => g !== undefined)
+      : [
+          standaloneGiants.length > 0
+            ? standaloneGiants[this.wavesCleared % standaloneGiants.length]!
+            : GIANT_HERO_UNITS[0]!,
+        ];
+    const shouldSpawnPrimaryGiant = selection ? selectedGiantDefs.length > 0 : true;
+    const giantHeroDef = selectedGiantDefs[0];
     const giantHeroFrame = giantHeroDef ? getGiantRobotSheetFrame(giantHeroDef.id) : undefined;
     const hasGiantRobotsSheet =
       giantHeroFrame !== undefined && this.textures.exists(GIANT_ROBOTS_SHEET_KEY);
@@ -10381,9 +10691,10 @@ export class BaseScene extends Phaser.Scene {
           : undefined;
     const hasHeroMechSheet = this.textures.exists('hero-mech-sheet');
     if (
-      hasGiantArt ||
-      ((hangarRoom || deployedGiants.length > 0) &&
-        (hasHeroMechSheet || this.textures.exists('hero-mech-0')))
+      shouldSpawnPrimaryGiant &&
+      (hasGiantArt ||
+        ((hangarRoom || deployedGiants.length > 0) &&
+          (hasHeroMechSheet || this.textures.exists('hero-mech-0'))))
     ) {
       const launchX = hangarRoom
         ? ox + (hangarRoom.tx + hangarRoom.width / 2) * tw
@@ -10520,6 +10831,97 @@ export class BaseScene extends Phaser.Scene {
         },
       });
     }
+
+    // 若玩家喺編成面板勾選多於 1 部巨機，將其餘已選巨機一併派上場參戰！
+    if (selection && selectedGiantDefs.length > 1) {
+      const pHeroTechExtra = this.playerHeroTechStats;
+      for (let gi = 1; gi < selectedGiantDefs.length; gi += 1) {
+        const extraDef = selectedGiantDefs[gi]!;
+        const extraFrame = getGiantRobotSheetFrame(extraDef.id);
+        const extraWalkSpec = getGiantWalkAnimSpec(extraDef.id);
+        const hasExtraWalk = Boolean(extraWalkSpec && this.textures.exists(extraWalkSpec.sheetKey));
+        const hasExtraSheet =
+          extraFrame !== undefined && this.textures.exists(GIANT_ROBOTS_SHEET_KEY);
+        const extraX = entranceX - 24 - gi * 54;
+        const extraShadow = this.add
+          .image(extraX, groundY + 1, 'unit-shadow')
+          .setOrigin(0.5, 0.5)
+          .setScale(2.8);
+        let extraSpr: Phaser.GameObjects.Sprite;
+        if (hasExtraWalk && extraWalkSpec) {
+          extraSpr = this.add
+            .sprite(extraX, groundY, extraWalkSpec.sheetKey, 0)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(138, 138);
+          if (this.anims.exists(extraWalkSpec.animKey)) {
+            extraSpr.play(extraWalkSpec.animKey);
+          }
+        } else if (hasExtraSheet && extraFrame !== undefined) {
+          extraSpr = this.add
+            .sprite(extraX, groundY, GIANT_ROBOTS_SHEET_KEY, extraFrame)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(138, 138);
+        } else if (hasHeroMechSheet) {
+          extraSpr = this.add
+            .sprite(extraX, groundY, 'hero-mech-sheet', 0)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(116, 124);
+          extraSpr.play('hero-mech-ai-walk');
+        } else {
+          extraSpr = this.add
+            .sprite(extraX, groundY, 'hero-mech-0')
+            .setOrigin(0.5, 1)
+            .setScale(2.1);
+          extraSpr.play('hero-mech-walk');
+        }
+        this.applyFactionOutlineGlow(extraSpr, 'ally', true);
+        this.surfaceBattleLayer.add([extraShadow, extraSpr]);
+
+        const extraMaxHp = Math.round(
+          extraDef.maxHp * Math.min(MAX_TOTAL_HP_MULT, 1 + pHeroTechExtra.maxHpPct)
+        );
+        const extraShield = Math.round(extraMaxHp * pHeroTechExtra.shieldPct);
+        const extraAtk =
+          Math.round(extraDef.atk * Math.min(MAX_TOTAL_ATK_MULT, 1 + pHeroTechExtra.atkPct)) +
+          pHeroTechExtra.atkFlat;
+        const mappedElem = mapElementToWeakness(extraDef.element);
+        this.liveDefenders.push({
+          sprite: extraSpr,
+          shadow: extraShadow,
+          id: extraDef.id,
+          name: extraDef.name,
+          isWolverine: false,
+          isR1Hero: true,
+          flying: extraDef.flying,
+          isMelee: extraDef.id === 'giant_g02' || extraDef.id === 'giant_g03',
+          hp: extraMaxHp,
+          maxHp: extraMaxHp,
+          shield: extraShield,
+          maxShield: extraShield,
+          atk: extraAtk,
+          def: extraDef.def + pHeroTechExtra.defFlat,
+          speed: Math.round((extraDef.flying ? 48 : 34) * (1 + pHeroTechExtra.moveSpeedPct)),
+          attackCooldownMs: 650 + gi * 180,
+          motion: createProceduralMotionState(extraSpr, extraShadow, {
+            isGiant: true,
+            isFlying: extraDef.flying,
+            hasWalkFrames: hasExtraWalk,
+            weightClass: 'giant',
+            phaseOffset: 0.9 + gi * 0.7,
+            heightOffsetY: 74,
+          }),
+          energy: 50,
+          fusedHidden: false,
+          burnMs: 0,
+          burnDps: 0,
+          burnTickAccumMs: 0,
+          slowMs: 0,
+          slowPct: 0,
+          freezeMs: 0,
+          weaknessTypes: mappedElem ? [mappedElem, 'artillery'] : ['artillery'],
+        });
+      }
+    }
   }
 
   /**
@@ -10579,11 +10981,19 @@ export class BaseScene extends Phaser.Scene {
     faction: FactionId,
     kind: SentaiVehicleSpec['vehicleKind']
   ): string {
+    const evilArtKey = `sentai-vehicle-evil-${kind}`;
+    if (faction === 'evil' && this.textures.exists(evilArtKey)) {
+      return evilArtKey;
+    }
+    const artKey = `sentai-vehicle-${kind}`;
+    if (this.textures.exists(artKey)) {
+      return artKey;
+    }
     return `sentai-veh-${faction}-${kind}`;
   }
 
   /**
-   * 程序生成 16-bit 戰隊五機載具像素貼圖（僅於場景初始化生成一次，零熱迴圈繪製，免 postFX 發光）
+   * 程序生成 16-bit 戰隊五機載具像素貼圖（保留作為半寫實圖載入失敗時嘅 fallback，零熱迴圈繪製）
    * - jet：胴體／頭部（戰機）
    * - tank：右腳裝甲（重戰車）
    * - car：右腕武裝（突擊跑車）
@@ -10597,7 +11007,7 @@ export class BaseScene extends Phaser.Scene {
       const vehicles = SENTAI_FUSION_CONFIG[fac].vehicles;
       for (let i = 0; i < vehicles.length; i += 1) {
         const v = vehicles[i]!;
-        const key = this.getSentaiVehicleTextureKey(fac, v.vehicleKind);
+        const key = `sentai-veh-${fac}-${v.vehicleKind}`;
         if (this.textures.exists(key)) continue;
 
         const g = this.make.graphics({ x: 0, y: 0 }, false);
@@ -11713,7 +12123,9 @@ export class BaseScene extends Phaser.Scene {
     }
     audioSystem.playSfx('special');
     audioSystem.playSfx('laser');
-    this.cameras.main.shake(280, 0.0052);
+    if (this.visualEffectsEnabled && isScreenShakeEnabled()) {
+      this.cameras.main.shake(280, 0.0052);
+    }
 
     this.game.events.emit('combo:cutin', {
       title: `合體必殺：${spec.finisherName}`,
@@ -12022,7 +12434,9 @@ export class BaseScene extends Phaser.Scene {
 
     audioSystem.playSfx('special');
     audioSystem.playSfx('laser');
-    this.cameras.main.shake(220, 0.0044);
+    if (this.visualEffectsEnabled && isScreenShakeEnabled()) {
+      this.cameras.main.shake(220, 0.0044);
+    }
 
     // 雙人衝刺爆發動作（透過動作狀態機驅動，零位移衝突）
     triggerProceduralSpecialBurst(
@@ -12131,7 +12545,7 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private triggerSubtleShake(intensity: 'footstep' | 'light' | 'heavy'): void {
-    if (!this.visualEffectsEnabled) return;
+    if (!this.visualEffectsEnabled || !isScreenShakeEnabled()) return;
     if (intensity === 'footstep' && this.qualityProfile.tier === 'low') return;
     const now = this.time.now;
     const minIntervalMs = intensity === 'footstep' ? 350 : 180;
