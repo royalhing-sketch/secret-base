@@ -6661,53 +6661,21 @@ export class BaseScene extends Phaser.Scene {
     boxH: number
   ): void {
     const parkedGiantId = this.resolveHangarDisplayGiantId(room, hangarIndex);
-    const bayW = Math.round(boxW * 0.72);
-    const bayH = Math.round(boxH * 0.74);
-    const bayCenterY = centerY + Math.round(boxH * 0.04);
-    const bayTopY = bayCenterY - bayH * 0.5;
-    const bayBottomY = bayCenterY + bayH * 0.5;
-    const bayLeftX = centerX - bayW * 0.5;
-
-    // 暗色停泊位底板（覆蓋 room-art-hangar 原圖剪影，建造中保持半透明不蓋走施工感）
-    const bayAlpha =
-      room.status === 'constructing'
-        ? 0.56
-        : parkedGiantId === null
-          ? 0.92
-          : 0.86;
-    const bayBg = this.add
-      .rectangle(centerX, bayCenterY, bayW, bayH, PALETTE_HEX.VOID_BLACK, bayAlpha)
-      .setOrigin(0.5, 0.5)
-      .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, room.status === 'constructing' ? 0.45 : 0.78);
-    this.roomVisualLayer.add(bayBg);
-
-    const bayGfx = this.add.graphics();
-    // 停泊位背景格紋＋底部停泊台階線
-    bayGfx.fillStyle(PALETTE_HEX.DEEP_NAVY, room.status === 'constructing' ? 0.35 : 0.55);
-    bayGfx.fillRect(bayLeftX + 2, bayTopY + 2, bayW - 4, bayH - 12);
-    bayGfx.lineStyle(1, PALETTE_HEX.SLATE_BLUE, 0.48);
-    for (let gy = bayTopY + 14; gy < bayBottomY - 12; gy += 16) {
-      bayGfx.lineBetween(bayLeftX + 3, gy, bayLeftX + bayW - 3, gy);
-    }
-    bayGfx.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.85);
-    bayGfx.fillRect(bayLeftX + 2, bayBottomY - 10, bayW - 4, 8);
-    bayGfx.lineStyle(1, PALETTE_HEX.GOLD_BRIGHT, parkedGiantId === null ? 0.55 : 0.75);
-    bayGfx.lineBetween(bayLeftX + 6, bayBottomY - 10, bayLeftX + bayW - 6, bayBottomY - 10);
-    this.roomVisualLayer.add(bayGfx);
+    // 不畫底板／格紋／停泊台矩形；房間圖本身已是真空庫圖
+    const floorY = centerY + boxH * 0.32;
+    const maxMechH = boxH * 0.88;
 
     if (parkedGiantId === null) {
       if (room.status !== 'constructing') {
         const emptyLbl = this.add
-          .text(centerX, bayCenterY - 4, '空庫', {
+          .text(centerX, floorY - 6, '空庫', {
             fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
-            fontSize: '11px',
-            fontStyle: 'bold',
+            fontSize: '8px',
             color: PALETTE.SILVER_MIST,
-            backgroundColor: 'rgba(13, 14, 21, 0.72)',
-            padding: { x: 5, y: 2 },
+            backgroundColor: 'rgba(13, 14, 21, 0.45)',
+            padding: { x: 2, y: 0 },
           })
-          .setOrigin(0.5, 0.5)
-          .setAlpha(0.88)
+          .setOrigin(0.5, 1)
           .setResolution(2);
         this.roomVisualLayer.add(emptyLbl);
       }
@@ -6734,23 +6702,27 @@ export class BaseScene extends Phaser.Scene {
 
     if (texKey !== null) {
       const mechImg = this.add
-        .image(centerX, bayBottomY - 5, texKey, texFrame)
+        .image(centerX, floorY, texKey, texFrame)
         .setOrigin(0.5, 1);
       const natW = Math.max(1, mechImg.frame?.width ?? mechImg.width);
       const natH = Math.max(1, mechImg.frame?.height ?? mechImg.height);
-      const fitScale = Math.min((bayW * 0.94) / natW, (bayH * 0.9) / natH);
+      const fitScale = Math.min(boxW / natW, maxMechH / natH);
       mechImg.setScale(fitScale, fitScale);
+      mechImg.setAlpha(1);
       if (room.status === 'unpowered') {
         mechImg.setTint(0x6c7a91);
-        mechImg.setAlpha(0.86);
       } else if (room.hp < room.maxHp) {
         mechImg.setTint(0xd4b2b2);
       }
+      const contactShadow = this.add
+        .ellipse(centerX, floorY, natW * fitScale * 0.7, 8, 0x000000, 0.35)
+        .setOrigin(0.5, 0.5);
+      this.roomVisualLayer.add(contactShadow);
       this.roomVisualLayer.add(mechImg);
 
       const codeTag = parkedGiantId.replace('giant_', '').toUpperCase();
       const modelLbl = this.add
-        .text(bayLeftX + bayW - 3, bayBottomY - 2, codeTag, {
+        .text(centerX + boxW / 2 - 3, centerY + boxH / 2 - 2, codeTag, {
           fontFamily: 'monospace',
           fontSize: '8px',
           color: PALETTE.GOLD_BRIGHT,
@@ -6872,14 +6844,20 @@ export class BaseScene extends Phaser.Scene {
         }
         img.setOrigin(0.5, 0.5);
         // 全部房間圖統一保持原圖長寬比 cover 裁切填滿房格（不拉長不壓扁，command wide-3x1 影格保持）
-        this.applyCoverCropToImage(img, boxW, boxH);
+        if (room.type === 'hangar') {
+          // 格納庫新圖 1:1：等比 fit 完整顯示，不 cover 裁切
+          const hNatW = Math.max(1, img.frame?.width ?? img.width);
+          const hNatH = Math.max(1, img.frame?.height ?? img.height);
+          const hFit = Math.min(boxW / hNatW, boxH / hNatH);
+          img.setScale(hFit, hFit);
+        } else {
+          this.applyCoverCropToImage(img, boxW, boxH);
+        }
 
-        // 停電／建造中／受損視覺狀態回饋（不破壞原有覆蓋層）
+        // 停電／建造中／受損視覺狀態回饋（只 tint，不半透明）
         if (room.status === 'constructing') {
-          img.setAlpha(0.58);
           img.setTint(0xd6bfa2);
         } else if (room.status === 'unpowered') {
-          img.setAlpha(0.86);
           img.setTint(0x5a667c);
         } else if (room.hp < room.maxHp) {
           img.setTint(0xd4b2b2);
@@ -9287,6 +9265,7 @@ export class BaseScene extends Phaser.Scene {
         }
         offscreenUpdated += 1;
         nextCursor = (idx + 1) % count;
+        if (agent.sprite.alpha !== 1) agent.sprite.setAlpha(1);
         const offDelta = Math.min(350, delta + agent.offscreenAccumMs);
         agent.offscreenAccumMs = 0;
         const offDt = offDelta * 0.001;
@@ -9712,6 +9691,7 @@ export class BaseScene extends Phaser.Scene {
     this.wolverineSmoothShadowOffsetX += (targetShadowOffsetX - this.wolverineSmoothShadowOffsetX) * blend;
 
     this.testUnit.y = this.wolverineBaseY;
+    if (this.testUnit.alpha !== 1) this.testUnit.setAlpha(1);
     this.testUnit.setAngle(this.wolverineSmoothAngle);
     this.testUnit.setScale(
       baseScale * this.wolverineSmoothScaleX * this.wolverineTurnScaleX,
