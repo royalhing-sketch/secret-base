@@ -98,8 +98,135 @@ export const HERO_H04_ANIMS = {
   special: 'hero-h04-special',
 } as const;
 
+/**
+ * hero_h06（雷霆戰神）6×6 動作精靈表（public/assets/sprites/hero-h06-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H06_ACTION_SHEET_KEY = 'hero-h06-action-sheet';
+
+export const HERO_H06_ANIMS = {
+  walk: 'hero-h06-walk',
+  attackPunch: 'hero-h06-attack-punch',
+  attackClaw: 'hero-h06-attack-claw',
+  block: 'hero-h06-block',
+  hurt: 'hero-h06-hurt',
+  special: 'hero-h06-special',
+} as const;
+
+/**
+ * hero_h07（秘術法師）6×6 動作精靈表（public/assets/sprites/hero-h07-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H07_ACTION_SHEET_KEY = 'hero-h07-action-sheet';
+
+export const HERO_H07_ANIMS = {
+  walk: 'hero-h07-walk',
+  attackPunch: 'hero-h07-attack-punch',
+  attackClaw: 'hero-h07-attack-claw',
+  block: 'hero-h07-block',
+  hurt: 'hero-h07-hurt',
+  special: 'hero-h07-special',
+} as const;
+
+/**
+ * hero_h09（星輝戰姬）6×6 動作精靈表（public/assets/sprites/hero-h09-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H09_ACTION_SHEET_KEY = 'hero-h09-action-sheet';
+
+export const HERO_H09_ANIMS = {
+  walk: 'hero-h09-walk',
+  attackPunch: 'hero-h09-attack-punch',
+  attackClaw: 'hero-h09-attack-claw',
+  block: 'hero-h09-block',
+  hurt: 'hero-h09-hurt',
+  special: 'hero-h09-special',
+} as const;
+
+/**
+ * villain_v01（紫曜暴君）6×6 動作精靈表（public/assets/sprites/villain-v01-action-sheet.png, 1152x1152, 192x192 面向左）
+ */
+export const VILLAIN_V01_ACTION_SHEET_KEY = 'villain-v01-action-sheet';
+
+export const VILLAIN_V01_ANIMS = {
+  walk: 'villain-v01-walk',
+  attackPunch: 'villain-v01-attack-punch',
+  attackClaw: 'villain-v01-attack-claw',
+  block: 'villain-v01-block',
+  hurt: 'villain-v01-hurt',
+  special: 'villain-v01-special',
+} as const;
+
+/**
+ * villain_v03（鐵面暴君）6×6 動作精靈表（public/assets/sprites/villain-v03-action-sheet.png, 1152x1152, 192x192 面向左）
+ */
+export const VILLAIN_V03_ACTION_SHEET_KEY = 'villain-v03-action-sheet';
+
+export const VILLAIN_V03_ANIMS = {
+  walk: 'villain-v03-walk',
+  attackPunch: 'villain-v03-attack-punch',
+  attackClaw: 'villain-v03-attack-claw',
+  block: 'villain-v03-block',
+  hurt: 'villain-v03-hurt',
+  special: 'villain-v03-special',
+} as const;
+
+/**
+ * villain_v04（磁力霸主）6×6 動作精靈表（public/assets/sprites/villain-v04-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V04_ACTION_SHEET_KEY = 'villain-v04-action-sheet';
+
+export const VILLAIN_V04_ANIMS = {
+  walk: 'villain-v04-walk',
+  attackPunch: 'villain-v04-attack-punch',
+  attackClaw: 'villain-v04-attack-claw',
+  block: 'villain-v04-block',
+  hurt: 'villain-v04-hurt',
+  special: 'villain-v04-special',
+} as const;
+
+/**
+ * villain_v05（詭計之神）6×6 動作精靈表（public/assets/sprites/villain-v05-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V05_ACTION_SHEET_KEY = 'villain-v05-action-sheet';
+
+export const VILLAIN_V05_ANIMS = {
+  walk: 'villain-v05-walk',
+  attackPunch: 'villain-v05-attack-punch',
+  attackClaw: 'villain-v05-attack-claw',
+  block: 'villain-v05-block',
+  hurt: 'villain-v05-hurt',
+  special: 'villain-v05-special',
+} as const;
+
+/**
+ * villain_v06（機械主宰）6×6 動作精靈表（public/assets/sprites/villain-v06-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V06_ACTION_SHEET_KEY = 'villain-v06-action-sheet';
+
+export const VILLAIN_V06_ANIMS = {
+  walk: 'villain-v06-walk',
+  attackPunch: 'villain-v06-attack-punch',
+  attackClaw: 'villain-v06-attack-claw',
+  block: 'villain-v06-block',
+  hurt: 'villain-v06-hurt',
+  special: 'villain-v06-special',
+} as const;
+
+/**
+ * villain_v07（赤骷統領）6×6 動作精靈表（public/assets/sprites/villain-v07-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V07_ACTION_SHEET_KEY = 'villain-v07-action-sheet';
+
+export const VILLAIN_V07_ANIMS = {
+  walk: 'villain-v07-walk',
+  attackPunch: 'villain-v07-attack-punch',
+  attackClaw: 'villain-v07-attack-claw',
+  block: 'villain-v07-block',
+  hurt: 'villain-v07-hurt',
+  special: 'villain-v07-special',
+} as const;
+
 export interface HeroActionAnimSpec {
   readonly sheetKey: string;
+  readonly facesLeft?: boolean;
   readonly anims: {
     readonly walk: string;
     readonly attackPunch: string;
@@ -117,6 +244,19 @@ export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>
   hero_iron_man: { sheetKey: HERO_H02_ACTION_SHEET_KEY, anims: HERO_H02_ANIMS },
   hero_h04: { sheetKey: HERO_H04_ACTION_SHEET_KEY, anims: HERO_H04_ANIMS },
   hero_hulk: { sheetKey: HERO_H04_ACTION_SHEET_KEY, anims: HERO_H04_ANIMS },
+  hero_h06: { sheetKey: HERO_H06_ACTION_SHEET_KEY, anims: HERO_H06_ANIMS },
+  hero_h07: { sheetKey: HERO_H07_ACTION_SHEET_KEY, anims: HERO_H07_ANIMS },
+  hero_h09: { sheetKey: HERO_H09_ACTION_SHEET_KEY, anims: HERO_H09_ANIMS },
+  villain_v01: { sheetKey: VILLAIN_V01_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V01_ANIMS },
+  villain_thanos: { sheetKey: VILLAIN_V01_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V01_ANIMS },
+  villain_v03: { sheetKey: VILLAIN_V03_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V03_ANIMS },
+  villain_doctor_doom: { sheetKey: VILLAIN_V03_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V03_ANIMS },
+  villain_v04: { sheetKey: VILLAIN_V04_ACTION_SHEET_KEY, anims: VILLAIN_V04_ANIMS },
+  villain_magneto: { sheetKey: VILLAIN_V04_ACTION_SHEET_KEY, anims: VILLAIN_V04_ANIMS },
+  villain_v05: { sheetKey: VILLAIN_V05_ACTION_SHEET_KEY, anims: VILLAIN_V05_ANIMS },
+  villain_loki: { sheetKey: VILLAIN_V05_ACTION_SHEET_KEY, anims: VILLAIN_V05_ANIMS },
+  villain_v06: { sheetKey: VILLAIN_V06_ACTION_SHEET_KEY, anims: VILLAIN_V06_ANIMS },
+  villain_v07: { sheetKey: VILLAIN_V07_ACTION_SHEET_KEY, anims: VILLAIN_V07_ANIMS },
 };
 
 export function getHeroActionAnimSpec(unitId: string): HeroActionAnimSpec | undefined {
