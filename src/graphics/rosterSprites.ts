@@ -232,6 +232,36 @@ export function getGiantWalkAnimSpec(unitId: string): GiantWalkAnimSpec | undefi
 }
 
 /**
+ * 巨大機器人專屬 6 格戰鬥動作精靈表（1536x256, 6x 256x256）
+ * 影格約定：0 idle / 1 attack斧 / 2 attack拳 / 3 block / 4 hurt / 5 special
+ */
+export interface GiantActionAnimSpec {
+  readonly sheetKey: string;
+  readonly idleFrame: number;
+  readonly attackAxeAnimKey: string;
+  readonly attackPunchAnimKey: string;
+  readonly blockAnimKey: string;
+  readonly hurtAnimKey: string;
+  readonly specialAnimKey: string;
+}
+
+export const GIANT_ACTION_ANIM_SPECS: Readonly<Record<string, GiantActionAnimSpec>> = {
+  giant_g04: {
+    sheetKey: 'giant-g04-action-sheet',
+    idleFrame: 0,
+    attackAxeAnimKey: 'giant-g04-attack-axe',
+    attackPunchAnimKey: 'giant-g04-attack-punch',
+    blockAnimKey: 'giant-g04-block',
+    hurtAnimKey: 'giant-g04-hurt',
+    specialAnimKey: 'giant-g04-special',
+  },
+};
+
+export function getGiantActionAnimSpec(unitId: string): GiantActionAnimSpec | undefined {
+  return GIANT_ACTION_ANIM_SPECS[unitId];
+}
+
+/**
  * 透過 column alpha 投影搵出相鄰角色之間最疏嘅切位，並將跨原格線被切半嘅角色殘片無縫拼返、
  * 過濾細微雜點、等比貼合單格尺寸、水平置中且腳貼底重構為乾淨 spritesheet。
  * 若 Canvas／像素讀取不可用則安全略過，呼叫端透過 resolve*SheetKey 自動 fallback 至原 sheet。

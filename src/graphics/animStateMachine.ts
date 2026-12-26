@@ -373,7 +373,8 @@ export function evaluateAnimStateMachine(
   qualityTier: AnimQualityTier,
   out: AnimPoseOutput,
   isVehicle = false,
-  hasWalkFrames = false
+  hasWalkFrames = false,
+  hasActionFrames = false
 ): void {
   const profile = WEIGHT_PROFILES[machine.weightClass];
   const dt = (deltaMs > 50 ? 50 : deltaMs) * 0.001;
@@ -471,6 +472,10 @@ export function evaluateAnimStateMachine(
 
   // 2. 依當前狀態計算骨骼式變形（所有地面動作嚴格 offsetY = 0 腳底貼地，分段完全連續無跳變）
   if (machine.state === 'special_release') {
+    if (hasActionFrames) {
+      // 有真動作幀單位取消打斜向前衝嘅程式化 lunge/tilt，由實圖必殺幀承擔表現
+      return;
+    }
     const t = clamp01(
       machine.stateDurationMs > 0 ? machine.stateElapsedMs / machine.stateDurationMs : 1
     );
@@ -504,6 +509,11 @@ export function evaluateAnimStateMachine(
     const dir = machine.actionDir;
     const tremble =
       qualityTier === 'low' ? 0 : Math.sin(machine.stateElapsedMs * 0.075) * (1.0 + progress * 1.2);
+    if (hasActionFrames) {
+      out.offsetX = tremble;
+      out.shadowOffsetX = tremble * 0.45;
+      return;
+    }
     const crouch = smoothstep(progress);
     out.offsetX = (isStationary ? 0 : -dir * 3.5 * crouch) + tremble;
     out.offsetY = 0;
@@ -520,6 +530,10 @@ export function evaluateAnimStateMachine(
     const t = clamp01(
       machine.stateDurationMs > 0 ? machine.stateElapsedMs / machine.stateDurationMs : 1
     );
+    if (hasActionFrames) {
+      out.tintMode = t < 0.42 ? 'hit_white' : 'none';
+      return;
+    }
     const dir = machine.actionDir;
     if (t < 0.28) {
       const u = easeOutCubic(t / 0.28);
@@ -545,6 +559,10 @@ export function evaluateAnimStateMachine(
   }
 
   if (machine.state === 'block') {
+    if (hasActionFrames) {
+      out.tintMode = machine.blockFlashMs > 0 ? 'block_cyan' : 'none';
+      return;
+    }
     const t = clamp01(
       machine.stateDurationMs > 0 ? machine.stateElapsedMs / machine.stateDurationMs : 1
     );
@@ -570,6 +588,10 @@ export function evaluateAnimStateMachine(
   }
 
   if (machine.state === 'attack') {
+    if (hasActionFrames) {
+      // 有真動作幀單位取消打斜向前撞嘅程式化 attack tilt/lunge，保留原位實圖揮擊幀
+      return;
+    }
     const t = clamp01(
       machine.stateDurationMs > 0 ? machine.stateElapsedMs / machine.stateDurationMs : 1
     );

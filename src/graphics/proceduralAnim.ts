@@ -73,6 +73,7 @@ export interface ProceduralMotionState {
   isVehicle: boolean;
   isStationary: boolean;
   hasWalkFrames: boolean;
+  hasActionFrames: boolean;
   locomotionMode: LocomotionMode;
   trailAccumMs: number;
   trailColor: number;
@@ -100,6 +101,7 @@ export function createProceduralMotionState(
     isVehicle?: boolean;
     isStationary?: boolean;
     hasWalkFrames?: boolean;
+    hasActionFrames?: boolean;
     weightClass?: WeightClass;
     locomotionMode?: LocomotionMode;
     trailColor?: number;
@@ -155,6 +157,7 @@ export function createProceduralMotionState(
     isVehicle,
     isStationary: Boolean(opts.isStationary),
     hasWalkFrames: Boolean(opts.hasWalkFrames),
+    hasActionFrames: Boolean(opts.hasActionFrames),
     locomotionMode,
     trailAccumMs: 0,
     trailColor: opts.trailColor ?? PALETTE_HEX.CYBER_CYAN,
@@ -198,6 +201,9 @@ export function triggerProceduralAttack(
 ): void {
   const dir = attackDir >= 0 ? 1 : -1;
   enterAnimAttack(state.machine, dir, style);
+  if (state.hasActionFrames) {
+    return;
+  }
   if (style === 'ranged') {
     const kickX = state.isStationary ? 0 : heavy ? 4.5 : 2.8;
     const kickAngle = state.isStationary ? 0 : heavy ? 3.2 : 1.8;
@@ -249,13 +255,20 @@ export function triggerProceduralHit(
   state.shakeMaxMs = isGiant ? 175 : 155;
   state.shakeTimeMs = state.shakeMaxMs;
   state.shakeAmp = state.isStationary ? 2.5 : isGiant ? 4.0 : 5.2;
-  if (!state.isStationary && knockbackDir !== 0 && state.machine.state !== 'special_release') {
+  if (
+    !state.hasActionFrames &&
+    !state.isStationary &&
+    knockbackDir !== 0 &&
+    state.machine.state !== 'special_release'
+  ) {
     const dir = knockbackDir > 0 ? 1 : -1;
     state.recoilX += dir * (isGiant ? 3.5 : 5.2);
     state.recoilY = 0;
     state.recoilAngle += dir * (isGiant ? 2.4 : 3.6);
   }
-  state.pulseScale = Math.max(state.pulseScale, isGiant ? 0.04 : 0.05);
+  if (!state.hasActionFrames) {
+    state.pulseScale = Math.max(state.pulseScale, isGiant ? 0.04 : 0.05);
+  }
 }
 
 /** 觸發必殺技蓄力光環、下蹲蓄勢與能量匯聚 */
@@ -290,7 +303,9 @@ export function triggerProceduralSpecialBurst(
 ): void {
   if (state.machine.state === 'death') return;
   state.chargeMs = 0;
-  state.pulseScale = state.isGiant ? 0.14 : 0.11;
+  if (!state.hasActionFrames) {
+    state.pulseScale = state.isGiant ? 0.14 : 0.11;
+  }
   enterAnimSpecialRelease(state.machine, facingDir ?? state.machine.actionDir);
   if (particlePool) {
     particlePool.spawnSpecialBurst(x, y, primaryColor, accentColor, state.isGiant);
@@ -468,7 +483,8 @@ export function stepProceduralMotion(
     qualityTier,
     SCRATCH_POSE,
     state.isVehicle,
-    state.hasWalkFrames
+    state.hasWalkFrames,
+    state.hasActionFrames
   );
 
   // 全參數幀率無關指數平滑插值：確保所有狀態轉換（idle/walk/attack/block/hurt/special/death）零跳變
