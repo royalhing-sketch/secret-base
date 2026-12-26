@@ -177,7 +177,7 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
-    this.load.spritesheet('giant-g04-walk-sheet', './assets/sprites/giant-g04-walk-sheet.png', {
+    this.load.spritesheet('giant-g02-walk-sheet', './assets/sprites/giant-g02-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
     });
@@ -185,7 +185,23 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
+    this.load.spritesheet('giant-g04-walk-sheet', './assets/sprites/giant-g04-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m01-walk-sheet', './assets/sprites/monster-m01-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
     this.load.spritesheet('monster-m02-walk-sheet', './assets/sprites/monster-m02-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m03-walk-sheet', './assets/sprites/monster-m03-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m04-walk-sheet', './assets/sprites/monster-m04-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
     });
@@ -257,9 +273,13 @@ export class BootScene extends Phaser.Scene {
       'giant-robots-sheet',
       'giant-monsters-sheet',
       'giant-g01-walk-sheet',
-      'giant-g04-walk-sheet',
+      'giant-g02-walk-sheet',
       'giant-g03-walk-sheet',
+      'giant-g04-walk-sheet',
+      'monster-m01-walk-sheet',
       'monster-m02-walk-sheet',
+      'monster-m03-walk-sheet',
+      'monster-m04-walk-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -460,9 +480,13 @@ export class BootScene extends Phaser.Scene {
     // 巨大機器人／巨大怪獸 6 幀步行循環動畫（7fps）
     for (const [sheetKey, animKey] of [
       ['giant-g01-walk-sheet', 'giant-g01-walk'],
-      ['giant-g04-walk-sheet', 'giant-g04-walk'],
+      ['giant-g02-walk-sheet', 'giant-g02-walk'],
       ['giant-g03-walk-sheet', 'giant-g03-walk'],
+      ['giant-g04-walk-sheet', 'giant-g04-walk'],
+      ['monster-m01-walk-sheet', 'monster-m01-walk'],
       ['monster-m02-walk-sheet', 'monster-m02-walk'],
+      ['monster-m03-walk-sheet', 'monster-m03-walk'],
+      ['monster-m04-walk-sheet', 'monster-m04-walk'],
     ] as const) {
       if (this.textures.exists(sheetKey) && !this.anims.exists(animKey)) {
         this.anims.create({
