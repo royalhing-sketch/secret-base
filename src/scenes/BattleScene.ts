@@ -815,10 +815,11 @@ export class BattleScene extends Phaser.Scene {
         .setDisplaySize(54, 54);
     }
     if (this.textures.exists(`sprite-${c.id}-walk-0`)) {
+      const smallSize = c.id === 'hero_h06' ? 46 : 48;
       return this.add
         .sprite(x, y, `sprite-${c.id}-walk-0`)
         .setOrigin(0.5, 1)
-        .setDisplaySize(isGiant ? 88 : 48, isGiant ? 88 : 48);
+        .setDisplaySize(isGiant ? 88 : smallSize, isGiant ? 88 : smallSize);
     }
     if (isGiant) {
       if (c.side === 'player' && this.textures.exists('hero-mech-sheet')) {

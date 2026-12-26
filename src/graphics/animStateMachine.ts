@@ -657,12 +657,12 @@ export function evaluateAnimStateMachine(
     return;
   }
 
-  // 3A. 飛行載具／飛行單位：穩定懸浮前傾＋微推進脈衝，取消垂直 bob 跳動
+  // 3A. 飛行載具／飛行單位：穩定懸浮前傾＋微推進脈衝，嚴格取消垂直 bob／上下跳動
   if (isFlying || machine.locomotionMode === 'air_vehicle') {
     const isAirVehicle = machine.locomotionMode === 'air_vehicle';
     const baseBank = isAirVehicle ? 2.4 + 4.4 * walkBlend : 2.0 + 3.4 * walkBlend;
     const trim =
-      qualityTier === 'low' ? 0 : Math.sin(walkPhase * 0.55) * (isAirVehicle ? 0.85 : 0.75);
+      qualityTier === 'low' ? 0 : Math.sin(walkPhase * 0.55) * (isAirVehicle ? 0.85 : 0.6);
     const thrustSurge =
       walkBlend > 0.01
         ? facingDir *
@@ -674,7 +674,8 @@ export function evaluateAnimStateMachine(
     out.offsetY = 0;
     out.angleDeg = facingDir * baseBank + trim;
     out.scaleMultX = 1 + 0.022 * walkBlend + pulse;
-    out.scaleMultY = 1 - 0.016 * walkBlend - pulse * 0.65;
+    // 飛行英雄保持垂直等高（scaleMultY = 1），嚴禁上下彈跳
+    out.scaleMultY = isAirVehicle ? 1 - 0.016 * walkBlend - pulse * 0.65 : 1;
     out.shadowOffsetX = -facingDir * 2.8 * walkBlend;
     out.shadowScaleMult = 0.86;
     out.shadowScaleMultX = 1.05 + 0.04 * walkBlend;
@@ -731,25 +732,30 @@ export function evaluateAnimStateMachine(
     const driveWave = 1 - plantWave; // 蹬地推進伸展曲線
     const stridePush = 0.5 + 0.5 * Math.sin(walkPhase * 2 - Math.PI * 0.35);
 
-    // 腳底貼地，身體透過非等比縮放完成重心沉降→蹬地舒展
-    walkScaleY = -profile.walkSquashAmp * plantHeavy + profile.walkSquashAmp * 0.46 * driveWave;
-    const shoulderShift =
-      qualityTier === 'low'
-        ? 0
-        : strideSin * (machine.weightClass === 'giant' ? 0.032 : 0.026);
-    walkScaleX =
-      profile.walkSquashAmp * 0.76 * plantHeavy -
-      profile.walkSquashAmp * 0.3 * driveWave +
-      shoulderShift;
+    if (machine.weightClass === 'giant') {
+      // 巨機／巨大怪獸（無幀 fallback）：腳底貼地，透過微幅重心沉降→蹬地舒展呈現重量感
+      walkScaleY = -profile.walkSquashAmp * plantHeavy + profile.walkSquashAmp * 0.46 * driveWave;
+      const shoulderShift = qualityTier === 'low' ? 0 : strideSin * 0.032;
+      walkScaleX =
+        profile.walkSquashAmp * 0.76 * plantHeavy -
+        profile.walkSquashAmp * 0.3 * driveWave +
+        shoulderShift;
+    } else {
+      // 英雄／雙足步兵（無幀 fallback）：嚴格貼地且取消垂直伸縮（walkScaleY = 0），
+      // 以水平步伐脈衝＋前傾＋scaleX 交替呈現行進感，徹底消除「upup 向前」上下跳動
+      walkScaleY = 0;
+      const strideScaleAlt = qualityTier === 'low' ? 0 : strideSin * 0.042;
+      walkScaleX = strideScaleAlt + profile.walkSquashAmp * 0.32 * plantHeavy;
+    }
 
     // 重心隨步伐前後轉移（始終朝行進方向推進）
-    walkOffsetX = facingDir * profile.walkStridePushPx * (0.2 + 0.8 * stridePush);
+    walkOffsetX = facingDir * profile.walkStridePushPx * (0.25 + 0.75 * stridePush);
 
     // 身體前傾慣性＋左右步態韻律（始終為正向面對方向，絕不向後搖晃）
     walkAngle =
       facingDir *
       profile.walkForwardLeanDeg *
-      (0.7 + 0.36 * driveWave + 0.14 * strideSin);
+      (0.72 + 0.28 * driveWave + (machine.weightClass === 'giant' ? 0.14 * strideSin : 0.08 * strideSin));
 
     // 陰影隨左右腳交替與踏地重量感微調位置、大小與橫向伸縮
     const footSpread = machine.weightClass === 'giant' ? 4.5 : 2.4;
@@ -762,7 +768,7 @@ export function evaluateAnimStateMachine(
         : 1 + (0.08 * (strideSin < 0 ? -strideSin : strideSin) - 0.03);
   }
 
-  // 待機呼吸＋微重心（低畫質自動略過微動態，保留清晰主要動作）
+  // 待機呼吸＋微重心（英雄雙足取消垂直伸縮，僅保留微弱水平重心；低畫質自動略過）
   const idleWeight = 1 - walkBlend;
   let idleOffsetX = 0;
   let idleAngle = 0;
@@ -772,8 +778,13 @@ export function evaluateAnimStateMachine(
   if (idleWeight > 0.01 && qualityTier !== 'low') {
     const breathe = Math.sin(machine.idleClock * profile.idleBreatheFreq * Math.PI);
     const weightShift = Math.sin(machine.idleClock * profile.idleBreatheFreq * Math.PI * 0.5);
-    idleScaleY = breathe * profile.idleBreatheAmp;
-    idleScaleX = -breathe * profile.idleBreatheAmp * 0.58;
+    if (machine.weightClass === 'giant') {
+      idleScaleY = breathe * profile.idleBreatheAmp;
+      idleScaleX = -breathe * profile.idleBreatheAmp * 0.58;
+    } else {
+      idleScaleY = 0;
+      idleScaleX = breathe * profile.idleBreatheAmp * 0.45;
+    }
     idleOffsetX =
       facingDir * (0.4 + 0.4 * weightShift) * (machine.weightClass === 'giant' ? 1.1 : 0.65);
     idleAngle = facingDir * (0.9 + 0.45 * weightShift);
