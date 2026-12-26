@@ -280,6 +280,20 @@ export const VILLAIN_V07_ANIMS = {
   special: 'villain-v07-special',
 } as const;
 
+/**
+ * villain_v10 6×6 動作精靈表（public/assets/sprites/villain-v10-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V10_ACTION_SHEET_KEY = 'villain-v10-action-sheet';
+
+export const VILLAIN_V10_ANIMS = {
+  walk: 'villain-v10-walk',
+  attackPunch: 'villain-v10-attack-punch',
+  attackClaw: 'villain-v10-attack-claw',
+  block: 'villain-v10-block',
+  hurt: 'villain-v10-hurt',
+  special: 'villain-v10-special',
+} as const;
+
 export interface HeroActionAnimSpec {
   readonly sheetKey: string;
   readonly facesLeft?: boolean;
@@ -319,6 +333,7 @@ export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>
   villain_loki: { sheetKey: VILLAIN_V05_ACTION_SHEET_KEY, anims: VILLAIN_V05_ANIMS },
   villain_v06: { sheetKey: VILLAIN_V06_ACTION_SHEET_KEY, anims: VILLAIN_V06_ANIMS },
   villain_v07: { sheetKey: VILLAIN_V07_ACTION_SHEET_KEY, anims: VILLAIN_V07_ANIMS },
+  villain_v10: { sheetKey: VILLAIN_V10_ACTION_SHEET_KEY, anims: VILLAIN_V10_ANIMS },
 };
 
 export function getHeroActionAnimSpec(unitId: string): HeroActionAnimSpec | undefined {
