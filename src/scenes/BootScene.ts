@@ -189,8 +189,36 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
-    // GIANT ACTION SHEETS：6 格動作精靈表（1536x256, 6x 256x256：0 idle, 1 attack斧, 2 attack拳, 3 block, 4 hurt, 5 special）
+    // GIANT ACTION SHEETS：6 格動作精靈表（1536x256, 6x 256x256：0 idle, 1 attack1, 2 attack2, 3 block, 4 hurt, 5 special）
+    this.load.spritesheet('giant-g01-action-sheet', './assets/sprites/giant-g01-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('giant-g02-action-sheet', './assets/sprites/giant-g02-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('giant-g03-action-sheet', './assets/sprites/giant-g03-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
     this.load.spritesheet('giant-g04-action-sheet', './assets/sprites/giant-g04-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m01-action-sheet', './assets/sprites/monster-m01-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m02-action-sheet', './assets/sprites/monster-m02-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m03-action-sheet', './assets/sprites/monster-m03-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m04-action-sheet', './assets/sprites/monster-m04-action-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
     });
@@ -281,11 +309,18 @@ export class BootScene extends Phaser.Scene {
       'giant-g02-walk-sheet',
       'giant-g03-walk-sheet',
       'giant-g04-walk-sheet',
+      'giant-g01-action-sheet',
+      'giant-g02-action-sheet',
+      'giant-g03-action-sheet',
       'giant-g04-action-sheet',
       'monster-m01-walk-sheet',
       'monster-m02-walk-sheet',
       'monster-m03-walk-sheet',
       'monster-m04-walk-sheet',
+      'monster-m01-action-sheet',
+      'monster-m02-action-sheet',
+      'monster-m03-action-sheet',
+      'monster-m04-action-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -503,19 +538,87 @@ export class BootScene extends Phaser.Scene {
         });
       }
     }
-    // 銀紅斧機 giant_g04 6 格戰鬥動作動畫（0 idle, 1 attack斧, 2 attack拳, 3 block, 4 hurt, 5 special）
-    if (this.textures.exists('giant-g04-action-sheet')) {
+    // 巨大機器人／巨大怪獸 6 格戰鬥動作動畫（0 idle, 1 attack1, 2 attack2, 3 block, 4 hurt, 5 special）
+    const giantActionSheets = [
+      {
+        sheetKey: 'giant-g01-action-sheet',
+        attack1Key: 'giant-g01-attack1',
+        attack2Key: 'giant-g01-attack2',
+        blockKey: 'giant-g01-block',
+        hurtKey: 'giant-g01-hurt',
+        specialKey: 'giant-g01-special',
+      },
+      {
+        sheetKey: 'giant-g02-action-sheet',
+        attack1Key: 'giant-g02-attack1',
+        attack2Key: 'giant-g02-attack2',
+        blockKey: 'giant-g02-block',
+        hurtKey: 'giant-g02-hurt',
+        specialKey: 'giant-g02-special',
+      },
+      {
+        sheetKey: 'giant-g03-action-sheet',
+        attack1Key: 'giant-g03-attack1',
+        attack2Key: 'giant-g03-attack2',
+        blockKey: 'giant-g03-block',
+        hurtKey: 'giant-g03-hurt',
+        specialKey: 'giant-g03-special',
+      },
+      {
+        sheetKey: 'giant-g04-action-sheet',
+        attack1Key: 'giant-g04-attack-axe',
+        attack2Key: 'giant-g04-attack-punch',
+        blockKey: 'giant-g04-block',
+        hurtKey: 'giant-g04-hurt',
+        specialKey: 'giant-g04-special',
+      },
+      {
+        sheetKey: 'monster-m01-action-sheet',
+        attack1Key: 'monster-m01-attack1',
+        attack2Key: 'monster-m01-attack2',
+        blockKey: 'monster-m01-block',
+        hurtKey: 'monster-m01-hurt',
+        specialKey: 'monster-m01-special',
+      },
+      {
+        sheetKey: 'monster-m02-action-sheet',
+        attack1Key: 'monster-m02-attack1',
+        attack2Key: 'monster-m02-attack2',
+        blockKey: 'monster-m02-block',
+        hurtKey: 'monster-m02-hurt',
+        specialKey: 'monster-m02-special',
+      },
+      {
+        sheetKey: 'monster-m03-action-sheet',
+        attack1Key: 'monster-m03-attack1',
+        attack2Key: 'monster-m03-attack2',
+        blockKey: 'monster-m03-block',
+        hurtKey: 'monster-m03-hurt',
+        specialKey: 'monster-m03-special',
+      },
+      {
+        sheetKey: 'monster-m04-action-sheet',
+        attack1Key: 'monster-m04-attack1',
+        attack2Key: 'monster-m04-attack2',
+        blockKey: 'monster-m04-block',
+        hurtKey: 'monster-m04-hurt',
+        specialKey: 'monster-m04-special',
+      },
+    ] as const;
+
+    for (const entry of giantActionSheets) {
+      if (!this.textures.exists(entry.sheetKey)) continue;
       for (const spec of [
-        { key: 'giant-g04-attack-axe', frames: [1, 1, 1, 0], frameRate: 8 },
-        { key: 'giant-g04-attack-punch', frames: [2, 2, 2, 0], frameRate: 9 },
-        { key: 'giant-g04-block', frames: [3, 3, 3, 0], frameRate: 9 },
-        { key: 'giant-g04-hurt', frames: [4, 4, 0], frameRate: 9 },
-        { key: 'giant-g04-special', frames: [5, 5, 5, 5, 0], frameRate: 9 },
+        { key: entry.attack1Key, frames: [1, 1, 1, 0], frameRate: 8 },
+        { key: entry.attack2Key, frames: [2, 2, 2, 0], frameRate: 9 },
+        { key: entry.blockKey, frames: [3, 3, 3, 0], frameRate: 9 },
+        { key: entry.hurtKey, frames: [4, 4, 0], frameRate: 9 },
+        { key: entry.specialKey, frames: [5, 5, 5, 5, 0], frameRate: 9 },
       ] as const) {
         if (!this.anims.exists(spec.key)) {
           this.anims.create({
             key: spec.key,
-            frames: this.anims.generateFrameNumbers('giant-g04-action-sheet', {
+            frames: this.anims.generateFrameNumbers(entry.sheetKey, {
               frames: [...spec.frames],
             }),
             frameRate: spec.frameRate,

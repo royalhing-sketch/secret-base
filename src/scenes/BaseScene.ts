@@ -857,6 +857,8 @@ export class BaseScene extends Phaser.Scene {
     idleTextureKey?: string;
     idleFrame?: number;
     walkAnimKey?: string;
+    actionSpec?: GiantActionAnimSpec;
+    attackCount?: number;
     isOutpost?: boolean;
     isTurretDefender?: boolean;
     isEnemyFacility?: boolean;
@@ -1116,6 +1118,7 @@ export class BaseScene extends Phaser.Scene {
 
   private currentTool: BaseToolMode = 'dig';
   private speedMode: GameSpeedMode = 'NORMAL';
+  private speedModeBeforePause: Exclude<GameSpeedMode, 'PAUSED'> = 'NORMAL';
   private simTimeMs = 0;
   private simulationPaused = false;
   private bossIntroPaused = false;
@@ -1307,6 +1310,7 @@ export class BaseScene extends Phaser.Scene {
     this.surfaceFacilityLevels = createDefaultFacilityLevels();
     this.dailyLedger = [];
     this.speedMode = 'NORMAL';
+    this.speedModeBeforePause = 'NORMAL';
     this.simTimeMs = 0;
     this.simulationPaused = false;
     this.bossIntroPaused = false;
@@ -2720,11 +2724,18 @@ export class BaseScene extends Phaser.Scene {
     return msg;
   }
 
-  private isTextInputFocused(): boolean {
-    const active = document.activeElement;
-    if (!active) return false;
-    const tag = active.tagName.toUpperCase();
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  private isTextInputFocused(target?: EventTarget | null): boolean {
+    const isInputElement = (el: EventTarget | null | undefined): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName.toUpperCase();
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        el.isContentEditable
+      );
+    };
+    return isInputElement(document.activeElement) || isInputElement(target);
   }
 
   private syncCustomHeroToRoster(): void {
@@ -3141,11 +3152,19 @@ export class BaseScene extends Phaser.Scene {
     this.emitHudState();
   };
   private readonly onSpeedSelect = (speed: GameSpeedMode): void => {
+    if (speed !== 'PAUSED') {
+      this.speedModeBeforePause = speed;
+    }
     this.speedMode = speed;
     this.applyPauseState(speed === 'PAUSED' || this.bossIntroPaused);
     audioSystem.playSfx('click');
     this.emitHudState();
   };
+  private togglePauseMode(): void {
+    const nextSpeed: GameSpeedMode =
+      this.speedMode === 'PAUSED' ? this.speedModeBeforePause : 'PAUSED';
+    this.onSpeedSelect(nextSpeed);
+  }
   private readonly onBossIntroEnd = (): void => {
     this.bossIntroPaused = false;
   };
@@ -8815,17 +8834,26 @@ export class BaseScene extends Phaser.Scene {
     const hasEarlyMonsterWalkSheet = Boolean(
       earlyMonsterWalkSpec && this.textures.exists(earlyMonsterWalkSpec.sheetKey)
     );
-    const useEarlyGiantMonsterArt = hasEarlyMonsterWalkSheet || hasGiantMonstersSheet;
-    const earlyMonsterIdleTex = hasEarlyMonsterWalkSheet
-      ? earlyMonsterWalkSpec!.sheetKey
-      : hasGiantMonstersSheet
-        ? giantMonstersTexKey
-        : undefined;
-    const earlyMonsterIdleFrame = hasEarlyMonsterWalkSheet
-      ? 0
-      : hasGiantMonstersSheet
-        ? mFrame
-        : undefined;
+    const earlyMonsterActionSpec = getGiantActionAnimSpec('monster_m01');
+    const hasEarlyMonsterActionSheet = Boolean(
+      earlyMonsterActionSpec && this.textures.exists(earlyMonsterActionSpec.sheetKey)
+    );
+    const useEarlyGiantMonsterArt =
+      hasEarlyMonsterActionSheet || hasEarlyMonsterWalkSheet || hasGiantMonstersSheet;
+    const earlyMonsterIdleTex = hasEarlyMonsterActionSheet
+      ? earlyMonsterActionSpec!.sheetKey
+      : hasEarlyMonsterWalkSheet
+        ? earlyMonsterWalkSpec!.sheetKey
+        : hasGiantMonstersSheet
+          ? giantMonstersTexKey
+          : undefined;
+    const earlyMonsterIdleFrame = hasEarlyMonsterActionSheet
+      ? earlyMonsterActionSpec!.idleFrame
+      : hasEarlyMonsterWalkSheet
+        ? 0
+        : hasGiantMonstersSheet
+          ? mFrame
+          : undefined;
     const hasEnemyMechSheet = this.textures.exists('enemy-mech-sheet');
     let monsterSpr: Phaser.GameObjects.Sprite;
     if (useEarlyGiantMonsterArt && earlyMonsterIdleTex !== undefined) {
@@ -8863,6 +8891,8 @@ export class BaseScene extends Phaser.Scene {
       idleTextureKey: earlyMonsterIdleTex,
       idleFrame: earlyMonsterIdleFrame,
       walkAnimKey: earlyMonsterWalkAnimKey,
+      actionSpec: hasEarlyMonsterActionSheet ? earlyMonsterActionSpec : undefined,
+      attackCount: 0,
       flying: false,
       hp: spec.hp,
       maxHp: spec.hp,
@@ -8876,6 +8906,7 @@ export class BaseScene extends Phaser.Scene {
         isGiant: true,
         isFlying: false,
         hasWalkFrames: earlyMonsterWalkAnimKey !== undefined,
+        hasActionFrames: hasEarlyMonsterActionSheet,
         phaseOffset: 0.7,
         heightOffsetY: useEarlyGiantMonsterArt ? 80 : 66,
         defaultFacesLeft: true,
@@ -9652,18 +9683,28 @@ export class BaseScene extends Phaser.Scene {
         const hasMonsterWalkSheet = Boolean(
           monsterWalkSpec && this.textures.exists(monsterWalkSpec.sheetKey)
         );
+        const monsterActionSpec = getGiantActionAnimSpec(monsterDef.id);
+        const hasMonsterActionSheet = Boolean(
+          monsterActionSpec && this.textures.exists(monsterActionSpec.sheetKey)
+        );
         const useGiantMonsterArt =
-          hasMonsterWalkSheet || (hasGiantMonstersSheet && mFrame !== undefined);
-        const monsterIdleTex = hasMonsterWalkSheet
-          ? monsterWalkSpec!.sheetKey
-          : hasGiantMonstersSheet && mFrame !== undefined
-            ? giantMonstersTexKey
-            : undefined;
-        const monsterIdleFrame = hasMonsterWalkSheet
-          ? 0
-          : hasGiantMonstersSheet && mFrame !== undefined
-            ? mFrame
-            : undefined;
+          hasMonsterActionSheet ||
+          hasMonsterWalkSheet ||
+          (hasGiantMonstersSheet && mFrame !== undefined);
+        const monsterIdleTex = hasMonsterActionSheet
+          ? monsterActionSpec!.sheetKey
+          : hasMonsterWalkSheet
+            ? monsterWalkSpec!.sheetKey
+            : hasGiantMonstersSheet && mFrame !== undefined
+              ? giantMonstersTexKey
+              : undefined;
+        const monsterIdleFrame = hasMonsterActionSheet
+          ? monsterActionSpec!.idleFrame
+          : hasMonsterWalkSheet
+            ? 0
+            : hasGiantMonstersSheet && mFrame !== undefined
+              ? mFrame
+              : undefined;
         const bossX = ox + (centerTx + 11.4 + bIdx * 1.4) * tw;
         const bossShadow = this.add
           .image(bossX, groundY + 1, 'unit-shadow')
@@ -9742,6 +9783,8 @@ export class BaseScene extends Phaser.Scene {
           idleTextureKey: monsterIdleTex,
           idleFrame: monsterIdleFrame,
           walkAnimKey: monsterWalkAnimKey,
+          actionSpec: hasMonsterActionSheet ? monsterActionSpec : undefined,
+          attackCount: 0,
           flying: false,
           hp: bossMaxHp,
           maxHp: bossMaxHp,
@@ -9755,6 +9798,7 @@ export class BaseScene extends Phaser.Scene {
             isGiant: true,
             isFlying: false,
             hasWalkFrames: monsterWalkAnimKey !== undefined,
+            hasActionFrames: hasMonsterActionSheet,
             weightClass: 'giant',
             phaseOffset: 0.7 + bIdx * 1.1,
             heightOffsetY: 78,
@@ -11664,6 +11708,9 @@ export class BaseScene extends Phaser.Scene {
     const mapPixelW = this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
 
     this.sentaiFinisherCooldownMs = spec.finisherCooldownMs;
+    if (mech.actionSpec) {
+      this.playGiantActionAnim(mech.sprite, mech.actionSpec.specialAnimKey, 'high');
+    }
     audioSystem.playSfx('special');
     audioSystem.playSfx('laser');
     this.cameras.main.shake(280, 0.0052);
@@ -11721,6 +11768,7 @@ export class BaseScene extends Phaser.Scene {
         e.isOutpost || e.isTurretDefender ? 0 : 1,
         e.isGiant
       );
+      this.triggerGiantHitOrBlockAction(e);
       this.spawnSparkBurst(e.sprite.x, ey, true);
       this.spawnSurfaceExplosion(e.sprite.x, ey, true);
     }
@@ -11948,6 +11996,7 @@ export class BaseScene extends Phaser.Scene {
           e.isOutpost || e.isTurretDefender ? 0 : 1,
           e.isGiant
         );
+        this.triggerGiantHitOrBlockAction(e);
         this.spawnSparkBurst(e.sprite.x, ey, true);
         this.spawnSurfaceExplosion(e.sprite.x, ey, e.isGiant || i === 0);
       }
@@ -12409,6 +12458,23 @@ export class BaseScene extends Phaser.Scene {
     }
     sprite.play(animKey, false);
     return true;
+  }
+
+  private triggerGiantHitOrBlockAction(
+    unit: {
+      sprite: Phaser.GameObjects.Sprite;
+      hp: number;
+      shield: number;
+      actionSpec?: GiantActionAnimSpec;
+    },
+    blocked = false
+  ): void {
+    if (unit.hp <= 0 || !unit.actionSpec) return;
+    const animKey =
+      blocked || unit.shield > 0
+        ? unit.actionSpec.blockAnimKey
+        : unit.actionSpec.hurtAnimKey;
+    this.playGiantActionAnim(unit.sprite, animKey, 'low');
   }
 
   private playOneShotAnim(
@@ -13256,6 +13322,7 @@ export class BaseScene extends Phaser.Scene {
     boss.freezeMs = Math.max(boss.freezeMs, 1400);
     const bonusCounterDmg = Math.max(24, Math.round(boss.maxHp * 0.06));
     this.applyShieldAndHpDamage(boss, bonusCounterDmg, 0);
+    this.triggerGiantHitOrBlockAction(boss, false);
 
     const fxY = boss.sprite.y - (boss.isGiant ? 78 : 34);
     this.spawnStatusPopup(boss.sprite.x, fxY - 26, `★ 破招中斷 -${bonusCounterDmg}!`, PALETTE.CYBER_CYAN);
@@ -13277,6 +13344,9 @@ export class BaseScene extends Phaser.Scene {
     const phaseMult = boss.bossPhase === 3 ? 1.25 : boss.bossPhase === 2 ? 1.12 : 1.0;
     const skillDmg = Math.max(16, Math.round(boss.atk * 0.55 * phaseMult));
 
+    if (boss.actionSpec) {
+      this.playGiantActionAnim(boss.sprite, boss.actionSpec.specialAnimKey, 'high');
+    }
     audioSystem.playSfx('explosion');
     this.triggerSubtleShake('heavy');
 
@@ -13325,6 +13395,7 @@ export class BaseScene extends Phaser.Scene {
       ) {
         const dealt = this.applyHeroTechHitToPlayerTarget(this.liveHeroMech, skillDmg, true);
         this.spawnDamageNumber(this.liveHeroMech.sprite.x, this.liveHeroMech.sprite.y - 96, dealt, 'enemy');
+        this.triggerGiantHitOrBlockAction(this.liveHeroMech);
       }
       return;
     }
@@ -13353,6 +13424,7 @@ export class BaseScene extends Phaser.Scene {
           true
         );
         this.spawnDamageNumber(this.liveHeroMech.sprite.x, this.liveHeroMech.sprite.y - 96, dealt, 'enemy');
+        this.triggerGiantHitOrBlockAction(this.liveHeroMech);
       }
       return;
     }
@@ -13377,6 +13449,7 @@ export class BaseScene extends Phaser.Scene {
       ) {
         const dealt = this.applyHeroTechHitToPlayerTarget(this.liveHeroMech, skillDmg, true);
         this.spawnDamageNumber(this.liveHeroMech.sprite.x, this.liveHeroMech.sprite.y - 96, dealt, 'enemy');
+        this.triggerGiantHitOrBlockAction(this.liveHeroMech);
       }
     }
   }
@@ -13702,6 +13775,7 @@ export class BaseScene extends Phaser.Scene {
           walkAnim,
           target.motion
         );
+        this.triggerGiantHitOrBlockAction(target);
         this.spawnSparkBurst(target.sprite.x, targetY, target.isGiant);
         this.spawnSurfaceExplosion(target.sprite.x, targetY, false);
       } else {
@@ -13894,8 +13968,8 @@ export class BaseScene extends Phaser.Scene {
                 m.attackCount % 3 === 0
                   ? m.actionSpec.specialAnimKey
                   : m.attackCount % 2 === 1
-                    ? m.actionSpec.attackAxeAnimKey
-                    : m.actionSpec.attackPunchAnimKey;
+                    ? m.actionSpec.attack1AnimKey
+                    : m.actionSpec.attack2AnimKey;
               this.playGiantActionAnim(
                 m.sprite,
                 meleeAnimKey,
@@ -13952,6 +14026,7 @@ export class BaseScene extends Phaser.Scene {
                   undefined,
                   e.motion
                 );
+                this.triggerGiantHitOrBlockAction(e);
                 this.spawnSparkBurst(e.sprite.x, targetY, true);
               }
             }
@@ -14029,12 +14104,15 @@ export class BaseScene extends Phaser.Scene {
               walkAnim,
               target.motion
             );
+            this.triggerGiantHitOrBlockAction(target);
             this.spawnSparkBurst(target.sprite.x, targetY, true);
             this.spawnSurfaceExplosion(target.sprite.x, targetY, false);
             m.fireCooldownMs = Math.round(1120 / pAtkSpeedDiv);
           } else if (m.id === 'giant_g01' && m.attackCount % 3 === 0) {
             // HEAD 專屬必殺：g01 火箭飛拳（每 3 發一次，其餘跟換裝形態攻擊）
-            if (!m.isGiantSheet && this.textures.exists('hero-mech-sheet')) {
+            if (m.actionSpec) {
+              this.playGiantActionAnim(m.sprite, m.actionSpec.specialAnimKey, 'high');
+            } else if (!m.isGiantSheet && this.textures.exists('hero-mech-sheet')) {
               this.playOneShotAnim(m.sprite, 'hero-mech-ai-fire', 'hero-mech-ai-walk');
             }
             const fireX = m.sprite.x + dir * 48;
@@ -14083,8 +14161,8 @@ export class BaseScene extends Phaser.Scene {
                 m.attackCount % 3 === 0
                   ? m.actionSpec.specialAnimKey
                   : m.attackCount % 2 === 1
-                    ? m.actionSpec.attackAxeAnimKey
-                    : m.actionSpec.attackPunchAnimKey;
+                    ? m.actionSpec.attack1AnimKey
+                    : m.actionSpec.attack2AnimKey;
               this.playGiantActionAnim(
                 m.sprite,
                 salvoAnimKey,
@@ -14114,6 +14192,7 @@ export class BaseScene extends Phaser.Scene {
                 undefined,
                 target.motion
               );
+              this.triggerGiantHitOrBlockAction(target);
               this.spawnSparkBurst(target.sprite.x, targetY, true);
               this.spawnSurfaceExplosion(target.sprite.x, targetY, true);
             } else {
@@ -14154,8 +14233,8 @@ export class BaseScene extends Phaser.Scene {
             if (m.actionSpec) {
               const rapidAnimKey =
                 m.attackCount % 2 === 1
-                  ? m.actionSpec.attackAxeAnimKey
-                  : m.actionSpec.attackPunchAnimKey;
+                  ? m.actionSpec.attack1AnimKey
+                  : m.actionSpec.attack2AnimKey;
               this.playGiantActionAnim(m.sprite, rapidAnimKey, 'normal');
             }
             this.spawnMuzzleFlash(m.sprite.x + dir * 46, fireY, dir, 0.28);
@@ -14371,6 +14450,7 @@ export class BaseScene extends Phaser.Scene {
               walkAnim,
               target.motion
             );
+            this.triggerGiantHitOrBlockAction(target);
             this.spawnSparkBurst(target.sprite.x, slashY, target.isGiant);
             audioSystem.playSfx('special');
           } else {
@@ -14542,7 +14622,20 @@ export class BaseScene extends Phaser.Scene {
         Math.abs(dist) <= enemy.rangePx &&
         enemy.fireCooldownMs <= 0
       ) {
-        if (
+        enemy.attackCount = (enemy.attackCount ?? 0) + 1;
+        if (enemy.actionSpec) {
+          const useSpecialFrame = !enemy.bossProfile && enemy.attackCount % 3 === 0;
+          const atkAnimKey = useSpecialFrame
+            ? enemy.actionSpec.specialAnimKey
+            : enemy.attackCount % 2 === 1
+              ? enemy.actionSpec.attack1AnimKey
+              : enemy.actionSpec.attack2AnimKey;
+          this.playGiantActionAnim(
+            enemy.sprite,
+            atkAnimKey,
+            useSpecialFrame ? 'high' : 'normal'
+          );
+        } else if (
           enemy.isGiant &&
           !enemy.isGiantMonster &&
           !enemy.isOutpost &&
@@ -14771,6 +14864,7 @@ export class BaseScene extends Phaser.Scene {
                   : 'enemy-trooper-ai-walk';
             if (!isStationary && e.shield > 0) {
               this.applyUnitBlockFeedback(e.sprite, p.vx >= 0 ? 1 : -1, e.motion);
+              this.triggerGiantHitOrBlockAction(e, true);
             } else {
               this.applyUnitHitFeedback(
                 e.sprite,
@@ -14781,6 +14875,7 @@ export class BaseScene extends Phaser.Scene {
                 walkAnim,
                 e.motion
               );
+              this.triggerGiantHitOrBlockAction(e, false);
             }
             this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive || e.isGiant);
             this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
@@ -15457,10 +15552,11 @@ export class BaseScene extends Phaser.Scene {
         d: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D),
       };
 
-      const guardKey = (fn: () => void): (() => void) => () => {
-        if (this.isTextInputFocused()) return;
-        fn();
-      };
+      const guardKey = (fn: (event?: KeyboardEvent) => void): ((event?: KeyboardEvent) => void) =>
+        (event?: KeyboardEvent) => {
+          if (this.isTextInputFocused(event?.target)) return;
+          fn(event);
+        };
 
       this.input.keyboard.on('keydown-ONE', guardKey(() => this.selectTool('move')));
       this.input.keyboard.on('keydown-TWO', guardKey(() => this.selectTool('dig')));
@@ -15508,14 +15604,15 @@ export class BaseScene extends Phaser.Scene {
       this.input.keyboard.on('keydown-N', guardKey(() => this.onSetGiantMechLoadout()));
       this.input.keyboard.on(
         'keydown-SPACE',
-        guardKey(() => {
+        guardKey((event?: KeyboardEvent) => {
+          if (event?.repeat) return;
           if (this.photoModeActive) {
             this.game.events.emit('photo:captureRequest');
             return;
           }
           if (!this.inBattle && !this.bossIntroPaused) {
-            this.triggerWolverineSlash();
-            audioSystem.playSfx('special');
+            event?.preventDefault();
+            this.togglePauseMode();
           }
         })
       );
