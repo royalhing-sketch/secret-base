@@ -508,7 +508,7 @@ export class RoomSystem {
     return completed;
   }
 
-  public damageRoomAt(tx: number, ty: number, amount = 50): RoomActionResult {
+  public damageRoomAt(tx: number, ty: number, amount = 50, allowZero = false): RoomActionResult {
     const room = this.getRoomAt(tx, ty);
     if (!room) {
       return { ok: false, message: '該格無房間可以測試受損。' };
@@ -516,7 +516,7 @@ export class RoomSystem {
     if (room.status === 'constructing') {
       return { ok: false, message: '建造中嘅房間暫不進行受損測試。' };
     }
-    room.hp = Math.max(10, room.hp - amount);
+    room.hp = Math.max(allowZero ? 0 : 10, room.hp - amount);
     const def = ALL_ROOMS[room.type];
     const repairCost = this.getRepairCost(room.type);
     return {

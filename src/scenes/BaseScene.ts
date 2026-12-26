@@ -88,6 +88,7 @@ import {
   SurfaceFacilityId,
   TRAP_DEFS,
   TrapId,
+  TURRET_DEFS,
   TurretId,
 } from '../data/rooms';
 // 管理研究科技樹（techTree.ts：兵器／防禦／經營 3 分支 × 4 階 = 12 項）——與英雄天賦星盤並存
@@ -143,15 +144,19 @@ import {
   getGiantMonsterSheetFrame,
   getGiantRobotSheetFrame,
   getGiantWalkAnimSpec,
+  getHeroActionAnimSpec,
   getR1HeroSheetFrame,
   getR1VillainSheetFrame,
   getR2HeroSheetFrame,
   getR2VillainSheetFrame,
+  getStaffVarietyWalkAnimKey,
   GIANT_ROBOTS_SHEET_KEY,
   GiantActionAnimSpec,
+  HeroActionAnimSpec,
   isExpandedHeroId,
   isR2HeroId,
   isR2VillainId,
+  isStaffVarietyRole,
   LegacyStaffRoleKey,
   R2_HEROES_SHEET_KEY,
   R2_VILLAINS_SHEET_KEY,
@@ -679,6 +684,7 @@ interface AmbientStaffAgent {
   walkAnimKey: string;
   workAnimKey: string;
   idleTexKey: string;
+  varietyIdleFrame: number;
   isVarietySheet: boolean;
   useLegacyAiSheet: boolean;
   combatTier: StaffCombatTier;
@@ -783,6 +789,53 @@ interface PooledDamageNumber {
   elapsedMs: number;
   durationMs: number;
   baseScale: number;
+}
+
+interface QaSurfaceUnitSnapshot {
+  id: string;
+  kind: string;
+  hp: number;
+  maxHp: number;
+  x: number;
+  y: number;
+  animKey: string | null;
+  textureKey: string | null;
+}
+
+interface QaCommandRoomSnapshot {
+  hp: number;
+  maxHp: number;
+  status: string;
+}
+
+interface QaStateSnapshot {
+  liveBattleActive: boolean;
+  inBattle: boolean;
+  pendingDeploy: boolean;
+  bankrupt: boolean;
+  bankruptReason: string | null;
+  lastMessage: string;
+  wavesCleared: number;
+  playerSurfaceUnitCount: number;
+  playerSurfaceUnits: QaSurfaceUnitSnapshot[];
+  enemySurfaceUnitCount: number;
+  enemySurfaceUnits: QaSurfaceUnitSnapshot[];
+  commandRoom: QaCommandRoomSnapshot | null;
+  surfaceFacilityTotalHp: number;
+  undergroundInvaderCount: number;
+}
+
+interface BaseSceneQaHook {
+  state: () => QaStateSnapshot;
+  startBattle: () => QaStateSnapshot;
+  confirmDeploy: () => QaStateSnapshot;
+  bringUnitsToCombat: () => QaStateSnapshot;
+  ensureCommandRoom: () => QaStateSnapshot;
+  forceExplosion: () => QaStateSnapshot;
+  killPlayerSurfaceUnits: () => QaStateSnapshot;
+  damageCommandRoom: (amount?: number) => QaStateSnapshot;
+  occupyCommandRoom: () => QaStateSnapshot;
+  skipOnboarding: () => QaStateSnapshot;
 }
 /** 效能上限與物件池常數（目標穩定 60fps、熱迴圈零配置） */
 const MAX_POOLED_FX = 40;
@@ -947,6 +1000,8 @@ export class BaseScene extends Phaser.Scene {
     name: string;
     isWolverine: boolean;
     isR1Hero: boolean;
+    heroActionSpec?: HeroActionAnimSpec;
+    attackCount?: number;
     flying: boolean;
     isMelee: boolean;
     hp: number;
@@ -1107,6 +1162,10 @@ export class BaseScene extends Phaser.Scene {
   private undergroundBreachTriggered = false;
   private undergroundBreachDeferred = false;
   private undergroundReinforceDeferred = false;
+  private surfaceAlliesWipedNotified = false;
+  private surfaceEntranceHp = 220;
+  private surfaceEntranceMaxHp = 220;
+  private surfaceFacilityHpMap = new Map<string, { hp: number; maxHp: number }>();
   private undergroundBreachDelayMs = 0;
   private undergroundReinforceTimerMs = 0;
   private undergroundCommandAlarmed = false;
@@ -1203,6 +1262,7 @@ export class BaseScene extends Phaser.Scene {
   private lastMessage = '';
   private lastHoverCoord: TileCoord | null = null;
   private rng!: () => number;
+  private qaHookRef: BaseSceneQaHook | null = null;
 
   private customHero: CustomHeroConfig | null = null;
   private achievementState: AchievementSaveState = loadAchievementsFromStorage();
@@ -1628,8 +1688,10 @@ export class BaseScene extends Phaser.Scene {
       this.bossTelegraphGraphics?.destroy();
       this.bossTelegraphText?.destroy();
       this.teardownUiBridge();
+      this.uninstallQaHook();
     });
 
+    this.installQaHookIfEnabled();
     this.emitHudState();
     if (this.gameMode === 'daily') {
       this.game.events.emit('transition:chapter', {
@@ -5431,6 +5493,7 @@ export class BaseScene extends Phaser.Scene {
       if (turret) {
         const aiKey = `turret-art-${turret.type}`;
         const hasAi = this.textures.exists(aiKey);
+        // 224x224 半寫實砲台圖統一以 76x76 顯示，貼合 72px 格寬與地上設施比例
         const img = hasAi
           ? this.add.image(cx, groundY + 2, aiKey).setOrigin(0.5, 1).setDisplaySize(76, 76)
           : this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
@@ -5795,8 +5858,8 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 修復 staff-variety-sheet（1024x128）中角色跨 128px 格線被切半嘅問題：
-   * 掃描每格透明通道找出左右被切開嘅角色半身，無縫拼接並置中貼底重繪至乾淨 8x128x128 貼圖。
+   * 舊版 staff-variety-sheet（1024x128 單行）跨格線修復邏輯；
+   * 新版 768x1024（6欄x8行步行表）已切好，直接繞過唔好重構以免破壞新圖。
    */
   private ensureCleanStaffVarietySheet(): void {
     if (this.textures.exists(STAFF_VARIETY_CLEAN_SHEET_KEY)) return;
@@ -5805,6 +5868,7 @@ export class BaseScene extends Phaser.Scene {
 
     try {
       const srcTex = this.textures.get(STAFF_VARIETY_SHEET_KEY);
+      if (srcTex.frameTotal > 16) return;
       const srcImg = srcTex.getSourceImage() as HTMLImageElement | HTMLCanvasElement | null;
       if (!srcImg) return;
 
@@ -5812,6 +5876,7 @@ export class BaseScene extends Phaser.Scene {
         srcImg instanceof HTMLImageElement ? srcImg.naturalWidth || srcImg.width : srcImg.width;
       const imgH =
         srcImg instanceof HTMLImageElement ? srcImg.naturalHeight || srcImg.height : srcImg.height;
+      if (imgH > 160) return;
       const cellCount = 8;
       const cellW = Math.floor(imgW / cellCount);
       const cellH = imgH;
@@ -6019,9 +6084,12 @@ export class BaseScene extends Phaser.Scene {
         : visual.textureKey;
     const combatRoleId = ambientRoleToStaffRoleId(roleKey);
     const combatSpec = getStaffCombatSpec(combatRoleId);
-    const walkAnimKey = visual.useLegacyAiSheet
-      ? `${visual.legacyRole}-ai-walk`
-      : `${visual.legacyRole}-walk`;
+    const walkAnimKey =
+      visual.isVarietySheet && isStaffVarietyRole(roleKey)
+        ? getStaffVarietyWalkAnimKey(roleKey)
+        : visual.useLegacyAiSheet
+          ? `${visual.legacyRole}-ai-walk`
+          : `${visual.legacyRole}-walk`;
     const workAnimKey = `${visual.legacyRole}-ai-work`;
     const idleTexKey = `${visual.legacyRole}-0`;
 
@@ -6040,7 +6108,7 @@ export class BaseScene extends Phaser.Scene {
             .setOrigin(0.5, 1)
             .setScale(1.35);
 
-    if (!visual.isVarietySheet && this.anims.exists(walkAnimKey)) {
+    if (this.anims.exists(walkAnimKey)) {
       spr.play(walkAnimKey);
       if (this.simulationPaused) {
         spr.anims.pause();
@@ -6077,6 +6145,7 @@ export class BaseScene extends Phaser.Scene {
       walkAnimKey,
       workAnimKey,
       idleTexKey,
+      varietyIdleFrame: visual.frame,
       isVarietySheet: visual.isVarietySheet,
       useLegacyAiSheet: visual.useLegacyAiSheet,
       combatTier: combatSpec.tier,
@@ -6524,6 +6593,7 @@ export class BaseScene extends Phaser.Scene {
       workAnimKey,
       idleTexKey,
       isVarietySheet,
+      varietyIdleFrame: 0,
       useLegacyAiSheet,
       combatTier: 'hero',
       behavior: 'engage',
@@ -6804,27 +6874,33 @@ export class BaseScene extends Phaser.Scene {
     const hasAnimExplosion =
       this.textures.exists('fx-explosion-sheet') && this.anims.exists('fx-explosion-anim');
     if (hasAnimExplosion) {
-      const blast = this.add
-        .sprite(x, y - 18, 'fx-explosion-sheet', 0)
-        .setDepth(9525)
-        .setScale(0.28);
-      blast.play('fx-explosion-anim');
-      blast.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
-        if (blast.active) blast.destroy();
-      });
+      this.playExplosionSpriteFx(x, y - 18, 9525, 0.28);
     } else {
       const puff = this.add
         .image(x, y - 18, 'fx-explosion-puff')
         .setDepth(9525)
-        .setScale(0.85);
+        .setScale(0.85)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(0.2);
       this.tweens.add({
         targets: puff,
-        scaleX: 1.3,
-        scaleY: 1.3,
-        alpha: 0,
-        duration: 320,
-        ease: 'Cubic.easeOut',
-        onComplete: () => puff.destroy(),
+        scaleX: 1.08,
+        scaleY: 1.08,
+        alpha: 0.9,
+        duration: 60,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!puff.active) return;
+          this.tweens.add({
+            targets: puff,
+            scaleX: 1.3,
+            scaleY: 1.3,
+            alpha: 0,
+            duration: 260,
+            ease: 'Cubic.easeOut',
+            onComplete: () => puff.destroy(),
+          });
+        },
       });
     }
     this.spawnSparkBurst(x, y - 18, false);
@@ -6866,16 +6942,19 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 判斷地面戰是否正處於雙方交戰未分勝負階段：
-   * 我方仍有出擊單位（英雄／載具或巨大機甲）且敵方仍有地面單位存活。
+   * 判斷地面戰是否正處於雙方交戰或地面設施防禦階段：
+   * 只要地面戰仍在進行且敵軍存活（包含我方地面單位全滅後敵軍進攻地面設施／入口階段），
+   * 先延遲地下突破，待敵軍真正攻破入口並結束地面戰後立即啟動地下入侵（與 fix4 deferred 邏輯銜接）。
    */
   private isSurfaceCombatOngoing(): boolean {
     if (!this.liveBattleActive) return false;
     const hasAliveEnemy = this.liveEnemies.some((e) => e.hp > 0 && e.sprite.active);
+    if (!hasAliveEnemy) return false;
     const hasAliveAlly =
       this.liveDefenders.some((d) => d.hp > 0 && (d.sprite.active || d.fusedHidden)) ||
       (this.liveHeroMech !== null && this.liveHeroMech.hp > 0 && this.liveHeroMech.sprite.active);
-    return hasAliveEnemy && hasAliveAlly;
+    if (hasAliveAlly) return true;
+    return !this.liveWaveIsCounterattack && !this.liveWaveIsEarlyMonster && this.surfaceEntranceHp > 0;
   }
 
   private updateUndergroundInvasion(delta: number): void {
@@ -7225,10 +7304,22 @@ export class BaseScene extends Phaser.Scene {
                 (1 - this.getManageTechBonuses().roomDamageReduction)
             )
           );
-          this.roomSystem.damageRoomAt(inv.tx, inv.ty, cmdDmg);
+          this.roomSystem.damageRoomAt(inv.tx, inv.ty, cmdDmg, true);
           this.spawnSparkBurst(inv.x, inv.y - 22, true);
           this.spawnPixelBurst(inv.tx, inv.ty, 'fx-boom', 4);
           this.rebuildRoomVisuals();
+          if (currentRoom.hp <= 0 && !this.economySystem.state.bankrupt) {
+            this.economySystem.state.bankrupt = true;
+            this.economySystem.state.bankruptReason =
+              '司令室遭敵軍占領，秘密基地淪陷！防衛作戰失敗。';
+            this.simulationPaused = true;
+            this.cleanupUndergroundInvasion();
+            audioSystem.playSfx('alarm_critical');
+            this.lastMessage = '✖ 司令室遭敵軍占領！秘密基地淪陷，作戰落敗！';
+            this.game.events.emit('cutscene:show', '✖ 司令室遭敵軍占領！秘密基地淪陷！');
+            this.emitHudState();
+            return;
+          }
         }
         const ugView = this.cameras.main.worldView;
         const invOffscreen =
@@ -7534,7 +7625,24 @@ export class BaseScene extends Phaser.Scene {
       return;
     }
 
-    if (!agent.isVarietySheet) {
+    if (agent.isVarietySheet) {
+      if (mode === 'walk' || mode === 'flee' || mode === 'intercept') {
+        if (
+          this.anims.exists(agent.walkAnimKey) &&
+          (!agent.sprite.anims.isPlaying ||
+            agent.sprite.anims.currentAnim?.key !== agent.walkAnimKey)
+        ) {
+          agent.sprite.play(agent.walkAnimKey, true);
+        }
+      } else {
+        if (agent.sprite.anims.isPlaying) {
+          agent.sprite.stop();
+        }
+        if (Number(agent.sprite.frame.name) !== agent.varietyIdleFrame) {
+          agent.sprite.setFrame(agent.varietyIdleFrame);
+        }
+      }
+    } else {
       if (mode === 'walk' || mode === 'flee' || mode === 'intercept') {
         if (
           agent.sprite.anims.currentAnim?.key !== agent.walkAnimKey &&
@@ -9525,6 +9633,9 @@ export class BaseScene extends Phaser.Scene {
     this.liveWaveIsCounterattack = false;
     this.liveWaveIsEarlyMonster = false;
     this.lowHpAlertShown = false;
+    this.surfaceAlliesWipedNotified = false;
+    this.surfaceEntranceHp = this.surfaceEntranceMaxHp;
+    this.surfaceFacilityHpMap.clear();
     const diff = getDifficultyConfig(this.difficulty);
     const endlessSpec =
       this.gameMode === 'endless' ? getEndlessWaveScaling(this.wavesCleared + 1) : null;
@@ -10484,6 +10595,7 @@ export class BaseScene extends Phaser.Scene {
       let vehicleLabel: Phaser.GameObjects.Text | undefined;
       let usesLeftFacingSheet = false;
       let vehicleEvilTint: number | undefined;
+      let resolvedHeroActionSpec: HeroActionAnimSpec | undefined;
       if (isCustomHero) {
         if (hasR1HeroesSheet) {
           spr = this.add
@@ -10547,7 +10659,19 @@ export class BaseScene extends Phaser.Scene {
           .setResolution(2);
         this.surfaceBattleLayer.add([shadow, spr, vehicleLabel]);
       } else {
-        if (r1Frame !== undefined && hasR1HeroesSheet) {
+        const candidateHeroActionSpec = getHeroActionAnimSpec(u.id);
+        if (
+          candidateHeroActionSpec &&
+          this.textures.exists(candidateHeroActionSpec.sheetKey) &&
+          this.textures.get(candidateHeroActionSpec.sheetKey).frameTotal > 33
+        ) {
+          resolvedHeroActionSpec = candidateHeroActionSpec;
+          const displaySize = isTankGolem ? 66 : 56;
+          spr = this.add
+            .sprite(spawnX, spawnY, candidateHeroActionSpec.sheetKey, 0)
+            .setOrigin(0.5, 1)
+            .setDisplaySize(displaySize, displaySize);
+        } else if (r1Frame !== undefined && hasR1HeroesSheet) {
           const displaySize = isTankGolem ? 66 : 56;
           spr = this.add
             .sprite(spawnX, spawnY, r1HeroesTexKey, r1Frame)
@@ -10657,6 +10781,8 @@ export class BaseScene extends Phaser.Scene {
         name: vehicleSpec !== undefined ? `${vehicleSpec.vehicleName}(${u.name})` : isWolv ? '金剛狼' : u.name,
         isWolverine: isWolv,
         isR1Hero: isR1Hero || isCustomHero,
+        heroActionSpec: resolvedHeroActionSpec,
+        attackCount: 0,
         flying: vehicleSpec !== undefined ? vehicleSpec.flying : u.flying,
         isMelee: isMeleeUnit,
         hp: scaledHp,
@@ -10707,9 +10833,15 @@ export class BaseScene extends Phaser.Scene {
       });
     });
 
-    // 高空特攝支援戰機進場
+    // 高空特攝支援戰機進場（僅於我方有派駐地面部隊／巨機時提供空中支援）
     const hasHeroJetSheet = this.textures.exists('hero-jet-sheet');
-    if (hasHeroJetSheet || this.textures.exists('hero-jet')) {
+    const willDeployGiant = selection
+      ? selection.giantIds.some((gid) => GIANT_HERO_UNITS.some((g) => g.id === gid))
+      : true;
+    if (
+      (activeDefs.length > 0 || willDeployGiant) &&
+      (hasHeroJetSheet || this.textures.exists('hero-jet'))
+    ) {
       let jetSpr: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
       if (hasHeroJetSheet) {
         const animJet = this.add
@@ -11263,15 +11395,30 @@ export class BaseScene extends Phaser.Scene {
       );
       if (!fx) continue;
       const angle = (Math.PI * 2 * idx) / spec.auraColors.length;
-      fx.setPosition(x, y).setDepth(9585).setTint(color);
+      fx.setPosition(x, y).setDepth(9585).setTint(color).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.2);
       fx.setScale(hasCombatSheet ? 0.34 : 1.6);
+      this.tweens.add({
+        targets: fx,
+        alpha: 0.95,
+        duration: 65,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!fx.active) return;
+          this.tweens.add({
+            targets: fx,
+            alpha: 0,
+            delay: 90,
+            duration: 265,
+            ease: 'Cubic.easeOut',
+          });
+        },
+      });
       this.tweens.add({
         targets: fx,
         x: x + Math.cos(angle) * 86,
         y: y + Math.sin(angle) * 64,
         scaleX: hasCombatSheet ? 0.48 : 2.1,
         scaleY: hasCombatSheet ? 0.48 : 2.1,
-        alpha: 0,
         duration: 420,
         ease: 'Cubic.easeOut',
         onComplete: () => this.releasePooledFx(fx),
@@ -11520,6 +11667,7 @@ export class BaseScene extends Phaser.Scene {
         img.setScale(1);
         img.setRotation(0);
         img.setFlipX(false);
+        img.setBlendMode(Phaser.BlendModes.NORMAL);
         img.clearTint();
         return img;
       }
@@ -11532,6 +11680,7 @@ export class BaseScene extends Phaser.Scene {
     img.setActive(false);
     img.setVisible(false);
     img.setPosition(-9999, -9999);
+    img.setBlendMode(Phaser.BlendModes.NORMAL);
     img.clearTint();
   }
 
@@ -11570,6 +11719,7 @@ export class BaseScene extends Phaser.Scene {
         img.setScale(1);
         img.setRotation(0);
         img.setFlipX(false);
+        img.setBlendMode(Phaser.BlendModes.NORMAL);
         img.clearTint();
         return img;
       }
@@ -11583,6 +11733,7 @@ export class BaseScene extends Phaser.Scene {
     img.setActive(false);
     img.setVisible(false);
     img.setPosition(-9999, -9999);
+    img.setBlendMode(Phaser.BlendModes.NORMAL);
     img.clearTint();
   }
 
@@ -11738,6 +11889,7 @@ export class BaseScene extends Phaser.Scene {
       part.setPosition(targetX + off[0], targetY + off[1]);
       part.setScale(hasCombatSheet ? 0.28 : 1.5);
       part.setTint(loadout.accentColor);
+      part.setBlendMode(Phaser.BlendModes.ADD);
       part.setRotation(Math.atan2(-off[1], -off[0]));
       this.tweens.add({
         targets: part,
@@ -12477,6 +12629,12 @@ export class BaseScene extends Phaser.Scene {
     } satisfies ComboCutinPayload);
 
     this.executePairComboVfx(chosen, partnerA, partnerB, impactX, impactY);
+    if (partnerA.heroActionSpec) {
+      this.playGiantActionAnim(partnerA.sprite, partnerA.heroActionSpec.anims.special, 'high');
+    }
+    if (partnerB.heroActionSpec) {
+      this.playGiantActionAnim(partnerB.sprite, partnerB.heroActionSpec.anims.special, 'high');
+    }
 
     let hitCount = 0;
     for (let i = 0; i < this.liveEnemies.length; i += 1) {
@@ -12616,11 +12774,28 @@ export class BaseScene extends Phaser.Scene {
       fx.setPosition(impactX, impactY);
       fx.setScale(hasCombatSheet ? 0.24 : 1.3);
       fx.setTint(p % 2 === 0 ? colA : colB);
+      fx.setBlendMode(Phaser.BlendModes.ADD);
+      fx.setAlpha(0.2);
+      this.tweens.add({
+        targets: fx,
+        alpha: 0.95,
+        duration: 55,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!fx.active) return;
+          this.tweens.add({
+            targets: fx,
+            alpha: 0,
+            delay: 65,
+            duration: 220,
+            ease: 'Cubic.easeOut',
+          });
+        },
+      });
       this.tweens.add({
         targets: fx,
         x: impactX + Math.cos(angle) * 76,
         y: impactY + Math.sin(angle) * 52,
-        alpha: 0,
         duration: 340,
         ease: 'Cubic.easeOut',
         onComplete: () => this.releasePooledFx(fx),
@@ -12676,16 +12851,29 @@ export class BaseScene extends Phaser.Scene {
       .setPosition(x, y)
       .setDepth(9525)
       .setScale(initScale)
-      .setFlipX(dir < 0);
+      .setFlipX(dir < 0)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0.25);
     if (!hasCombatSheet) flash.setTint(PALETTE_HEX.GOLD_BRIGHT);
     this.tweens.add({
       targets: flash,
-      scaleX: initScale * 1.25,
-      scaleY: initScale * 1.25,
-      alpha: 0,
-      duration: 110,
-      ease: 'Cubic.easeOut',
-      onComplete: () => this.releasePooledFx(flash),
+      scaleX: initScale * 1.12,
+      scaleY: initScale * 1.12,
+      alpha: 0.95,
+      duration: 35,
+      ease: 'Quad.easeOut',
+      onComplete: () => {
+        if (!flash.active) return;
+        this.tweens.add({
+          targets: flash,
+          scaleX: initScale * 1.25,
+          scaleY: initScale * 1.25,
+          alpha: 0,
+          duration: 85,
+          ease: 'Cubic.easeOut',
+          onComplete: () => this.releasePooledFx(flash),
+        });
+      },
     });
   }
 
@@ -12699,15 +12887,28 @@ export class BaseScene extends Phaser.Scene {
         .setPosition(x, y)
         .setDepth(9535)
         .setScale(baseScale)
-        .setRotation((this.rng() - 0.5) * 0.9);
+        .setRotation((this.rng() - 0.5) * 0.9)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(0.25);
       this.tweens.add({
         targets: spark,
-        scaleX: baseScale * 1.35,
-        scaleY: baseScale * 1.35,
-        alpha: 0,
-        duration: 160,
-        ease: 'Cubic.easeOut',
-        onComplete: () => this.releasePooledFx(spark),
+        scaleX: baseScale * 1.15,
+        scaleY: baseScale * 1.15,
+        alpha: 0.95,
+        duration: 40,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!spark.active) return;
+          this.tweens.add({
+            targets: spark,
+            scaleX: baseScale * 1.35,
+            scaleY: baseScale * 1.35,
+            alpha: 0,
+            duration: 130,
+            ease: 'Cubic.easeOut',
+            onComplete: () => this.releasePooledFx(spark),
+          });
+        },
       });
       return;
     }
@@ -12716,12 +12917,26 @@ export class BaseScene extends Phaser.Scene {
       const p = this.acquirePooledFx('fx-spark');
       if (!p) break;
       const angle = (Math.PI * 2 * i) / count + this.rng() * 0.6;
-      p.setPosition(x, y).setDepth(9535);
+      p.setPosition(x, y).setDepth(9535).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.25);
+      this.tweens.add({
+        targets: p,
+        alpha: 0.95,
+        duration: 40,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!p.active) return;
+          this.tweens.add({
+            targets: p,
+            alpha: 0,
+            duration: 140,
+            ease: 'Cubic.easeOut',
+          });
+        },
+      });
       this.tweens.add({
         targets: p,
         x: x + Math.cos(angle) * 14,
         y: y + Math.sin(angle) * 14,
-        alpha: 0,
         duration: 180,
         ease: 'Cubic.easeOut',
         onComplete: () => this.releasePooledFx(p),
@@ -12741,14 +12956,29 @@ export class BaseScene extends Phaser.Scene {
       .setPosition(x, y)
       .setDepth(9495)
       .setScale(startScale)
-      .setAlpha(0.72);
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0.15);
     if (!hasCombatSheet) puff.setTint(PALETTE_HEX.SILVER_MIST);
+    this.tweens.add({
+      targets: puff,
+      alpha: 0.65,
+      duration: 55,
+      ease: 'Quad.easeOut',
+      onComplete: () => {
+        if (!puff.active) return;
+        this.tweens.add({
+          targets: puff,
+          alpha: 0,
+          duration: 265,
+          ease: 'Cubic.easeOut',
+        });
+      },
+    });
     this.tweens.add({
       targets: puff,
       y: y - 8,
       scaleX: startScale * 1.65,
       scaleY: startScale * 1.65,
-      alpha: 0,
       duration: 320,
       ease: 'Cubic.easeOut',
       onComplete: () => this.releasePooledFx(puff),
@@ -12770,20 +13000,36 @@ export class BaseScene extends Phaser.Scene {
       const startX = launchX + side * (6 + this.rng() * 14);
       const startY = groundY - 4 - this.rng() * 8;
       const startScale = hasCombatSheet ? 0.18 + this.rng() * 0.08 : 0.7;
+      const totalDur = 600 + Math.round(this.rng() * 220);
       steam
         .setPosition(startX, startY)
         .setDepth(9522)
         .setScale(startScale)
-        .setAlpha(0.88);
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(0.15);
       if (!hasCombatSheet) steam.setTint(PALETTE_HEX.PURE_WHITE);
+      this.tweens.add({
+        targets: steam,
+        alpha: 0.78,
+        duration: 90,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!steam.active) return;
+          this.tweens.add({
+            targets: steam,
+            alpha: 0,
+            duration: totalDur - 90,
+            ease: 'Cubic.easeOut',
+          });
+        },
+      });
       this.tweens.add({
         targets: steam,
         x: startX + spreadX,
         y: startY - 18 - this.rng() * 24,
         scaleX: startScale * 1.85,
         scaleY: startScale * 1.85,
-        alpha: 0,
-        duration: 600 + Math.round(this.rng() * 220),
+        duration: totalDur,
         ease: 'Cubic.easeOut',
         onComplete: () => this.releasePooledFx(steam),
       });
@@ -12807,11 +13053,48 @@ export class BaseScene extends Phaser.Scene {
       .setPosition(x, y)
       .setDepth(9510)
       .setScale(hasCombatSheet ? 0.16 * scaleMult : scaleMult)
-      .setFlipX(dir < 0);
+      .setFlipX(dir < 0)
+      .setBlendMode(Phaser.BlendModes.ADD);
     if (tint !== undefined) {
       orb.setTint(tint);
     }
     return orb;
+  }
+
+  private playExplosionSpriteFx(
+    x: number,
+    y: number,
+    depth: number,
+    scale: number,
+    onDone?: () => void
+  ): void {
+    const blast = this.add
+      .sprite(x, y, 'fx-explosion-sheet', 0)
+      .setDepth(depth)
+      .setScale(scale)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0);
+    this.tweens.add({
+      targets: blast,
+      alpha: 0.95,
+      duration: 55,
+      ease: 'Quad.easeOut',
+      onComplete: () => {
+        if (!blast.active) return;
+        this.tweens.add({
+          targets: blast,
+          alpha: 0,
+          delay: 160,
+          duration: 210,
+          ease: 'Cubic.easeIn',
+        });
+      },
+    });
+    blast.play('fx-explosion-anim');
+    blast.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+      onDone?.();
+      if (blast.active) blast.destroy();
+    });
   }
 
   private spawnSurfaceExplosion(x: number, y: number, big = false): void {
@@ -12820,14 +13103,8 @@ export class BaseScene extends Phaser.Scene {
     if (hasAnimExplosion && this.activeExplosionCount < MAX_ACTIVE_EXPLOSIONS) {
       this.activeExplosionCount += 1;
       const mainScale = big ? 0.62 : 0.32;
-      const blast = this.add
-        .sprite(x, y - 6, 'fx-explosion-sheet', 0)
-        .setDepth(9520)
-        .setScale(mainScale);
-      blast.play('fx-explosion-anim');
-      blast.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+      this.playExplosionSpriteFx(x, y - 6, 9520, mainScale, () => {
         this.activeExplosionCount = Math.max(0, this.activeExplosionCount - 1);
-        if (blast.active) blast.destroy();
       });
 
       if (big && this.activeExplosionCount < MAX_ACTIVE_EXPLOSIONS) {
@@ -12837,14 +13114,8 @@ export class BaseScene extends Phaser.Scene {
         this.time.delayedCall(95, () => {
           if (!this.scene.isActive() || this.activeExplosionCount >= MAX_ACTIVE_EXPLOSIONS) return;
           this.activeExplosionCount += 1;
-          const sub = this.add
-            .sprite(x + ox, y + oy, 'fx-explosion-sheet', 0)
-            .setDepth(9521)
-            .setScale(subScale);
-          sub.play('fx-explosion-anim');
-          sub.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+          this.playExplosionSpriteFx(x + ox, y + oy, 9521, subScale, () => {
             this.activeExplosionCount = Math.max(0, this.activeExplosionCount - 1);
-            if (sub.active) sub.destroy();
           });
         });
       }
@@ -12853,17 +13124,34 @@ export class BaseScene extends Phaser.Scene {
       for (let i = 0; i < count; i += 1) {
         const puff = this.acquirePooledFx('fx-explosion-puff');
         if (!puff) break;
+        const dur = 360 + i * 80;
         puff
           .setPosition(x + (this.rng() - 0.5) * 24, y - 10 + (this.rng() - 0.5) * 16)
           .setDepth(9520)
-          .setScale(big ? 1.3 : 0.9);
+          .setScale(big ? 1.3 : 0.9)
+          .setBlendMode(Phaser.BlendModes.ADD)
+          .setAlpha(0.2);
+        this.tweens.add({
+          targets: puff,
+          alpha: 0.92,
+          duration: 60,
+          ease: 'Quad.easeOut',
+          onComplete: () => {
+            if (!puff.active) return;
+            this.tweens.add({
+              targets: puff,
+              alpha: 0,
+              duration: dur - 60,
+              ease: 'Cubic.easeOut',
+            });
+          },
+        });
         this.tweens.add({
           targets: puff,
           scaleX: big ? 1.8 : 1.25,
           scaleY: big ? 1.8 : 1.25,
           y: puff.y - 12,
-          alpha: 0,
-          duration: 360 + i * 80,
+          duration: dur,
           ease: 'Cubic.easeOut',
           onComplete: () => this.releasePooledFx(puff),
         });
@@ -14112,6 +14400,157 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private resolveSurfaceFacilityTarget(enemyX: number): {
+    kind: 'turret' | 'surface' | 'entrance';
+    key: string;
+    id: number;
+    x: number;
+    name: string;
+    loss: number;
+    maxHp: number;
+  } {
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const leftSlotStart = centerTx - 11;
+    const rightSlotStart = centerTx + 1;
+
+    if (this.facilitySystem.turrets.length > 0) {
+      let bestSlot = 0;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (let slot = 0; slot < this.facilitySystem.turrets.length; slot += 1) {
+        const cx = ox + (rightSlotStart + slot) * tw + tw / 2;
+        const d = Math.abs(enemyX - cx);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSlot = slot;
+        }
+      }
+      const turret = this.facilitySystem.turrets[bestSlot]!;
+      const def = TURRET_DEFS[turret.type];
+      return {
+        kind: 'turret',
+        key: `turret-${turret.id}`,
+        id: turret.id,
+        x: ox + (rightSlotStart + bestSlot) * tw + tw / 2,
+        name: def.name,
+        loss: Math.max(100, Math.round(def.cost * 0.15)),
+        maxHp: 120,
+      };
+    }
+
+    if (this.facilitySystem.surface.length > 0) {
+      let bestSlot = 0;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (let slot = 0; slot < this.facilitySystem.surface.length; slot += 1) {
+        const cx = ox + (leftSlotStart + slot) * tw + tw / 2;
+        const d = Math.abs(enemyX - cx);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSlot = slot;
+        }
+      }
+      const surf = this.facilitySystem.surface[bestSlot]!;
+      const def = SURFACE_FACILITIES[surf.type];
+      return {
+        kind: 'surface',
+        key: `surf-${surf.id}`,
+        id: surf.id,
+        x: ox + (leftSlotStart + bestSlot) * tw + tw / 2,
+        name: def.name,
+        loss: Math.max(150, Math.round(def.cost * 0.2)),
+        maxHp: 140,
+      };
+    }
+
+    return {
+      kind: 'entrance',
+      key: 'entrance',
+      id: 0,
+      x: ox + centerTx * tw,
+      name: '秘密基地入口',
+      loss: 300,
+      maxHp: this.surfaceEntranceMaxHp,
+    };
+  }
+
+  private damageSurfaceStructure(
+    target: ReturnType<BaseScene['resolveSurfaceFacilityTarget']>,
+    damage: number,
+    groundY: number
+  ): boolean {
+    if (target.kind === 'entrance') {
+      this.surfaceEntranceHp = Math.max(0, this.surfaceEntranceHp - damage);
+      this.spawnDamageNumber(target.x, groundY - 64, damage, 'enemy');
+      this.spawnSparkBurst(target.x, groundY - 34, true);
+      this.spawnSurfaceExplosion(target.x, groundY - 26, this.surfaceEntranceHp <= 0);
+      if (this.surfaceEntranceHp <= 0) {
+        const loss = Math.min(this.economySystem.state.funds, target.loss);
+        if (loss > 0) {
+          this.economySystem.addFunds(-loss);
+        }
+        audioSystem.playSfx('explosion');
+        return true;
+      }
+      return false;
+    }
+
+    let state = this.surfaceFacilityHpMap.get(target.key);
+    if (!state) {
+      state = { hp: target.maxHp, maxHp: target.maxHp };
+      this.surfaceFacilityHpMap.set(target.key, state);
+    }
+    state.hp = Math.max(0, state.hp - damage);
+    this.spawnDamageNumber(target.x, groundY - 56, damage, 'enemy');
+    this.spawnSparkBurst(target.x, groundY - 28, state.hp <= 0);
+    this.spawnSurfaceExplosion(target.x, groundY - 22, state.hp <= 0);
+
+    if (state.hp <= 0) {
+      this.surfaceFacilityHpMap.delete(target.key);
+      if (target.kind === 'turret') {
+        const idx = this.facilitySystem.turrets.findIndex((t) => t.id === target.id);
+        if (idx >= 0) {
+          this.facilitySystem.turrets.splice(idx, 1);
+          this.turretFireCooldowns.splice(idx, 1);
+        }
+      } else {
+        const idx = this.facilitySystem.surface.findIndex((s) => s.id === target.id);
+        if (idx >= 0) {
+          this.facilitySystem.surface.splice(idx, 1);
+        }
+      }
+      this.rebuildSurfaceVisuals();
+      const loss = Math.min(this.economySystem.state.funds, target.loss);
+      if (loss > 0) {
+        this.economySystem.addFunds(-loss);
+      }
+      this.adjustMorale(-3);
+      audioSystem.playSfx('explosion');
+      const pop = this.add
+        .text(target.x, groundY - 66, `💥 ${target.name} 遭摧毀！-${loss}萬`, {
+          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+          fontSize: '10px',
+          color: PALETTE.CRIMSON_RED,
+          backgroundColor: PALETTE.VOID_BLACK,
+          padding: { x: 4, y: 1 },
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(9570)
+        .setResolution(2);
+      this.tweens.add({
+        targets: pop,
+        y: pop.y - 24,
+        alpha: 0,
+        duration: 1400,
+        ease: 'Cubic.easeOut',
+        onComplete: () => pop.destroy(),
+      });
+      this.lastMessage = `💥 地面設施【${target.name}】遭敵軍摧毀！（損壞損失 -${loss.toLocaleString()} 萬，士氣 -3）`;
+      this.emitHudState();
+    }
+    return false;
+  }
+
   private updateLiveSurfaceBattle(delta: number): void {
     const dt = delta / 1000;
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
@@ -14331,6 +14770,13 @@ export class BaseScene extends Phaser.Scene {
       );
     }
 
+    const isBaseDefenseWave = !this.liveWaveIsCounterattack && !this.liveWaveIsEarlyMonster;
+    const hasAnyAliveSurfaceAlly =
+      this.liveDefenders.some((d) => d.hp > 0 && (d.sprite.active || d.fusedHidden)) ||
+      (this.liveHeroMech !== null &&
+        this.liveHeroMech.hp > 0 &&
+        this.liveHeroMech.sprite.active);
+
     // 1.5 高空戰機空中掠襲＋俯衝光彈支援
     if (this.liveJet) {
       const j = this.liveJet;
@@ -14346,7 +14792,7 @@ export class BaseScene extends Phaser.Scene {
         j.sprite.setFlipX(false);
       }
       j.fireCooldownMs -= delta;
-      const target = this.liveEnemies[0];
+      const target = !isBaseDefenseWave || hasAnyAliveSurfaceAlly ? this.liveEnemies[0] : undefined;
       if (
         target &&
         j.fireCooldownMs > 0 &&
@@ -14389,6 +14835,7 @@ export class BaseScene extends Phaser.Scene {
     // 1.6 我方巨大機械人推進＋依換裝形態執行專屬攻擊（近戰重裝／遠程炮擊／飛行高速）
     if (
       this.liveHeroMech &&
+      this.liveHeroMech.hp > 0 &&
       !this.liveHeroMech.launching &&
       this.liveHeroMech.sprite.active &&
       this.liveHeroMech.sprite.visible
@@ -14411,6 +14858,7 @@ export class BaseScene extends Phaser.Scene {
             puff.setPosition(m.sprite.x + (m.sprite.flipX ? 14 : -14), m.sprite.y - 18);
             puff.setScale(this.textures.exists('fx-combat-sheet') ? 0.12 : 0.45);
             puff.setTint(loadout.accentColor);
+            puff.setBlendMode(Phaser.BlendModes.ADD);
             puff.setAlpha(0.75);
             this.tweens.add({
               targets: puff,
@@ -14496,6 +14944,7 @@ export class BaseScene extends Phaser.Scene {
                 .setDepth(9545)
                 .setFlipX(dir < 0)
                 .setTint(loadout.accentColor)
+                .setBlendMode(Phaser.BlendModes.ADD)
                 .setScale(2.15);
               this.tweens.add({
                 targets: slash,
@@ -14807,7 +15256,7 @@ export class BaseScene extends Phaser.Scene {
 
     // 2. 我方英雄與戰隊載具推進＋近戰揮爪／載具火砲光彈＋組合技能量累積（含自訂英雄必殺技）
     for (const def of this.liveDefenders) {
-      if (def.fusedHidden) continue;
+      if (def.fusedHidden || def.hp <= 0 || !def.sprite.active) continue;
       if (def.freezeMs > 0) continue;
       const defSlowMult = def.slowMs > 0 ? Math.max(0.35, 1 - def.slowPct) : 1;
       def.attackCooldownMs = Math.max(0, def.attackCooldownMs - delta * defSlowMult);
@@ -14831,6 +15280,15 @@ export class BaseScene extends Phaser.Scene {
           : groundY;
       const defOffscreen = def.sprite.x < viewLeft || def.sprite.x > viewRight;
       if (!target) {
+        if (def.heroActionSpec) {
+          this.syncGiantWalkAnimation(
+            def.sprite,
+            def.heroActionSpec.anims.walk,
+            def.heroActionSpec.sheetKey,
+            0,
+            false
+          );
+        }
         stepProceduralMotion(
           def.sprite,
           def.shadow,
@@ -14879,8 +15337,22 @@ export class BaseScene extends Phaser.Scene {
         }
         if (def.attackCooldownMs <= 0) {
           def.energy = Math.min(100, def.energy + 14);
+          if (def.heroActionSpec) {
+            def.attackCount = (def.attackCount ?? 0) + 1;
+            const useHeroSpecial = def.energy >= 100 && def.attackCount % 4 === 0;
+            const heroAtkAnim = useHeroSpecial
+              ? def.heroActionSpec.anims.special
+              : def.attackCount % 2 === 1
+                ? def.heroActionSpec.anims.attackPunch
+                : def.heroActionSpec.anims.attackClaw;
+            this.playGiantActionAnim(
+              def.sprite,
+              heroAtkAnim,
+              useHeroSpecial ? 'high' : 'normal'
+            );
+          }
           if (def.isMelee) {
-            if (def.isWolverine && this.textures.exists('wolverine-sheet')) {
+            if (!def.heroActionSpec && def.isWolverine && this.textures.exists('wolverine-sheet')) {
               this.playOneShotAnim(def.sprite, 'wolv-attack', 'wolv-run');
             }
             const slashY = target.isEnemyFacility ? target.sprite.y - 24 : groundY - 26;
@@ -14897,7 +15369,8 @@ export class BaseScene extends Phaser.Scene {
               slash
                 .setPosition(target.sprite.x - defDir * 10, slashY)
                 .setDepth(9540)
-                .setFlipX(defDir < 0);
+                .setFlipX(defDir < 0)
+                .setBlendMode(Phaser.BlendModes.ADD);
               this.tweens.add({
                 targets: slash,
                 alpha: 0,
@@ -15022,6 +15495,18 @@ export class BaseScene extends Phaser.Scene {
           def.attackCooldownMs = Math.round((def.isMelee ? 680 : def.vehicleSpec ? 880 : 950) / pAtkSpeedDiv);
         }
       }
+      if (def.heroActionSpec) {
+        const defAnimState = def.motion.machine.state;
+        const defShouldWalk =
+          defMoving && (defAnimState === 'idle' || defAnimState === 'walk');
+        this.syncGiantWalkAnimation(
+          def.sprite,
+          def.heroActionSpec.anims.walk,
+          def.heroActionSpec.sheetKey,
+          0,
+          defShouldWalk
+        );
+      }
       stepProceduralMotion(
         def.sprite,
         def.shadow,
@@ -15040,15 +15525,30 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 3. 敵軍推進與反擊光彈（含巨大怪獸 Boss 攻擊防禦者／巨大機器人／基地）
+    // 3. 敵軍推進與反擊光彈（含巨大怪獸 Boss 攻擊防禦者／巨大機器人／地面設施／入口）
     let entranceBreached = false;
     const activeHeroMech =
       this.liveHeroMech &&
+      this.liveHeroMech.hp > 0 &&
       !this.liveHeroMech.launching &&
       this.liveHeroMech.sprite.active &&
       this.liveHeroMech.sprite.visible
         ? this.liveHeroMech
         : null;
+    if (
+      isBaseDefenseWave &&
+      !this.surfaceAlliesWipedNotified &&
+      !hasAnyAliveSurfaceAlly
+    ) {
+      this.surfaceAlliesWipedNotified = true;
+      audioSystem.playSfx('alarm');
+      this.lastMessage = '⚠ 地面出擊部隊全滅！敵軍轉攻地上設施與秘密入口，請準備地底迎擊！';
+      this.game.events.emit(
+        'cutscene:show',
+        '⚠ 地面部隊全滅！怪獸正破壞地上設施並進逼基地入口！'
+      );
+      this.emitHudState();
+    }
     for (const enemy of this.liveEnemies) {
       if (enemy.freezeMs > 0) {
         this.syncGiantWalkAnimation(
@@ -15066,7 +15566,7 @@ export class BaseScene extends Phaser.Scene {
       let nearestDef: BaseScene['liveDefenders'][number] | undefined;
       for (let di = 0; di < this.liveDefenders.length; di += 1) {
         const cand = this.liveDefenders[di]!;
-        if (!cand.fusedHidden && cand.hp > 0) {
+        if (!cand.fusedHidden && cand.hp > 0 && cand.sprite.active) {
           nearestDef = cand;
           break;
         }
@@ -15085,24 +15585,90 @@ export class BaseScene extends Phaser.Scene {
         targetX = activeHeroMech.sprite.x;
         hasPlayerTarget = true;
       }
-      const dist = enemy.sprite.x - targetX;
       const isStationary = Boolean(
         enemy.isOutpost || enemy.isTurretDefender || enemy.isEnemyFacility
       );
+      const surfFacilityTarget =
+        !hasPlayerTarget && isBaseDefenseWave && !isStationary
+          ? this.resolveSurfaceFacilityTarget(enemy.sprite.x)
+          : null;
+      if (surfFacilityTarget) {
+        targetX = surfFacilityTarget.x;
+      }
+      const dist = enemy.sprite.x - targetX;
+      const absDist = Math.abs(dist);
       let enemyMoving = false;
       const enemyDir: 1 | -1 = dist >= 0 ? -1 : 1;
+      const stopDistForEnemy = surfFacilityTarget
+        ? enemy.isGiant
+          ? 68
+          : 44
+        : enemy.rangePx * 0.65;
       if (
         !isStationary &&
         enemy.speed > 0 &&
-        dist > enemy.rangePx * 0.65 &&
+        (surfFacilityTarget ? absDist > stopDistForEnemy : dist > stopDistForEnemy) &&
         !isProceduralAttackLocked(enemy.motion)
       ) {
         enemyMoving = true;
         const turnMoveMult = enemy.isGiant && enemy.motion.turnTimerMs > 0 ? 0.2 : 1;
-        enemy.sprite.x -= enemy.speed * enemySlowMult * turnMoveMult * dt;
+        const moveDir = surfFacilityTarget ? enemyDir : -1;
+        enemy.sprite.x += moveDir * enemy.speed * enemySlowMult * turnMoveMult * dt;
       }
-      if (!isStationary && enemy.sprite.x <= entranceX + 12 && !hasPlayerTarget) {
+      if (
+        !isStationary &&
+        !surfFacilityTarget &&
+        enemy.sprite.x <= entranceX + 12 &&
+        !hasPlayerTarget
+      ) {
         entranceBreached = true;
+      }
+      if (
+        surfFacilityTarget &&
+        enemy.atk > 0 &&
+        absDist <= Math.max(76, enemy.rangePx) &&
+        enemy.fireCooldownMs <= 0
+      ) {
+        enemy.attackCount = (enemy.attackCount ?? 0) + 1;
+        if (enemy.actionSpec) {
+          const atkAnimKey =
+            enemy.attackCount % 2 === 1
+              ? enemy.actionSpec.attack1AnimKey
+              : enemy.actionSpec.attack2AnimKey;
+          this.playGiantActionAnim(enemy.sprite, atkAnimKey, 'normal');
+        } else if (
+          enemy.isGiant &&
+          !enemy.isGiantMonster &&
+          !enemy.isOutpost &&
+          this.textures.exists('enemy-mech-sheet')
+        ) {
+          this.playOneShotAnim(enemy.sprite, 'enemy-mech-ai-fire', 'enemy-mech-ai-walk');
+        } else if (
+          !enemy.isGiant &&
+          !enemy.isR1Villain &&
+          !enemy.isTurretDefender &&
+          !enemy.isEnemyFacility &&
+          this.textures.exists('enemy-trooper-sheet')
+        ) {
+          this.playOneShotAnim(enemy.sprite, 'enemy-trooper-ai-fire', 'enemy-trooper-ai-walk');
+        }
+        triggerProceduralRecoil(enemy.motion, enemyDir, enemy.isGiant);
+        this.spawnMuzzleFlash(
+          enemy.sprite.x + enemyDir * (enemy.isGiant ? 44 : 18),
+          enemy.isGiant ? groundY - 64 : groundY - 24,
+          enemyDir,
+          enemy.isGiant ? 0.3 : 0.16
+        );
+        const structDmg = Math.max(
+          enemy.isGiantMonster ? 24 : 12,
+          Math.round(enemy.atk * (enemy.isGiantMonster ? 0.52 : 0.42))
+        );
+        if (this.damageSurfaceStructure(surfFacilityTarget, structDmg, groundY)) {
+          entranceBreached = true;
+        }
+        enemy.fireCooldownMs = Math.round(
+          (enemy.isGiantMonster ? 1200 : enemy.isGiant ? 1250 : 1050) / eAtkSpeedDiv
+        );
       }
       if (
         hasPlayerTarget &&
@@ -15419,9 +15985,16 @@ export class BaseScene extends Phaser.Scene {
                 d.sprite,
                 p.vx >= 0 ? 1 : -1,
                 d.motion,
-                d.isWolverine && this.textures.exists('wolverine-sheet') ? 'wolv-guard' : undefined,
-                d.isWolverine && this.textures.exists('wolverine-sheet') ? 'wolv-run' : undefined
+                !d.heroActionSpec && d.isWolverine && this.textures.exists('wolverine-sheet')
+                  ? 'wolv-guard'
+                  : undefined,
+                !d.heroActionSpec && d.isWolverine && this.textures.exists('wolverine-sheet')
+                  ? 'wolv-run'
+                  : undefined
               );
+              if (d.heroActionSpec) {
+                this.playGiantActionAnim(d.sprite, d.heroActionSpec.anims.block, 'low');
+              }
             } else {
               this.applyUnitHitFeedback(
                 d.sprite,
@@ -15433,7 +16006,9 @@ export class BaseScene extends Phaser.Scene {
                 d.motion,
                 d.customColorHex
               );
-              if (d.isWolverine && this.textures.exists('wolverine-sheet')) {
+              if (d.heroActionSpec && d.hp > 0) {
+                this.playGiantActionAnim(d.sprite, d.heroActionSpec.anims.hurt, 'low');
+              } else if (d.isWolverine && this.textures.exists('wolverine-sheet')) {
                 this.playOneShotAnim(d.sprite, 'wolv-guard', 'wolv-run');
               }
             }
@@ -15609,6 +16184,16 @@ export class BaseScene extends Phaser.Scene {
     for (let i = this.liveDefenders.length - 1; i >= 0; i -= 1) {
       const d = this.liveDefenders[i]!;
       if (d.hp <= 0) {
+        if (d.heroActionSpec) {
+          this.syncGiantWalkAnimation(
+            d.sprite,
+            d.heroActionSpec.anims.walk,
+            d.heroActionSpec.sheetKey,
+            0,
+            false,
+            true
+          );
+        }
         this.spawnSurfaceExplosion(d.sprite.x, groundY - 16, false);
         this.enqueueDyingUnit(
           d.sprite,
@@ -15626,11 +16211,40 @@ export class BaseScene extends Phaser.Scene {
         this.liveDefenders.splice(i, 1);
       }
     }
+    if (this.liveHeroMech && this.liveHeroMech.hp <= 0) {
+      const m = this.liveHeroMech;
+      this.tweens.killTweensOf(m.sprite);
+      this.syncGiantWalkAnimation(
+        m.sprite,
+        m.walkAnimKey,
+        m.idleTextureKey,
+        m.idleFrame,
+        false,
+        true
+      );
+      this.spawnSurfaceExplosion(m.sprite.x, groundY - 48, true);
+      audioSystem.playSfx('explosion');
+      this.enqueueDyingUnit(
+        m.sprite,
+        m.shadow,
+        m.motion,
+        m.flying ? groundY - m.hoverOffsetY : groundY,
+        m.sprite.flipX ? -1 : 1,
+        -1
+      );
+      this.liveHeroMech = null;
+    }
 
     // 6. 勝負結算與節流血條更新（20fps 血條重繪，節省 Graphics 三角化開銷）
+    // 地面防衛戰我方單位全滅唔會即刻判輸：敵軍繼續攻打地上設施與入口，攻破入口後先結束地面戰並啟動地下入侵
     if (this.liveEnemies.length === 0) {
       this.finishLiveSurfaceBattle(true);
-    } else if (entranceBreached || (this.liveDefenders.length === 0 && !this.liveHeroMech)) {
+    } else if (
+      entranceBreached ||
+      ((this.liveWaveIsCounterattack || this.liveWaveIsEarlyMonster) &&
+        this.liveDefenders.length === 0 &&
+        !this.liveHeroMech)
+    ) {
       this.finishLiveSurfaceBattle(false);
     } else {
       this.hpBarRedrawAccumMs += delta;
@@ -15805,13 +16419,34 @@ export class BaseScene extends Phaser.Scene {
     if (wasCounterattack || wasEarlyMonster) {
       this.undergroundBreachDeferred = false;
       this.undergroundReinforceDeferred = false;
+    } else if (!victory) {
+      // 地面入口被攻破：地面戰結束後立即銜接既有 deferred 地下入侵系統
+      if (!this.undergroundBreachTriggered) {
+        this.undergroundBreachDeferred = true;
+      } else if (
+        this.undergroundInvaderUnits.length === 0 &&
+        this.pendingInvaderSpawns === 0
+      ) {
+        this.undergroundReinforceDeferred = true;
+      }
     }
+    this.surfaceAlliesWipedNotified = false;
+    this.surfaceFacilityHpMap.clear();
     const hasActiveEventInvaders =
       this.undergroundInvaderUnits.some((inv) => inv.source === 'event') ||
       (this.pendingInvaderSpawns > 0 && this.nextInvaderSpawnSource === 'event');
+    const hasActiveBreachInvaders =
+      !victory &&
+      !wasCounterattack &&
+      !wasEarlyMonster &&
+      (this.undergroundInvaderUnits.length > 0 || this.pendingInvaderSpawns > 0);
     const hasDeferredUndergroundInvasion =
       this.undergroundBreachDeferred || this.undergroundReinforceDeferred;
-    if (!hasDeferredUndergroundInvasion && !hasActiveEventInvaders) {
+    if (
+      !hasDeferredUndergroundInvasion &&
+      !hasActiveEventInvaders &&
+      !hasActiveBreachInvaders
+    ) {
       this.cleanupUndergroundInvasion();
     }
     this.battleAuraGraphics.clear();
@@ -15998,20 +16633,15 @@ export class BaseScene extends Phaser.Scene {
         this.scheduleCounterattackIfEligible();
       }
     } else {
-      this.moraleBattleMod = Math.max(-20, this.moraleBattleMod - 10);
-      this.adjustMorale(-8);
-      this.game.events.emit('transition:stinger', {
-        kind: 'defeat',
-        title: '✖ DEFENSE BREACHED // 防線撤退 ✖',
-        subtitle: '請整備部隊與砲台防禦後再戰',
-      });
-      audioSystem.playSfx('alert');
-      const repairPenalty = Math.max(-this.economySystem.state.funds, -500);
-      if (repairPenalty < 0) {
-        this.economySystem.addFunds(repairPenalty);
-      }
-      this.lastMessage = '⚠ 地面防線受創（入口緊急修復 -500 萬，士氣 -8），請加建砲台或派員駐守保安室！';
-      this.game.events.emit('cutscene:show', '⚠ 地面防線撤退！請加建砲台增援！');
+      // 地面入口遭攻破唔判落敗：轉入地下入侵攻防，只有司令室被占領先判落敗
+      this.moraleBattleMod = Math.max(-20, this.moraleBattleMod - 6);
+      this.adjustMorale(-6);
+      audioSystem.playSfx('alarm');
+      this.lastMessage = '🚨 秘密基地入口遭敵軍攻破！敵軍正入侵地底，務必守住司令室！';
+      this.game.events.emit(
+        'cutscene:show',
+        '🚨 基地入口失守！敵軍展開地下入侵——守住司令室就仲有機會反敗為勝！'
+      );
     }
     this.emitHudState();
   }
@@ -17147,5 +17777,431 @@ export class BaseScene extends Phaser.Scene {
 
     void RESEARCH_CATALOG.length;
     this.game.events.emit('hud:update', payload);
+  }
+
+  private isQaHookEnabled(): boolean {
+    if (typeof window === 'undefined' || !window.location) return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('qa') === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  private getQaStateSnapshot(): QaStateSnapshot {
+    const playerSurfaceUnits: QaSurfaceUnitSnapshot[] = [];
+    for (const d of this.liveDefenders) {
+      if (d.hp <= 0 || !d.sprite.active || d.fusedHidden) continue;
+      playerSurfaceUnits.push({
+        id: d.id,
+        kind: d.vehicleSpec
+          ? 'sentai_vehicle'
+          : d.isWolverine
+            ? 'wolverine'
+            : d.isR1Hero
+              ? 'r1_hero'
+              : 'hero',
+        hp: Math.round(d.hp),
+        maxHp: Math.round(d.maxHp),
+        x: Math.round(d.sprite.x),
+        y: Math.round(d.sprite.y),
+        animKey: d.sprite.anims?.currentAnim?.key ?? null,
+        textureKey: d.sprite.texture?.key ?? null,
+      });
+    }
+    if (this.liveHeroMech && this.liveHeroMech.hp > 0 && this.liveHeroMech.sprite.active) {
+      const m = this.liveHeroMech;
+      playerSurfaceUnits.push({
+        id: m.id,
+        kind: m.isFusedSentai ? 'sentai_mech' : 'giant_mech',
+        hp: Math.round(m.hp),
+        maxHp: Math.round(m.maxHp),
+        x: Math.round(m.sprite.x),
+        y: Math.round(m.sprite.y),
+        animKey: m.sprite.anims?.currentAnim?.key ?? null,
+        textureKey: m.sprite.texture?.key ?? null,
+      });
+    }
+
+    const enemySurfaceUnits: QaSurfaceUnitSnapshot[] = [];
+    for (let i = 0; i < this.liveEnemies.length; i += 1) {
+      const e = this.liveEnemies[i]!;
+      if (e.hp <= 0 || !e.sprite.active) continue;
+      enemySurfaceUnits.push({
+        id: e.enemyFacilityId ?? `enemy-${i}-${e.name}`,
+        kind: e.isEnemyFacility
+          ? 'enemy_facility'
+          : e.isOutpost
+            ? 'outpost'
+            : e.isTurretDefender
+              ? 'turret_defender'
+              : e.isGiantMonster
+                ? 'giant_monster'
+                : e.isGiant
+                  ? 'giant_enemy'
+                  : e.isR1Villain
+                    ? 'r1_villain'
+                    : 'enemy',
+        hp: Math.round(e.hp),
+        maxHp: Math.round(e.maxHp),
+        x: Math.round(e.sprite.x),
+        y: Math.round(e.sprite.y),
+        animKey: e.sprite.anims?.currentAnim?.key ?? null,
+        textureKey: e.sprite.texture?.key ?? null,
+      });
+    }
+
+    const cmdRoom = this.roomSystem.rooms.find((r) => r.type === 'command') ?? null;
+    const commandRoom: QaCommandRoomSnapshot | null = cmdRoom
+      ? {
+          hp: Math.round(cmdRoom.hp),
+          maxHp: Math.round(cmdRoom.maxHp),
+          status: cmdRoom.status,
+        }
+      : null;
+
+    let surfaceFacilityTotalHp = Math.max(0, Math.round(this.surfaceEntranceHp));
+    for (const s of this.facilitySystem.surface) {
+      const st = this.surfaceFacilityHpMap.get(`surf-${s.id}`);
+      surfaceFacilityTotalHp += Math.max(0, Math.round(st ? st.hp : 140));
+    }
+    for (const t of this.facilitySystem.turrets) {
+      const st = this.surfaceFacilityHpMap.get(`turret-${t.id}`);
+      surfaceFacilityTotalHp += Math.max(0, Math.round(st ? st.hp : 120));
+    }
+
+    const undergroundInvaderCount = this.undergroundInvaderUnits.filter(
+      (u) => !u.surrendered && u.hp > 0
+    ).length;
+
+    return {
+      liveBattleActive: this.liveBattleActive,
+      inBattle: this.inBattle,
+      pendingDeploy: this.pendingDeployWave !== null,
+      bankrupt: this.economySystem.state.bankrupt,
+      bankruptReason: this.economySystem.state.bankruptReason,
+      lastMessage: this.lastMessage,
+      wavesCleared: this.wavesCleared,
+      playerSurfaceUnitCount: playerSurfaceUnits.length,
+      playerSurfaceUnits,
+      enemySurfaceUnitCount: enemySurfaceUnits.length,
+      enemySurfaceUnits,
+      commandRoom,
+      surfaceFacilityTotalHp,
+      undergroundInvaderCount,
+    };
+  }
+
+  private applyCommandRoomDamage(amount: number): void {
+    const cmdRoom = this.roomSystem.rooms.find((r) => r.type === 'command');
+    if (!cmdRoom) return;
+    const dmg = Math.max(1, Math.round(amount));
+    const res = this.roomSystem.damageRoomAt(cmdRoom.tx, cmdRoom.ty, dmg, true);
+    if (!res.ok) return;
+    const center = crossTileToWorld(
+      cmdRoom.tx + Math.floor(cmdRoom.width / 2),
+      cmdRoom.ty,
+      this.mapOriginX,
+      this.mapOriginY
+    );
+    this.spawnSparkBurst(center.x, center.y - 22, true);
+    this.spawnPixelBurst(cmdRoom.tx, cmdRoom.ty, 'fx-boom', 4);
+    this.rebuildRoomVisuals();
+    if (cmdRoom.hp <= 0 && !this.economySystem.state.bankrupt) {
+      this.economySystem.state.bankrupt = true;
+      this.economySystem.state.bankruptReason =
+        '司令室遭敵軍占領，秘密基地淪陷！防衛作戰失敗。';
+      this.simulationPaused = true;
+      this.cleanupUndergroundInvasion();
+      audioSystem.playSfx('alarm_critical');
+      this.lastMessage = '✖ 司令室遭敵軍占領！秘密基地淪陷，作戰落敗！';
+      this.game.events.emit('cutscene:show', '✖ 司令室遭敵軍占領！秘密基地淪陷！');
+    }
+    this.emitHudState();
+  }
+
+  private bringQaUnitsToCombat(): void {
+    const groundY = this.getSurfaceGroundY();
+    const activeDefenders = this.liveDefenders.filter(
+      (d) => d.hp > 0 && d.sprite.active && !d.fusedHidden
+    );
+    const activeMech =
+      this.liveHeroMech && this.liveHeroMech.hp > 0 && this.liveHeroMech.sprite.active
+        ? this.liveHeroMech
+        : null;
+    const activeEnemies = this.liveEnemies.filter(
+      (e) => e.hp > 0 && e.sprite.active && !e.isEnemyFacility
+    );
+    if ((activeDefenders.length === 0 && !activeMech) || activeEnemies.length === 0) {
+      return;
+    }
+
+    const firstEnemy = activeEnemies[0]!;
+    const firstEnemyStationary = Boolean(firstEnemy.isOutpost || firstEnemy.isTurretDefender);
+    let playerFrontX: number;
+    let enemyFrontX: number;
+
+    if (firstEnemyStationary) {
+      enemyFrontX = firstEnemy.sprite.x;
+      playerFrontX = enemyFrontX - 44;
+    } else {
+      const mapPixelW = this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
+      const minAnchorX = this.mapOriginX + 180;
+      const maxAnchorX = this.mapOriginX + Math.max(180, mapPixelW - 180);
+      const view = this.cameras.main.worldView;
+      const rawAnchorX =
+        view.width > 0
+          ? view.centerX
+          : this.mapOriginX + Math.floor(this.mapSystem.width / 2) * GAME_CONSTANTS.CROSS_TILE_WIDTH;
+      const anchorX = Phaser.Math.Clamp(rawAnchorX, minAnchorX, maxAnchorX);
+      playerFrontX = anchorX - 22;
+      enemyFrontX = anchorX + 22;
+    }
+
+    const orderedDefenders = [...activeDefenders].sort((a, b) => {
+      const rankA = a.heroActionSpec ? 0 : a.isMelee ? 1 : 2;
+      const rankB = b.heroActionSpec ? 0 : b.isMelee ? 1 : 2;
+      return rankA - rankB;
+    });
+    for (let i = 0; i < orderedDefenders.length; i += 1) {
+      const d = orderedDefenders[i]!;
+      const px = playerFrontX - i * 6;
+      const py = d.vehicleSpec
+        ? groundY - d.vehicleSpec.cruiseOffsetY
+        : d.isR1Hero && d.flying
+          ? groundY - 14
+          : groundY;
+      d.motion.lastAppliedOffsetX = 0;
+      d.sprite.setPosition(px, py).setFlipX(false);
+      d.shadow.setPosition(px, groundY + 1);
+      if (d.vehicleLabel && d.vehicleLabel.active) {
+        d.vehicleLabel.setPosition(px, py - 40);
+      }
+    }
+
+    if (activeMech) {
+      const mx = playerFrontX - (activeDefenders.length > 0 ? 18 : 0);
+      const my = activeMech.launching
+        ? activeMech.sprite.y
+        : activeMech.flying
+          ? groundY - activeMech.hoverOffsetY
+          : groundY;
+      activeMech.motion.lastAppliedOffsetX = 0;
+      activeMech.sprite.setPosition(mx, my).setFlipX(false);
+      activeMech.shadow.setPosition(mx, groundY + 1);
+    }
+
+    let mobileEnemyIdx = 0;
+    for (let i = 0; i < activeEnemies.length; i += 1) {
+      const e = activeEnemies[i]!;
+      if (e.isOutpost || e.isTurretDefender) continue;
+      const ex = enemyFrontX + mobileEnemyIdx * 14;
+      const ey = e.flying ? e.sprite.y : groundY;
+      mobileEnemyIdx += 1;
+      e.motion.lastAppliedOffsetX = 0;
+      e.sprite.setPosition(ex, ey).setFlipX(true);
+      e.shadow.setPosition(ex, groundY + 1);
+    }
+  }
+
+  private ensureQaCommandRoom(): RoomInstance | null {
+    const existing = this.roomSystem.rooms.find((r) => r.type === 'command');
+    if (existing) {
+      if (existing.status === 'constructing' && existing.remainingBuildHours > 0) {
+        this.roomSystem.advanceBuildQueue(existing.remainingBuildHours, this.mapSystem);
+        this.rebuildRoomVisuals();
+        this.emitHudState();
+      }
+      return existing;
+    }
+
+    const def = ALL_ROOMS.command;
+    const buildFunds = Math.max(this.economySystem.state.funds, def.cost);
+    const maxTx = this.mapSystem.width - 1 - def.width;
+    const maxTy = this.mapSystem.height - 1 - def.height;
+    const preferredTx = Math.max(1, Math.min(maxTx, Math.floor(this.mapSystem.width / 2) - def.width));
+
+    const canPlaceAt = (tx: number, ty: number, allowDig: boolean): boolean => {
+      for (let dx = 0; dx < def.width; dx += 1) {
+        for (let dy = 0; dy < def.height; dy += 1) {
+          const cx = tx + dx;
+          const cy = ty + dy;
+          const tile = this.mapSystem.getTile(cx, cy);
+          if (!tile) return false;
+          if (tile.structure === 'stairs' || tile.structure === 'elevator') return false;
+          if (this.roomSystem.getRoomAt(cx, cy) !== null) return false;
+          if (tile.geology === 'excavated') continue;
+          if (!allowDig) return false;
+          if (tile.geology === 'soft') continue;
+          if (tile.geology === 'hard' && this.mapSystem.hasSpecialDevice) continue;
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const orderedTx: number[] = [preferredTx];
+    for (let offset = 1; offset <= this.mapSystem.width; offset += 1) {
+      const left = preferredTx - offset;
+      const right = preferredTx + offset;
+      if (left >= 1 && left <= maxTx) orderedTx.push(left);
+      if (right >= 1 && right <= maxTx) orderedTx.push(right);
+    }
+
+    for (const allowDig of [false, true]) {
+      for (let ty = 1; ty <= maxTy; ty += 1) {
+        for (let ti = 0; ti < orderedTx.length; ti += 1) {
+          const tx = orderedTx[ti]!;
+          if (!canPlaceAt(tx, ty, allowDig)) continue;
+
+          if (allowDig) {
+            let digFailed = false;
+            for (let dx = 0; dx < def.width; dx += 1) {
+              for (let dy = 0; dy < def.height; dy += 1) {
+                const cx = tx + dx;
+                const cy = ty + dy;
+                const tile = this.mapSystem.getTile(cx, cy);
+                if (tile && tile.geology !== 'excavated') {
+                  const digRes = this.mapSystem.dig(cx, cy);
+                  if (!digRes.ok) {
+                    digFailed = true;
+                    break;
+                  }
+                  this.refreshTileVisual(cx, cy);
+                  if (digRes.fundsDelta) {
+                    this.economySystem.addFunds(digRes.fundsDelta);
+                  }
+                }
+              }
+              if (digFailed) break;
+            }
+            if (digFailed) continue;
+          }
+
+          const res = this.roomSystem.buildRoom('command', tx, ty, this.mapSystem, buildFunds);
+          if (res.ok && res.affectedRoom) {
+            if (res.fundsDelta && this.economySystem.state.funds >= Math.abs(res.fundsDelta)) {
+              this.economySystem.addFunds(res.fundsDelta);
+            }
+            if (
+              res.affectedRoom.status === 'constructing' &&
+              res.affectedRoom.remainingBuildHours > 0
+            ) {
+              this.roomSystem.advanceBuildQueue(
+                res.affectedRoom.remainingBuildHours,
+                this.mapSystem
+              );
+            }
+            this.economySystem.state.dailyMaintenance =
+              this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
+            this.rebuildRoomVisuals();
+            this.syncAmbientStaffPopulation();
+            this.emitHudState();
+            return res.affectedRoom;
+          }
+        }
+      }
+    }
+
+    return this.roomSystem.rooms.find((r) => r.type === 'command') ?? null;
+  }
+
+  private installQaHookIfEnabled(): void {
+    if (!this.isQaHookEnabled()) return;
+    const hook: BaseSceneQaHook = {
+      state: (): QaStateSnapshot => this.getQaStateSnapshot(),
+      startBattle: (): QaStateSnapshot => {
+        this.game.events.emit('battle:startWave');
+        return this.getQaStateSnapshot();
+      },
+      confirmDeploy: (): QaStateSnapshot => {
+        if (this.pendingDeployWave) {
+          const promptPayload = this.buildDeployPromptPayload(
+            this.pendingDeployWave.wave,
+            this.pendingDeployWave.squad
+          );
+          this.game.events.emit('deploy:confirm', promptPayload.initialSelection);
+        }
+        return this.getQaStateSnapshot();
+      },
+      bringUnitsToCombat: (): QaStateSnapshot => {
+        this.bringQaUnitsToCombat();
+        return this.getQaStateSnapshot();
+      },
+      ensureCommandRoom: (): QaStateSnapshot => {
+        this.ensureQaCommandRoom();
+        return this.getQaStateSnapshot();
+      },
+      forceExplosion: (): QaStateSnapshot => {
+        const player =
+          this.liveDefenders.find((d) => d.hp > 0 && d.sprite.active && !d.fusedHidden) ??
+          (this.liveHeroMech && this.liveHeroMech.hp > 0 && this.liveHeroMech.sprite.active
+            ? this.liveHeroMech
+            : null);
+        const enemy = this.liveEnemies.find((e) => e.hp > 0 && e.sprite.active);
+        let x: number;
+        let y: number;
+        if (player && enemy) {
+          x = (player.sprite.x + enemy.sprite.x) * 0.5;
+          y = Math.min(player.sprite.y, enemy.sprite.y) - 24;
+        } else if (enemy) {
+          x = enemy.sprite.x;
+          y = enemy.sprite.y - 24;
+        } else if (player) {
+          x = player.sprite.x;
+          y = player.sprite.y - 24;
+        } else {
+          const view = this.cameras.main.worldView;
+          if (view.width > 0 && view.height > 0) {
+            x = view.centerX;
+            y = view.centerY;
+          } else {
+            x = this.mapOriginX + (GAME_CONSTANTS.MAP_WIDTH * GAME_CONSTANTS.CROSS_TILE_WIDTH) / 2;
+            y = this.getSurfaceGroundY() - 24;
+          }
+        }
+        this.spawnSurfaceExplosion(x, y, true);
+        this.spawnSparkBurst(x, y, true);
+        return this.getQaStateSnapshot();
+      },
+      killPlayerSurfaceUnits: (): QaStateSnapshot => {
+        for (const d of this.liveDefenders) {
+          d.shield = 0;
+          d.hp = 0;
+        }
+        if (this.liveHeroMech) {
+          this.liveHeroMech.shield = 0;
+          this.liveHeroMech.hp = 0;
+        }
+        return this.getQaStateSnapshot();
+      },
+      damageCommandRoom: (amount = 50): QaStateSnapshot => {
+        this.applyCommandRoomDamage(amount);
+        return this.getQaStateSnapshot();
+      },
+      occupyCommandRoom: (): QaStateSnapshot => {
+        this.ensureQaCommandRoom();
+        const cmdRoom = this.roomSystem.rooms.find((r) => r.type === 'command');
+        const lethal = cmdRoom ? Math.max(cmdRoom.hp, cmdRoom.maxHp, 1) : 9999;
+        this.applyCommandRoomDamage(lethal);
+        return this.getQaStateSnapshot();
+      },
+      skipOnboarding: (): QaStateSnapshot => {
+        this.game.events.emit('onboarding:skip');
+        return this.getQaStateSnapshot();
+      },
+    };
+    this.qaHookRef = hook;
+    (window as unknown as { __SECRET_BASE_QA__?: BaseSceneQaHook }).__SECRET_BASE_QA__ = hook;
+  }
+
+  private uninstallQaHook(): void {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as { __SECRET_BASE_QA__?: BaseSceneQaHook };
+    if (this.qaHookRef && win.__SECRET_BASE_QA__ === this.qaHookRef) {
+      delete win.__SECRET_BASE_QA__;
+    }
+    this.qaHookRef = null;
   }
 }

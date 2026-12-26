@@ -620,6 +620,7 @@ export class UIScene extends Phaser.Scene {
   private suppressNextAutosave = false;
   private autosaveIntervalTimer: Phaser.Time.TimerEvent | null = null;
   private bankruptOverlay!: Phaser.GameObjects.Container;
+  private bankruptHeadingText!: Phaser.GameObjects.Text;
   private bankruptReasonText!: Phaser.GameObjects.Text;
   private clearOverlay!: Phaser.GameObjects.Container;
   private clearDetailText!: Phaser.GameObjects.Text;
@@ -936,7 +937,15 @@ export class UIScene extends Phaser.Scene {
     const onDeployPrompt = (payload: DeployPromptPayload): void => {
       this.openDeployOverlay(payload);
     };
+    const onDeployConfirmedExternal = (): void => {
+      if (this.deployOverlay?.visible) {
+        this.activeDeployPrompt = null;
+        this.deployOverlay.setVisible(false);
+        this.registry.set('pointerOverUI', false);
+      }
+    };
     this.game.events.on('deploy:prompt', onDeployPrompt);
+    this.game.events.on('deploy:confirm', onDeployConfirmedExternal);
     const onComboCutin = (payload: ComboCutinPayload): void => {
       this.showComboCutin(payload);
     };
@@ -977,7 +986,11 @@ export class UIScene extends Phaser.Scene {
 
     const isStoryInputFocused = (): boolean => {
       const el = document.activeElement;
-      return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+      return (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        (el instanceof HTMLElement && el.isContentEditable)
+      );
     };
     const onKeyDownEsc = (): void => {
       if (isStoryInputFocused()) return;
@@ -1016,9 +1029,17 @@ export class UIScene extends Phaser.Scene {
         this.portraitDialogueOverlay.advanceOrComplete();
       }
     };
+    const onKeyDownEnter = (): void => {
+      if (isStoryInputFocused()) return;
+      if (this.deployOverlay?.visible) {
+        this.confirmDeployOverlay();
+        return;
+      }
+      onKeyDownStoryAdvance();
+    };
     this.input.keyboard?.on('keydown-ESC', onKeyDownEsc);
     this.input.keyboard?.on('keydown-SPACE', onKeyDownStoryAdvance);
-    this.input.keyboard?.on('keydown-ENTER', onKeyDownStoryAdvance);
+    this.input.keyboard?.on('keydown-ENTER', onKeyDownEnter);
 
     this.game.events.on('hud:update', onHudUpdate);
     this.game.events.on('cutscene:show', onCutsceneShow);
@@ -1054,6 +1075,7 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('special:closeupEnd', onSpecialCloseupEnd);
       this.game.events.off('event:prompt', onEventPrompt);
       this.game.events.off('deploy:prompt', onDeployPrompt);
+      this.game.events.off('deploy:confirm', onDeployConfirmedExternal);
       this.game.events.off('transition:chapter', onChapterTransition);
       this.game.events.off('transition:waveWarning', onWaveWarning);
       this.game.events.off('transition:stinger', onStinger);
@@ -1062,7 +1084,7 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('boss:intro', onBossIntro);
       this.input.keyboard?.off('keydown-ESC', onKeyDownEsc);
       this.input.keyboard?.off('keydown-SPACE', onKeyDownStoryAdvance);
-      this.input.keyboard?.off('keydown-ENTER', onKeyDownStoryAdvance);
+      this.input.keyboard?.off('keydown-ENTER', onKeyDownEnter);
       this.clearSpecialTimer();
       this.clearCutsceneQueue();
       if (this.bossIntroOverlay?.isActive()) {
@@ -8875,13 +8897,13 @@ export class UIScene extends Phaser.Scene {
     card.setOrigin(0.5, 0.5);
     card.setStrokeStyle(3, PALETTE_HEX.CRIMSON_RED, 1);
 
-    const heading = this.add.text(0, -96, '破產失敗 — GAME OVER', {
+    this.bankruptHeadingText = this.add.text(0, -96, '破產失敗 — GAME OVER', {
       fontFamily: UI_FONT_FAMILY,
       fontSize: '24px',
       color: PALETTE.CRIMSON_RED,
       letterSpacing: 0.8,
     });
-    heading.setOrigin(0.5, 0.5);
+    this.bankruptHeadingText.setOrigin(0.5, 0.5);
 
     this.bankruptReasonText = this.add.text(0, -14, '', {
       fontFamily: UI_FONT_FAMILY,
@@ -8911,7 +8933,7 @@ export class UIScene extends Phaser.Scene {
     });
     restartText.setOrigin(0.5, 0.5);
 
-    this.bankruptOverlay.add([backdrop, card, heading, this.bankruptReasonText, restartBtn, restartText]);
+    this.bankruptOverlay.add([backdrop, card, this.bankruptHeadingText, this.bankruptReasonText, restartBtn, restartText]);
   }
 
   private createMissionClearOverlay(): void {
@@ -10034,7 +10056,7 @@ export class UIScene extends Phaser.Scene {
     this.bindUiHover(this.deployConfirmBtnRect);
     this.deployConfirmBtnRect.on('pointerdown', () => this.confirmDeployOverlay());
     this.deployConfirmBtnText = this.add
-      .text(x + w - 118, btnY + btnH / 2, '⚔ 確認出擊！', {
+      .text(x + w - 118, btnY + btnH / 2, '⚔ 確認出擊 [Enter]', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
         fontSize: '16px',
@@ -11420,6 +11442,11 @@ export class UIScene extends Phaser.Scene {
 
     this.bankruptOverlay.setVisible(state.bankrupt);
     if (state.bankrupt) {
+      const isCommandFallen = Boolean(state.bankruptReason?.includes('司令室'));
+      this.setCrispText(
+        this.bankruptHeadingText,
+        isCommandFallen ? '基地淪陷 — GAME OVER' : '破產失敗 — GAME OVER'
+      );
       this.setCrispText(
         this.bankruptReasonText,
         state.bankruptReason ?? '資金耗盡，秘密基地破產！'
@@ -11428,7 +11455,9 @@ export class UIScene extends Phaser.Scene {
         this.lastStingerBankrupt = true;
         this.playStingerSequence({
           kind: 'defeat',
-          title: 'BASE BANKRUPT // 基地破產',
+          title: isCommandFallen
+            ? '✖ COMMAND FALLEN // 司令室淪陷 ✖'
+            : 'BASE BANKRUPT // 基地破產',
           subtitle: state.bankruptReason ?? '資金耗盡，秘密基地被迫撤收',
         });
       }
