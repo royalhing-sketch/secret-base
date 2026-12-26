@@ -232,12 +232,14 @@ export function getGiantWalkAnimSpec(unitId: string): GiantWalkAnimSpec | undefi
 }
 
 /**
- * 巨大機器人專屬 6 格戰鬥動作精靈表（1536x256, 6x 256x256）
- * 影格約定：0 idle / 1 attack斧 / 2 attack拳 / 3 block / 4 hurt / 5 special
+ * 巨大機器人／巨大怪獸專屬 6 格戰鬥動作精靈表（1536x256, 6x 256x256）
+ * 影格約定：0 idle / 1 attack1 / 2 attack2 / 3 block / 4 hurt / 5 special
  */
 export interface GiantActionAnimSpec {
   readonly sheetKey: string;
   readonly idleFrame: number;
+  readonly attack1AnimKey: string;
+  readonly attack2AnimKey: string;
   readonly attackAxeAnimKey: string;
   readonly attackPunchAnimKey: string;
   readonly blockAnimKey: string;
@@ -246,14 +248,93 @@ export interface GiantActionAnimSpec {
 }
 
 export const GIANT_ACTION_ANIM_SPECS: Readonly<Record<string, GiantActionAnimSpec>> = {
+  giant_g01: {
+    sheetKey: 'giant-g01-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'giant-g01-attack1',
+    attack2AnimKey: 'giant-g01-attack2',
+    attackAxeAnimKey: 'giant-g01-attack1',
+    attackPunchAnimKey: 'giant-g01-attack2',
+    blockAnimKey: 'giant-g01-block',
+    hurtAnimKey: 'giant-g01-hurt',
+    specialAnimKey: 'giant-g01-special',
+  },
+  giant_g02: {
+    sheetKey: 'giant-g02-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'giant-g02-attack1',
+    attack2AnimKey: 'giant-g02-attack2',
+    attackAxeAnimKey: 'giant-g02-attack1',
+    attackPunchAnimKey: 'giant-g02-attack2',
+    blockAnimKey: 'giant-g02-block',
+    hurtAnimKey: 'giant-g02-hurt',
+    specialAnimKey: 'giant-g02-special',
+  },
+  giant_g03: {
+    sheetKey: 'giant-g03-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'giant-g03-attack1',
+    attack2AnimKey: 'giant-g03-attack2',
+    attackAxeAnimKey: 'giant-g03-attack1',
+    attackPunchAnimKey: 'giant-g03-attack2',
+    blockAnimKey: 'giant-g03-block',
+    hurtAnimKey: 'giant-g03-hurt',
+    specialAnimKey: 'giant-g03-special',
+  },
   giant_g04: {
     sheetKey: 'giant-g04-action-sheet',
     idleFrame: 0,
+    attack1AnimKey: 'giant-g04-attack-axe',
+    attack2AnimKey: 'giant-g04-attack-punch',
     attackAxeAnimKey: 'giant-g04-attack-axe',
     attackPunchAnimKey: 'giant-g04-attack-punch',
     blockAnimKey: 'giant-g04-block',
     hurtAnimKey: 'giant-g04-hurt',
     specialAnimKey: 'giant-g04-special',
+  },
+  monster_m01: {
+    sheetKey: 'monster-m01-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'monster-m01-attack1',
+    attack2AnimKey: 'monster-m01-attack2',
+    attackAxeAnimKey: 'monster-m01-attack1',
+    attackPunchAnimKey: 'monster-m01-attack2',
+    blockAnimKey: 'monster-m01-block',
+    hurtAnimKey: 'monster-m01-hurt',
+    specialAnimKey: 'monster-m01-special',
+  },
+  monster_m02: {
+    sheetKey: 'monster-m02-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'monster-m02-attack1',
+    attack2AnimKey: 'monster-m02-attack2',
+    attackAxeAnimKey: 'monster-m02-attack1',
+    attackPunchAnimKey: 'monster-m02-attack2',
+    blockAnimKey: 'monster-m02-block',
+    hurtAnimKey: 'monster-m02-hurt',
+    specialAnimKey: 'monster-m02-special',
+  },
+  monster_m03: {
+    sheetKey: 'monster-m03-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'monster-m03-attack1',
+    attack2AnimKey: 'monster-m03-attack2',
+    attackAxeAnimKey: 'monster-m03-attack1',
+    attackPunchAnimKey: 'monster-m03-attack2',
+    blockAnimKey: 'monster-m03-block',
+    hurtAnimKey: 'monster-m03-hurt',
+    specialAnimKey: 'monster-m03-special',
+  },
+  monster_m04: {
+    sheetKey: 'monster-m04-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'monster-m04-attack1',
+    attack2AnimKey: 'monster-m04-attack2',
+    attackAxeAnimKey: 'monster-m04-attack1',
+    attackPunchAnimKey: 'monster-m04-attack2',
+    blockAnimKey: 'monster-m04-block',
+    hurtAnimKey: 'monster-m04-hurt',
+    specialAnimKey: 'monster-m04-special',
   },
 };
 
