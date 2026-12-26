@@ -10570,6 +10570,10 @@ export class BaseScene extends Phaser.Scene {
           : isR1Hero && u.flying
             ? groundY - 14
             : groundY;
+      const vehicleMetrics =
+        vehicleSpec !== undefined
+          ? this.getSentaiVehicleVisualMetrics(vehicleSpec.vehicleKind)
+          : undefined;
       const isTankGolem = u.id === 'hero_h04' || u.id === 'hero_hulk';
       const isBossTyrant =
         u.id === 'villain_v01' ||
@@ -10580,10 +10584,8 @@ export class BaseScene extends Phaser.Scene {
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
         .setScale(
-          vehicleSpec !== undefined
-            ? vehicleSpec.flying
-              ? 0.95
-              : 1.55
+          vehicleMetrics !== undefined
+            ? vehicleMetrics.shadowScale
             : isTankGolem
               ? 1.4
               : isBossTyrant
@@ -10596,6 +10598,7 @@ export class BaseScene extends Phaser.Scene {
       let usesLeftFacingSheet = false;
       let vehicleEvilTint: number | undefined;
       let resolvedHeroActionSpec: HeroActionAnimSpec | undefined;
+      let hasLegacyWalkAnim = false;
       if (isCustomHero) {
         if (hasR1HeroesSheet) {
           spr = this.add
@@ -10608,6 +10611,7 @@ export class BaseScene extends Phaser.Scene {
             .setOrigin(0.5, 1)
             .setDisplaySize(52, 52);
           spr.play('wolv-run');
+          hasLegacyWalkAnim = true;
         } else {
           spr = this.add
             .sprite(
@@ -10618,13 +10622,16 @@ export class BaseScene extends Phaser.Scene {
             )
             .setOrigin(0.5, 1)
             .setDisplaySize(48, 48);
-          if (this.textures.exists('staff-guard-sheet')) spr.play('staff-guard-ai-walk');
+          if (this.textures.exists('staff-guard-sheet')) {
+            spr.play('staff-guard-ai-walk');
+            hasLegacyWalkAnim = true;
+          }
         }
         if (customColor) {
           spr.setTint(customColor.hex);
         }
         this.surfaceBattleLayer.add([shadow, spr]);
-      } else if (vehicleSpec !== undefined) {
+      } else if (vehicleSpec !== undefined && vehicleMetrics !== undefined) {
         const vehTexKey = this.getSentaiVehicleTextureKey(this.faction, vehicleSpec.vehicleKind);
         const isSemiRealisticArt = vehTexKey.startsWith('sentai-vehicle-');
         spr = this.add
@@ -10632,28 +10639,32 @@ export class BaseScene extends Phaser.Scene {
           .setOrigin(0.5, 1)
           .setDepth(vehicleSpec.flying ? 4960 : 4920);
         if (isSemiRealisticArt) {
-          const vehDisplaySize: Record<SentaiVehicleSpec['vehicleKind'], readonly [number, number]> = {
-            jet: [78, 39],
-            tank: [76, 38],
-            car: [70, 35],
-            helicopter: [78, 39],
-            submarine_train: [80, 40],
-          };
-          const [vw, vh] = vehDisplaySize[vehicleSpec.vehicleKind];
-          spr.setDisplaySize(vw, vh);
+          spr.setDisplaySize(vehicleMetrics.displayWidth, vehicleMetrics.displayHeight);
           if (this.faction === 'evil' && !vehTexKey.startsWith('sentai-vehicle-evil-')) {
             vehicleEvilTint = 0xd49bff;
             spr.setTint(vehicleEvilTint);
           }
+        } else {
+          const natW = Math.max(1, spr.width);
+          const natH = Math.max(1, spr.height);
+          spr.setDisplaySize(
+            vehicleMetrics.displayWidth,
+            Math.round((vehicleMetrics.displayWidth * natH) / natW)
+          );
         }
         vehicleLabel = this.add
-          .text(spawnX, spawnY - 40, `${vehicleSpec.shortLabel}[${vehicleSpec.partLabel}]`, {
-            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
-            fontSize: '9px',
-            color: PALETTE.GOLD_BRIGHT,
-            backgroundColor: 'rgba(11, 16, 32, 0.78)',
-            padding: { x: 3, y: 1 },
-          })
+          .text(
+            spawnX,
+            spawnY - vehicleMetrics.labelOffsetY,
+            `${vehicleSpec.shortLabel}[${vehicleSpec.partLabel}]`,
+            {
+              fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+              fontSize: '9px',
+              color: PALETTE.GOLD_BRIGHT,
+              backgroundColor: 'rgba(11, 16, 32, 0.78)',
+              padding: { x: 3, y: 1 },
+            }
+          )
           .setOrigin(0.5, 1)
           .setDepth(4975)
           .setResolution(2);
@@ -10686,10 +10697,12 @@ export class BaseScene extends Phaser.Scene {
             .setDisplaySize(displaySize, displaySize)
             .setFlipX(true);
         } else if (r2Frame !== undefined && hasR2HeroesSheet) {
+          // R2 程式化 fallback 尚未補齊動作精靈表：縮細至 46–48px 避免大尺寸卡通感
+          const r2DisplaySize = u.id === 'hero_h06' ? 46 : 48;
           spr = this.add
             .sprite(spawnX, spawnY, R2_HEROES_SHEET_KEY, r2Frame)
             .setOrigin(0.5, 1)
-            .setDisplaySize(56, 56);
+            .setDisplaySize(r2DisplaySize, r2DisplaySize);
         } else if (r2VFrame !== undefined && hasR2VillainsSheet) {
           const displaySize = isBossTyrant ? 66 : 56;
           usesLeftFacingSheet = true;
@@ -10699,12 +10712,14 @@ export class BaseScene extends Phaser.Scene {
             .setDisplaySize(displaySize, displaySize)
             .setFlipX(true);
         } else if (isR1Hero && this.textures.exists(`sprite-${u.id}-walk-0`)) {
+          const fallbackSize = u.id === 'hero_h06' ? 46 : 48;
           spr = this.add
             .sprite(spawnX, spawnY, `sprite-${u.id}-walk-0`)
             .setOrigin(0.5, 1)
-            .setDisplaySize(48, 48);
+            .setDisplaySize(fallbackSize, fallbackSize);
           if (this.anims.exists(`${u.id}-walk`)) {
             spr.play(`${u.id}-walk`);
+            hasLegacyWalkAnim = true;
           }
         } else if (isWolv) {
           spr = this.add
@@ -10712,6 +10727,7 @@ export class BaseScene extends Phaser.Scene {
             .setOrigin(0.5, 1)
             .setDisplaySize(50, 50);
           spr.play('wolv-run');
+          hasLegacyWalkAnim = true;
         } else {
           spr = this.add
             .sprite(
@@ -10722,7 +10738,10 @@ export class BaseScene extends Phaser.Scene {
             )
             .setOrigin(0.5, 1)
             .setDisplaySize(46, 46);
-          if (this.textures.exists('staff-guard-sheet')) spr.play('staff-guard-ai-walk');
+          if (this.textures.exists('staff-guard-sheet')) {
+            spr.play('staff-guard-ai-walk');
+            hasLegacyWalkAnim = true;
+          }
         }
         this.surfaceBattleLayer.add([shadow, spr]);
       }
@@ -10797,6 +10816,8 @@ export class BaseScene extends Phaser.Scene {
           isGiant: false,
           isFlying: vehicleSpec !== undefined ? vehicleSpec.flying : u.flying,
           isVehicle: vehicleSpec !== undefined && !vehicleSpec.flying,
+          hasWalkFrames: Boolean(resolvedHeroActionSpec || hasLegacyWalkAnim),
+          hasActionFrames: Boolean(resolvedHeroActionSpec),
           weightClass:
             vehicleSpec !== undefined
               ? 'light'
@@ -10811,7 +10832,7 @@ export class BaseScene extends Phaser.Scene {
               : 'biped',
           trailColor: vehicleSpec?.accentColor,
           phaseOffset: idx * 1.23,
-          heightOffsetY: vehicleSpec !== undefined ? 18 : 26,
+          heightOffsetY: vehicleMetrics !== undefined ? vehicleMetrics.heightOffsetY : 26,
           defaultFacesLeft: usesLeftFacingSheet,
           baseTint: customColor?.hex ?? vehicleEvilTint,
         }),
@@ -11196,6 +11217,61 @@ export class BaseScene extends Phaser.Scene {
     });
   }
 
+
+  /**
+   * 依五合一載具 PNG 內容實際高度（car 97 / heli 163 / jet 112 / train 71 / tank 138，原圖 384×192）
+   * 統一視覺重量並維持原圖長寬比不壓扁，同步對應標籤偏移高度與地面陰影比例。
+   */
+  private getSentaiVehicleVisualMetrics(kind: SentaiVehicleSpec['vehicleKind']): {
+    readonly displayWidth: number;
+    readonly displayHeight: number;
+    readonly labelOffsetY: number;
+    readonly shadowScale: number;
+    readonly heightOffsetY: number;
+  } {
+    switch (kind) {
+      case 'tank':
+        return {
+          displayWidth: 108,
+          displayHeight: 54,
+          labelOffsetY: 50,
+          shadowScale: 2.05,
+          heightOffsetY: 24,
+        };
+      case 'car':
+        return {
+          displayWidth: 114,
+          displayHeight: 57,
+          labelOffsetY: 44,
+          shadowScale: 2.15,
+          heightOffsetY: 22,
+        };
+      case 'submarine_train':
+        return {
+          displayWidth: 120,
+          displayHeight: 60,
+          labelOffsetY: 42,
+          shadowScale: 2.25,
+          heightOffsetY: 22,
+        };
+      case 'jet':
+        return {
+          displayWidth: 104,
+          displayHeight: 52,
+          labelOffsetY: 46,
+          shadowScale: 1.25,
+          heightOffsetY: 22,
+        };
+      case 'helicopter':
+        return {
+          displayWidth: 96,
+          displayHeight: 48,
+          labelOffsetY: 50,
+          shadowScale: 1.2,
+          heightOffsetY: 24,
+        };
+    }
+  }
 
   private getSentaiVehicleTextureKey(
     faction: FactionId,
@@ -12078,6 +12154,7 @@ export class BaseScene extends Phaser.Scene {
       if (member.vehicleLabel) {
         member.vehicleLabel.setText(`[${vSpec.partLabel}]`).setVisible(true).setDepth(9588);
       }
+      const vLabelOffsetY = this.getSentaiVehicleVisualMetrics(vSpec.vehicleKind).labelOffsetY;
       this.tweens.add({
         targets: member.sprite,
         x: appX,
@@ -12086,7 +12163,7 @@ export class BaseScene extends Phaser.Scene {
         ease: 'Cubic.easeOut',
         onUpdate: () => {
           if (member.vehicleLabel && member.vehicleLabel.active) {
-            member.vehicleLabel.setPosition(member.sprite.x, member.sprite.y - 38);
+            member.vehicleLabel.setPosition(member.sprite.x, member.sprite.y - vLabelOffsetY);
           }
         },
       });
@@ -12108,6 +12185,7 @@ export class BaseScene extends Phaser.Scene {
         if (!slots.includes(vSpec.partSlot)) continue;
         const dx = fusionX + vSpec.dockOffsetX;
         const dy = fusionCenterY + vSpec.dockOffsetY;
+        const dockLabelOffsetY = this.getSentaiVehicleVisualMetrics(vSpec.vehicleKind).labelOffsetY;
         this.tweens.add({
           targets: member.sprite,
           x: dx,
@@ -12116,7 +12194,7 @@ export class BaseScene extends Phaser.Scene {
           ease: 'Back.easeIn',
           onUpdate: () => {
             if (member.vehicleLabel && member.vehicleLabel.active) {
-              member.vehicleLabel.setPosition(member.sprite.x, member.sprite.y - 38);
+              member.vehicleLabel.setPosition(member.sprite.x, member.sprite.y - dockLabelOffsetY);
             }
           },
           onComplete: () => {
@@ -12463,9 +12541,12 @@ export class BaseScene extends Phaser.Scene {
       d.sprite.setAlpha(1).setVisible(true);
       d.shadow.setPosition(rx, groundY + 1).setAlpha(1).setVisible(true);
       if (d.vehicleLabel && d.vehicleSpec) {
+        const defuseLabelOffsetY = this.getSentaiVehicleVisualMetrics(
+          d.vehicleSpec.vehicleKind
+        ).labelOffsetY;
         d.vehicleLabel
           .setText(`${d.vehicleSpec.shortLabel}[${d.vehicleSpec.partLabel}]`)
-          .setPosition(rx, ry - 40)
+          .setPosition(rx, ry - defuseLabelOffsetY)
           .setDepth(4975)
           .setVisible(true);
       }
@@ -15302,8 +15383,11 @@ export class BaseScene extends Phaser.Scene {
           qualityTier,
           defOffscreen
         );
-        if (def.vehicleLabel && def.vehicleLabel.active) {
-          def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - 40);
+        if (def.vehicleLabel && def.vehicleLabel.active && def.vehicleSpec) {
+          const vehLabelOffsetY = this.getSentaiVehicleVisualMetrics(
+            def.vehicleSpec.vehicleKind
+          ).labelOffsetY;
+          def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - vehLabelOffsetY);
         }
         continue;
       }
@@ -15520,8 +15604,11 @@ export class BaseScene extends Phaser.Scene {
         qualityTier,
         defOffscreen
       );
-      if (def.vehicleLabel && def.vehicleLabel.active) {
-        def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - 40);
+      if (def.vehicleLabel && def.vehicleLabel.active && def.vehicleSpec) {
+        const vehLabelOffsetY = this.getSentaiVehicleVisualMetrics(
+          def.vehicleSpec.vehicleKind
+        ).labelOffsetY;
+        def.vehicleLabel.setPosition(def.sprite.x, def.sprite.y - vehLabelOffsetY);
       }
     }
 

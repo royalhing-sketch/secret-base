@@ -76,13 +76,13 @@ const R2_HERO_METAS: readonly R2CharacterMeta[] = [
     faction: 'justice',
     flying: true,
     bulky: false,
-    primary: '#3d4c63',
-    primaryDark: '#1e2636',
-    secondary: '#7d2430',
-    accent: '#c29e53',
-    rimLight: '#8be9fd',
-    energyCore: '#e6fbff',
-    energyGlow: '#38bdf8',
+    primary: '#333e50',
+    primaryDark: '#171d28',
+    secondary: '#5e1d26',
+    accent: '#9e8248',
+    rimLight: '#6ec8db',
+    energyCore: '#cceef5',
+    energyGlow: '#2b8fb8',
     bgTop: '#16243a',
     bgBottom: '#0b101d',
   },
@@ -254,7 +254,7 @@ function buildPose(mode: AnimMode, frame: number, flying: boolean): PoseParams {
     return {
       mode,
       frame: 0,
-      bobY: flying ? -8 : 0,
+      bobY: 0,
       stride: 0.25,
       lungeX: 0,
       armRaise: 0.2,
@@ -264,11 +264,10 @@ function buildPose(mode: AnimMode, frame: number, flying: boolean): PoseParams {
   if (mode === 'walk') {
     const phases = [0, 1, 0, -1] as const;
     const p = phases[frame % 4] ?? 0;
-    const bob = flying ? -8 + Math.sin((frame / 4) * Math.PI * 2) * 5 : p === 0 ? 0 : -3;
     return {
       mode,
       frame,
-      bobY: bob,
+      bobY: 0,
       stride: flying ? p * 0.35 : p * 0.9,
       lungeX: p * 1.5,
       armRaise: p * 0.2,
@@ -283,7 +282,7 @@ function buildPose(mode: AnimMode, frame: number, flying: boolean): PoseParams {
     return {
       mode,
       frame,
-      bobY: flying ? -10 : idx === 2 ? -3 : 0,
+      bobY: 0,
       stride: idx === 1 || idx === 2 ? 0.85 : 0.2,
       lungeX: lunges[idx] ?? 0,
       armRaise: raises[idx] ?? 0,
@@ -611,7 +610,13 @@ function drawThunderGod(
   const s = pose.stride * 12;
   const armLift = pose.armRaise * 14;
 
-  // 飄揚戰披風（背後）
+  // 腳下接地接觸陰影（收緊立體層次）
+  ctx.fillStyle = 'rgba(8, 11, 18, 0.42)';
+  ctx.beginPath();
+  ctx.ellipse(94, 180, 30, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 飄揚戰披風（背後，低飽和深暗摺皺陰影）
   drawShadedPath(
     ctx,
     () => {
@@ -622,47 +627,70 @@ function drawThunderGod(
       ctx.closePath();
     },
     m.secondary,
-    '#3d0f16',
+    '#280a10',
     m.rimLight,
     34,
     60,
     96,
     150
   );
+  // 披風深層摺線與底擺風化陰影
+  ctx.strokeStyle = 'rgba(14, 8, 14, 0.58)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(74, 72);
+  ctx.quadraticCurveTo(56 - s * 0.3, 108, 44 - s * 0.5, 149);
+  ctx.moveTo(82, 82);
+  ctx.quadraticCurveTo(70 - s * 0.2, 114, 62 - s * 0.3, 148);
+  ctx.stroke();
 
   // 雙腿（修長英雄比例，前弓步）
-  drawLimb(ctx, 86, 118, 72 - s, 150, 68 - s, 178, 13, 10, '#2a3345', '#151a24', m.rimLight);
+  drawLimb(ctx, 86, 118, 72 - s, 150, 68 - s, 178, 13, 10, '#242c3b', '#11151e', m.rimLight);
   drawLimb(ctx, 100, 118, 114 + s, 148, 120 + s, 178, 14, 10, m.primary, m.primaryDark, m.rimLight);
   // 戰靴護脛金邊
-  drawBootCap(ctx, 68 - s, 178, 16, '#1f2533', m.accent);
-  drawBootCap(ctx, 120 + s, 178, 18, '#283142', m.accent);
+  drawBootCap(ctx, 68 - s, 178, 16, '#1a202c', m.accent);
+  drawBootCap(ctx, 120 + s, 178, 18, '#222a38', m.accent);
 
-  // 裝甲軀幹＋圓形胸板
+  // 裝甲軀幹＋圓形胸板＋裝甲接縫細節
   drawTorsoPlate(ctx, 94, 62, 42, 58, m.primary, m.primaryDark, m.rimLight);
+  ctx.strokeStyle = 'rgba(10, 14, 22, 0.72)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(95, 65);
+  ctx.lineTo(95, 110);
+  ctx.moveTo(78, 84);
+  ctx.lineTo(111, 84);
+  ctx.stroke();
   for (const [cx, cy] of [
     [86, 76],
     [104, 76],
     [88, 92],
     [102, 92],
   ] as const) {
-    drawMetallicDisc(ctx, cx, cy, 5.5, '#8c99ad', '#2c3445', m.rimLight);
+    drawMetallicDisc(ctx, cx, cy, 5.2, '#738196', '#222938', m.rimLight);
   }
-  // 腰帶與金屬扣
-  ctx.fillStyle = '#241b1a';
+  // 腰帶、鉚釘與金屬扣
+  ctx.fillStyle = '#1c1515';
   ctx.fillRect(77, 110, 34, 8);
+  ctx.strokeStyle = '#0a0d14';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(77, 110, 34, 8);
   ctx.fillStyle = m.accent;
   ctx.fillRect(91, 110, 10, 8);
+  ctx.fillStyle = '#6f7e91';
+  ctx.fillRect(82, 113, 2, 2);
+  ctx.fillRect(105, 113, 2, 2);
 
   // 後臂
-  drawLimb(ctx, 78, 68, 66, 92, 72, 112, 11, 9, '#b58d74', '#6b4d3d', m.rimLight);
-  // 肩甲
-  drawPauldron(ctx, 78, 64, 15, '#58677d', '#232b38', m.rimLight);
-  drawPauldron(ctx, 108, 65, 16, '#62738c', '#232b38', m.rimLight);
+  drawLimb(ctx, 78, 68, 66, 92, 72, 112, 11, 9, '#9f7c66', '#594032', m.rimLight);
+  // 肩甲＋邊緣輪廓高光
+  drawPauldron(ctx, 78, 64, 15, '#4c596e', '#1c222e', m.rimLight);
+  drawPauldron(ctx, 108, 65, 16, '#54637a', '#1c222e', m.rimLight);
 
   // 頭部＋銀翼雷霆頭盔
-  drawHeroHead(ctx, 96, 44, 12, 14, '#c49b81', '#7d5a47', m.rimLight);
-  // 金髮垂鬢
-  ctx.fillStyle = '#b8944f';
+  drawHeroHead(ctx, 96, 44, 12, 14, '#ae8871', '#694b3b', m.rimLight);
+  // 暗金垂鬢
+  ctx.fillStyle = '#997c44';
   ctx.beginPath();
   ctx.moveTo(84, 42);
   ctx.quadraticCurveTo(76, 54, 82, 62);
@@ -679,8 +707,8 @@ function drawThunderGod(
       ctx.lineTo(86, 46);
       ctx.closePath();
     },
-    '#8e9cb0',
-    '#343e52',
+    '#7a889c',
+    '#2a3345',
     m.rimLight,
     84,
     26,
@@ -698,27 +726,29 @@ function drawThunderGod(
       ctx.lineTo(86, 44);
       ctx.closePath();
     },
-    '#cfd8e6',
-    '#64748b',
-    '#ffffff',
+    '#b1bccb',
+    '#4d5a6e',
+    m.rimLight,
     66,
     22,
     88,
     44
   );
-  // 電光雙眼
+  // 頭盔鼻樑陰影與電光雙眼
+  ctx.fillStyle = '#1f2633';
+  ctx.fillRect(96, 42, 3, 6);
   ctx.fillStyle = m.energyCore;
-  ctx.fillRect(100, 45, 5, 2.5);
+  ctx.fillRect(100, 45, 5, 2.2);
 
   // 前臂與雷霆神鎚（神鎚指向右前方）
   const handX = 128 + armLift * 0.4;
   const handY = 92 - armLift;
-  drawLimb(ctx, 108, 68, 120, 82 - armLift * 0.4, handX, handY, 12, 9, '#c49b81', '#7d5a47', m.rimLight);
+  drawLimb(ctx, 108, 68, 120, 82 - armLift * 0.4, handX, handY, 12, 9, '#ae8871', '#694b3b', m.rimLight);
 
   // 神鎚木柄與符文鎚頭
   const hx = handX + 18;
   const hy = handY - 14;
-  ctx.strokeStyle = '#5c4033';
+  ctx.strokeStyle = '#4a3328';
   ctx.lineWidth = 4.5;
   ctx.beginPath();
   ctx.moveTo(handX - 10, handY + 12);
@@ -733,32 +763,34 @@ function drawThunderGod(
     () => {
       traceRoundedRect(ctx, -14, -18, 28, 22, 4);
     },
-    '#9aa8bd',
-    '#3b4659',
+    '#8290a6',
+    '#2d3748',
     m.rimLight,
     -14,
     -18,
     14,
     4
   );
-  // 符文刻痕
+  // 鎚頭金屬倒角陰影與符文刻痕
+  ctx.strokeStyle = 'rgba(10, 14, 22, 0.65)';
+  ctx.lineWidth = 1.4;
+  ctx.strokeRect(-11, -15, 22, 16);
   ctx.strokeStyle = m.energyCore;
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(-8, -11);
-  ctx.lineTo(8, -11);
-  ctx.moveTo(0, -15);
-  ctx.lineTo(0, -2);
+  ctx.moveTo(-7, -11);
+  ctx.lineTo(7, -11);
+  ctx.moveTo(0, -14);
+  ctx.lineTo(0, -3);
   ctx.stroke();
   ctx.restore();
 
-  // 雷霆電弧特效
-  drawGlowOrb(ctx, hx + 4, hy - 8, 26 * pose.energyPulse, m.energyGlow, 0.35);
-  drawLightningBolt(ctx, hx, hy - 10, hx + 28, hy - 32, m.energyGlow, m.energyCore);
-  drawLightningBolt(ctx, hx + 4, hy - 4, hx + 32, hy + 14, m.energyGlow, m.energyCore);
+  // 收斂版雷霆電弧（低飽和邊緣光，避免過度卡通光球）
+  drawGlowOrb(ctx, hx + 4, hy - 8, 18 * pose.energyPulse, m.energyGlow, 0.22);
+  drawLightningBolt(ctx, hx + 2, hy - 10, hx + 22, hy - 26, m.energyGlow, m.energyCore);
   if (pose.mode === 'attack' && (pose.frame === 1 || pose.frame === 2)) {
-    drawLightningBolt(ctx, hx + 8, hy - 8, 184, hy - 4, m.energyGlow, '#ffffff');
-    drawLightningBolt(ctx, hx + 6, hy + 4, 178, hy + 26, m.energyGlow, m.energyCore);
+    drawLightningBolt(ctx, hx + 8, hy - 8, 180, hy - 4, m.energyGlow, m.energyCore);
+    drawLightningBolt(ctx, hx + 6, hy + 4, 174, hy + 22, m.energyGlow, m.energyCore);
   }
 }
 
