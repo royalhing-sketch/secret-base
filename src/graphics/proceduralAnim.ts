@@ -14,12 +14,13 @@ import {
   enterAnimSpecialCharge,
   enterAnimSpecialRelease,
   evaluateAnimStateMachine,
+  LocomotionMode,
   WEIGHT_PROFILES,
   WeightClass,
 } from './animStateMachine';
 import { PixelParticlePool } from './particlePool';
 
-export type { AnimQualityTier, AnimState, AttackStyle, WeightClass };
+export type { AnimQualityTier, AnimState, AttackStyle, LocomotionMode, WeightClass };
 
 /** 熱迴圈共用輸出緩衝（單執行緒同步呼叫，零每幀物件配置） */
 const SCRATCH_POSE = createAnimPoseOutput();
@@ -28,8 +29,10 @@ const SCRATCH_POSE = createAnimPoseOutput();
  * 單位程式化動畫狀態（零配置熱迴圈更新）：
  * 統一驅動英雄、反派、巨大機器人、巨大怪獸、戰隊載具與地底入侵者嘅完整動作狀態機：
  * - idle / walk / attack (melee & ranged) / block / hurt / special_charge / special_release / death
- * - 重量分級（giant / hero / light）：由狀態機驅動，重量參數（步頻、下沉、前傾、落腳塵土＋震屏）保留於 WEIGHT_PROFILES
- * - 重量感轉身（flip 前短暫停頓與水平縮放過渡，避免即時鏡像跳動）
+ * - 形態變化步行：腳底貼地（零垂直跳動）、重心前後轉移、左右腳交替感、載具貼地滾動滑行
+ * - 全參數幀率無關指數平滑插值，狀態轉換（移動→停步攻擊／受擊／格擋／待機）零跳變
+ * - 重量分級（giant / hero / light）：由狀態機驅動，重量參數（步頻、壓縮、前傾、落腳塵土＋震屏）保留於 WEIGHT_PROFILES
+ * - 重量感轉身（flip 前平滑緩動水平縮放過渡，避免即時鏡像跳動）
  * - 畫質降級與離屏降頻
  */
 export interface ProceduralMotionState {
@@ -67,10 +70,23 @@ export interface ProceduralMotionState {
   baseShadowScale: number;
   isGiant: boolean;
   isFlying: boolean;
+  isVehicle: boolean;
   isStationary: boolean;
+  locomotionMode: LocomotionMode;
+  trailAccumMs: number;
+  trailColor: number;
   lastAppliedOffsetX: number;
   heightOffsetY: number;
   baseTint: number | null;
+  smoothOffsetX: number;
+  smoothOffsetY: number;
+  smoothScaleX: number;
+  smoothScaleY: number;
+  smoothAngle: number;
+  smoothShadowOffsetX: number;
+  smoothShadowScale: number;
+  smoothShadowScaleX: number;
+  poseInitialized: boolean;
   machine: AnimMachineState;
 }
 
@@ -80,8 +96,11 @@ export function createProceduralMotionState(
   opts: {
     isGiant?: boolean;
     isFlying?: boolean;
+    isVehicle?: boolean;
     isStationary?: boolean;
     weightClass?: WeightClass;
+    locomotionMode?: LocomotionMode;
+    trailColor?: number;
     phaseOffset?: number;
     heightOffsetY?: number;
     baseTint?: number;
@@ -89,7 +108,12 @@ export function createProceduralMotionState(
   } = {}
 ): ProceduralMotionState {
   const isGiant = Boolean(opts.isGiant);
+  const isFlying = Boolean(opts.isFlying);
   const weightClass: WeightClass = opts.weightClass ?? (isGiant ? 'giant' : 'light');
+  const locomotionMode: LocomotionMode =
+    opts.locomotionMode ??
+    (opts.isVehicle ? (isFlying ? 'air_vehicle' : 'ground_vehicle') : 'biped');
+  const isVehicle = Boolean(opts.isVehicle) || locomotionMode === 'ground_vehicle';
   const phaseOffset = opts.phaseOffset ?? 0;
   return {
     phase: phaseOffset,
@@ -106,7 +130,7 @@ export function createProceduralMotionState(
     currentFlipX: sprite.flipX,
     desiredFlipX: sprite.flipX,
     turnTimerMs: 0,
-    turnDurationMs: isGiant ? 260 : 95,
+    turnDurationMs: isGiant ? 260 : 105,
     turnFlipped: true,
     turnScaleX: 1,
     defaultFacesLeft: Boolean(opts.defaultFacesLeft),
@@ -125,12 +149,25 @@ export function createProceduralMotionState(
     baseScaleY: sprite.scaleY,
     baseShadowScale: shadow.scaleX,
     isGiant,
-    isFlying: Boolean(opts.isFlying),
+    isFlying,
+    isVehicle,
     isStationary: Boolean(opts.isStationary),
+    locomotionMode,
+    trailAccumMs: 0,
+    trailColor: opts.trailColor ?? PALETTE_HEX.CYBER_CYAN,
     lastAppliedOffsetX: 0,
     heightOffsetY: opts.heightOffsetY ?? (isGiant ? 76 : 26),
     baseTint: opts.baseTint ?? null,
-    machine: createAnimMachineState(weightClass, phaseOffset),
+    smoothOffsetX: 0,
+    smoothOffsetY: 0,
+    smoothScaleX: 1,
+    smoothScaleY: 1,
+    smoothAngle: 0,
+    smoothShadowOffsetX: 0,
+    smoothShadowScale: 1,
+    smoothShadowScaleX: 1,
+    poseInitialized: false,
+    machine: createAnimMachineState(weightClass, phaseOffset, locomotionMode),
   };
 }
 
@@ -212,7 +249,7 @@ export function triggerProceduralHit(
   if (!state.isStationary && knockbackDir !== 0 && state.machine.state !== 'special_release') {
     const dir = knockbackDir > 0 ? 1 : -1;
     state.recoilX += dir * (isGiant ? 3.5 : 5.2);
-    state.recoilY = Math.max(state.recoilY, isGiant ? 2.4 : 1.2);
+    state.recoilY = 0;
     state.recoilAngle += dir * (isGiant ? 2.4 : 3.6);
   }
   state.pulseScale = Math.max(state.pulseScale, isGiant ? 0.04 : 0.05);
@@ -298,12 +335,12 @@ export function stepProceduralMotion(
   const logicalX = sprite.x - state.lastAppliedOffsetX;
   state.footstepTriggered = false;
 
-  // 0. 緩慢轉身過渡（flip 前短暫停頓與水平縮放過渡，避免即時鏡像跳）
+  // 0. 平滑轉身過渡（flip 前以 smoothstep 緩動水平縮放，避免即時鏡像翻面）
   if (!state.isStationary) {
     const nextFlipX = state.defaultFacesLeft ? facingDir > 0 : facingDir < 0;
     if (nextFlipX !== state.desiredFlipX) {
       state.desiredFlipX = nextFlipX;
-      state.turnDurationMs = state.isGiant ? 260 : 95;
+      state.turnDurationMs = state.isGiant ? 260 : 105;
       state.turnTimerMs = state.turnDurationMs;
       state.turnFlipped = false;
     }
@@ -312,12 +349,15 @@ export function stepProceduralMotion(
       state.turnTimerMs = Math.max(0, state.turnTimerMs - deltaMs);
       const progress = 1 - state.turnTimerMs / Math.max(1, state.turnDurationMs);
       if (state.isGiant) {
-        // 巨機／怪獸：0..0.18 沉重預備停頓 → 0.18..0.50 收窄轉體 → 0.50 翻轉 → 0.50..1.00 舒展回穩
+        // 巨機／怪獸：0..0.18 沉重預備 → 0.18..0.50 緩動收窄 → 0.50 翻轉 → 0.50..1.00 緩動舒展
         if (progress < 0.18) {
-          state.turnScaleX = 1 - (progress / 0.18) * 0.06;
+          const u = progress / 0.18;
+          const ease = u * u * (3 - 2 * u);
+          state.turnScaleX = 1 - ease * 0.06;
         } else if (progress < 0.5) {
           const t = (progress - 0.18) / 0.32;
-          state.turnScaleX = 0.94 - t * 0.76;
+          const ease = t * t * (3 - 2 * t);
+          state.turnScaleX = 0.94 - ease * 0.7;
         } else {
           if (!state.turnFlipped) {
             sprite.setFlipX(state.desiredFlipX);
@@ -325,15 +365,15 @@ export function stepProceduralMotion(
             state.turnFlipped = true;
           }
           const t = (progress - 0.5) / 0.5;
-          // 緩出曲線回正
-          const easeOut = 1 - (1 - t) * (1 - t);
-          state.turnScaleX = 0.18 + easeOut * 0.82;
+          const easeOut = t * t * (3 - 2 * t);
+          state.turnScaleX = 0.24 + easeOut * 0.76;
         }
       } else {
-        // 小型英雄／反派：靈活快速 95ms 縮放轉身
+        // 英雄／小單位／載具：105ms 平滑緩動轉身
         if (progress < 0.5) {
           const t = progress / 0.5;
-          state.turnScaleX = 1 - t * 0.62;
+          const ease = t * t * (3 - 2 * t);
+          state.turnScaleX = 1 - ease * 0.62;
         } else {
           if (!state.turnFlipped) {
             sprite.setFlipX(state.desiredFlipX);
@@ -341,7 +381,8 @@ export function stepProceduralMotion(
             state.turnFlipped = true;
           }
           const t = (progress - 0.5) / 0.5;
-          state.turnScaleX = 0.38 + t * 0.62;
+          const ease = t * t * (3 - 2 * t);
+          state.turnScaleX = 0.38 + ease * 0.62;
         }
       }
       if (state.turnTimerMs <= 0) {
@@ -370,8 +411,18 @@ export function stepProceduralMotion(
   state.walkBlend += (targetWalk - state.walkBlend) * walkAlpha;
 
   const profile = WEIGHT_PROFILES[state.machine.weightClass];
-  const freq = state.isFlying ? 6.0 : profile.walkFreq;
-  state.phase += dt * (state.isFlying ? freq : freq * (0.22 + 0.78 * state.walkBlend));
+  const hasVehicleTrail = state.locomotionMode !== 'biped' || state.isVehicle;
+  const freq =
+    state.isFlying || state.locomotionMode === 'air_vehicle'
+      ? 4.2
+      : state.locomotionMode === 'ground_vehicle' || state.isVehicle
+        ? 10.5
+        : profile.walkFreq;
+  state.phase +=
+    dt *
+    (state.isFlying || state.locomotionMode === 'air_vehicle'
+      ? freq
+      : freq * (0.22 + 0.78 * state.walkBlend));
 
   // 後座力與縮放脈衝指數衰減
   const recoilDecay = Math.exp(-dt * (state.isGiant ? 9.5 : 14));
@@ -412,8 +463,49 @@ export function stepProceduralMotion(
     state.isFlying,
     state.isStationary,
     qualityTier,
-    SCRATCH_POSE
+    SCRATCH_POSE,
+    state.isVehicle
   );
+
+  // 全參數幀率無關指數平滑插值：確保所有狀態轉換（idle/walk/attack/block/hurt/special/death）零跳變
+  if (!state.poseInitialized) {
+    state.smoothOffsetX = SCRATCH_POSE.offsetX;
+    state.smoothOffsetY = SCRATCH_POSE.offsetY;
+    state.smoothScaleX = SCRATCH_POSE.scaleMultX;
+    state.smoothScaleY = SCRATCH_POSE.scaleMultY;
+    state.smoothAngle = SCRATCH_POSE.angleDeg;
+    state.smoothShadowOffsetX = SCRATCH_POSE.shadowOffsetX;
+    state.smoothShadowScale = SCRATCH_POSE.shadowScaleMult;
+    state.smoothShadowScaleX = SCRATCH_POSE.shadowScaleMultX;
+    state.poseInitialized = true;
+  } else {
+    const curState = state.machine.state;
+    const isActionState =
+      curState === 'attack' ||
+      curState === 'hurt' ||
+      curState === 'block' ||
+      curState === 'special_release' ||
+      curState === 'death';
+    const smoothRate = isActionState
+      ? state.isGiant
+        ? 22
+        : 28
+      : state.isGiant
+        ? 10.5
+        : state.isVehicle
+          ? 14
+          : 16;
+    const poseAlpha = 1 - Math.exp(-dt * smoothRate);
+    state.smoothOffsetX += (SCRATCH_POSE.offsetX - state.smoothOffsetX) * poseAlpha;
+    state.smoothOffsetY += (SCRATCH_POSE.offsetY - state.smoothOffsetY) * poseAlpha;
+    state.smoothScaleX += (SCRATCH_POSE.scaleMultX - state.smoothScaleX) * poseAlpha;
+    state.smoothScaleY += (SCRATCH_POSE.scaleMultY - state.smoothScaleY) * poseAlpha;
+    state.smoothAngle += (SCRATCH_POSE.angleDeg - state.smoothAngle) * poseAlpha;
+    state.smoothShadowOffsetX += (SCRATCH_POSE.shadowOffsetX - state.smoothShadowOffsetX) * poseAlpha;
+    state.smoothShadowScale += (SCRATCH_POSE.shadowScaleMult - state.smoothShadowScale) * poseAlpha;
+    state.smoothShadowScaleX +=
+      (SCRATCH_POSE.shadowScaleMultX - state.smoothShadowScaleX) * poseAlpha;
+  }
 
   // 離屏單位降頻：每 3 幀只更新一次變換，並略過粒子／光環繪製
   if (isOffscreen && state.machine.state !== 'death') {
@@ -431,6 +523,30 @@ export function stepProceduralMotion(
     }
     if (profile.triggersCameraThud && onHeavyFootstep && qualityTier !== 'low') {
       onHeavyFootstep();
+    }
+  }
+
+  // 五合一戰隊載具履帶塵土／飛行噴射尾跡（低畫質與離屏自動略過）
+  if (
+    hasVehicleTrail &&
+    !isOffscreen &&
+    particlePool &&
+    qualityTier !== 'low' &&
+    (state.walkBlend > 0.25 || state.locomotionMode === 'air_vehicle')
+  ) {
+    state.trailAccumMs += deltaMs;
+    const isAirVeh = state.locomotionMode === 'air_vehicle';
+    const intervalMs =
+      qualityTier === 'high' ? (isAirVeh ? 95 : 130) : isAirVeh ? 155 : 200;
+    if (state.trailAccumMs >= intervalMs) {
+      state.trailAccumMs = 0;
+      particlePool.spawnVehicleTrail(
+        logicalX,
+        isAirVeh ? baseY - state.heightOffsetY * 0.45 : baseY,
+        facingDir,
+        isAirVeh,
+        state.trailColor
+      );
     }
   }
 
@@ -498,25 +614,27 @@ export function stepProceduralMotion(
   }
 
   // 平滑記錄角度與起伏（方便外部或除錯參考）
-  state.leanAngle = SCRATCH_POSE.angleDeg;
-  state.bobOffset = SCRATCH_POSE.offsetY;
+  state.leanAngle = state.smoothAngle;
+  state.bobOffset = state.smoothOffsetY;
 
-  // 套用最終變換（寫回 logicalX + totalOffsetX 並記錄 lastAppliedOffsetX）
-  const totalOffsetX = SCRATCH_POSE.offsetX + state.recoilX + shakeX;
+  // 套用最終平滑變換（寫回 logicalX + totalOffsetX 並記錄 lastAppliedOffsetX）
+  const totalOffsetX = state.smoothOffsetX + state.recoilX + shakeX;
   sprite.x = logicalX + totalOffsetX;
   state.lastAppliedOffsetX = totalOffsetX;
-  sprite.y = baseY - SCRATCH_POSE.offsetY + state.recoilY;
-  sprite.setAngle(SCRATCH_POSE.angleDeg + state.recoilAngle);
+  sprite.y = baseY - state.smoothOffsetY + state.recoilY;
+  sprite.setAngle(state.smoothAngle + state.recoilAngle);
 
   // 重量感轉身水平縮放過渡疊加於狀態機姿態
-  const scaleMultX = (SCRATCH_POSE.scaleMultX + state.pulseScale + chargeSwell) * state.turnScaleX;
-  const scaleMultY = SCRATCH_POSE.scaleMultY + state.pulseScale + chargeSwell;
+  const scaleMultX = (state.smoothScaleX + state.pulseScale + chargeSwell) * state.turnScaleX;
+  const scaleMultY = state.smoothScaleY + state.pulseScale + chargeSwell;
   sprite.setScale(state.baseScaleX * scaleMultX, state.baseScaleY * scaleMultY);
   sprite.setAlpha(SCRATCH_POSE.alpha);
 
   if (shadow.active) {
-    shadow.x = logicalX + SCRATCH_POSE.offsetX * 0.5;
-    shadow.setScale(state.baseShadowScale * SCRATCH_POSE.shadowScaleMult);
+    shadow.x = logicalX + state.smoothShadowOffsetX;
+    const shScaleY = state.baseShadowScale * state.smoothShadowScale;
+    const shScaleX = shScaleY * state.smoothShadowScaleX;
+    shadow.setScale(shScaleX, shScaleY);
     shadow.setAlpha(SCRATCH_POSE.shadowAlpha);
   }
 }

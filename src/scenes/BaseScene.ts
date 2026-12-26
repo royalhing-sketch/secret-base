@@ -212,6 +212,13 @@ import {
   MAX_ELEVATORS,
   StructureType,
 } from '../systems/mapSystem';
+import {
+  CounterattackReadinessHudState,
+  CounterattackReadinessInput,
+  CounterattackReadinessReport,
+  evaluateAllCounterattackReadiness,
+  evaluateCounterattackReadiness,
+} from '../systems/counterattackReadiness';
 import { EvilOperationType, executeEvilOperation } from '../systems/operations';
 import { PersonnelSummary, PersonnelSystem } from '../systems/personnelSystem';
 import { ProductionSystem, ProductionTask } from '../systems/production';
@@ -504,6 +511,7 @@ export interface HudStatePayload {
   photoPanorama?: boolean;
   heroTechTree?: HeroTechTreeHudState;
   replay?: ReplayHudState;
+  counterattackReadiness?: CounterattackReadinessHudState;
 }
 
 const ONBOARDING_STORAGE_KEY = 'secret_base_onboarding_v1';
@@ -1084,6 +1092,14 @@ export class BaseScene extends Phaser.Scene {
   private wolverinePatrolPauseMs = 1500;
   private wolverineAnimClock = 0;
   private wolverineDustAccum = 0;
+  private wolverineSmoothAngle = 0;
+  private wolverineSmoothScaleX = 1;
+  private wolverineSmoothScaleY = 1;
+  private wolverineSmoothShadowOffsetX = 0;
+  private wolverineDesiredFlipX = false;
+  private wolverineTurnTimerMs = 0;
+  private wolverineTurnFlipped = true;
+  private wolverineTurnScaleX = 1;
 
   private unitTile: TileCoord = { tx: Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2) - 1, ty: 1 };
   private moveTween: Phaser.Tweens.Tween | null = null;
@@ -1092,6 +1108,7 @@ export class BaseScene extends Phaser.Scene {
   private speedMode: GameSpeedMode = 'NORMAL';
   private simTimeMs = 0;
   private simulationPaused = false;
+  private bossIntroPaused = false;
   private gameHours = 0;
   private wavesCleared = 0;
   private inBattle = false;
@@ -1282,6 +1299,7 @@ export class BaseScene extends Phaser.Scene {
     this.speedMode = 'NORMAL';
     this.simTimeMs = 0;
     this.simulationPaused = false;
+    this.bossIntroPaused = false;
     this.time.paused = false;
     this.currentTool = 'dig';
     this.unitTile = { tx: Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2) - 1, ty: 1 };
@@ -1554,6 +1572,8 @@ export class BaseScene extends Phaser.Scene {
         chapterTitle: `📅 ${this.dailyChallenge.title}`,
         missionTitle: `每日挑戰 ${this.dailyChallenge.dateKey}`,
         faction: this.faction,
+        subtitle: `固定種子 ${this.mapSeedCode}・限時挑戰戰線`,
+        briefingText: this.dailyChallenge.briefing,
       });
       this.game.events.emit('cutscene:show', {
         header: `📅 ${this.dailyChallenge.title} (${this.dailyChallenge.dateKey})`,
@@ -1569,6 +1589,8 @@ export class BaseScene extends Phaser.Scene {
         chapterTitle: '♾ 無盡模式',
         missionTitle: `地圖種子 ${this.mapSeedCode}`,
         faction: this.faction,
+        subtitle: '無限波次生存戰・迎擊升級巨獸與終極領主',
+        briefingText: '每 2 波出現巨獸首領、每 5 波派出雙 Boss 壓境，善用地下設施與巨大兵器刷新生存紀錄！',
       });
       this.game.events.emit('cutscene:show', {
         header: `♾ 無盡模式啟動 // 地圖種子 ${this.mapSeedCode}`,
@@ -1584,6 +1606,8 @@ export class BaseScene extends Phaser.Scene {
         chapterTitle: mission.story.chapterTitle,
         missionTitle: mission.title,
         faction: this.faction,
+        subtitle: mission.story.chapterSubtitle,
+        briefingText: mission.briefing,
       });
       this.game.events.emit('cutscene:show', {
         header: `★ ${mission.story.chapterTitle}`,
@@ -1665,7 +1689,7 @@ export class BaseScene extends Phaser.Scene {
     const cam = this.cameras.main;
     this.updateSmoothCamera(delta);
 
-    const isPaused = this.speedMode === 'PAUSED';
+    const isPaused = this.speedMode === 'PAUSED' || this.bossIntroPaused;
     this.applyPauseState(isPaused);
 
     if (this.surfaceSkyTile) {
@@ -3107,9 +3131,12 @@ export class BaseScene extends Phaser.Scene {
   };
   private readonly onSpeedSelect = (speed: GameSpeedMode): void => {
     this.speedMode = speed;
-    this.applyPauseState(speed === 'PAUSED');
+    this.applyPauseState(speed === 'PAUSED' || this.bossIntroPaused);
     audioSystem.playSfx('click');
     this.emitHudState();
+  };
+  private readonly onBossIntroEnd = (): void => {
+    this.bossIntroPaused = false;
   };
   private readonly onSkipDay = (): void => {
     if (this.economySystem.state.bankrupt || this.inBattle || this.pendingDynamicEvent) return;
@@ -3519,11 +3546,41 @@ export class BaseScene extends Phaser.Scene {
   private readonly onAssaultEnemyBase = (): void => {
     this.launchEnemyBaseAssault('commander_assault');
   };
+  private buildCounterattackReadinessInput(): CounterattackReadinessInput {
+    const activeHeroes = this.personnelSystem
+      .getActiveRoster()
+      .filter((u) => u.category === 'hero');
+    return {
+      missionId: this.missionId,
+      difficulty: this.difficulty,
+      funds: this.economySystem.state.funds,
+      ammo: this.economySystem.state.ammo,
+      squad: this.personnelSystem.getSquadMembers(),
+      allActiveHeroes: activeHeroes,
+      aliveGiants: this.giantWeaponSystem.getAliveUnits(),
+      rooms: this.roomSystem.rooms,
+    };
+  }
+  private evaluateCounterattackReadiness(
+    mode: EnemyBaseAssaultMode
+  ): CounterattackReadinessReport {
+    return evaluateCounterattackReadiness(mode, this.buildCounterattackReadinessInput());
+  }
+  private evaluateAllCounterattackReadiness(): CounterattackReadinessHudState {
+    return evaluateAllCounterattackReadiness(this.buildCounterattackReadinessInput());
+  }
   private launchEnemyBaseAssault(mode: EnemyBaseAssaultMode): void {
     if (this.inBattle || this.liveBattleActive || this.economySystem.state.bankrupt) return;
     if (mode === 'commander_assault' && this.gameMode === 'endless') {
       audioSystem.playSfx('alert');
       this.lastMessage = '♾ 無盡模式沒有終點司令——請按 [K] 持續迎擊無限強化波次刷新排行榜！';
+      this.emitHudState();
+      return;
+    }
+    const readiness = this.evaluateCounterattackReadiness(mode);
+    if (!readiness.ready) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = readiness.summaryLine;
       this.emitHudState();
       return;
     }
@@ -4413,6 +4470,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('replay:startCampaign', this.onReplayStartCampaign);
     this.game.events.on('replay:finishEndless', this.onReplayFinishEndless);
     this.game.events.on('settings:apply', this.onSettingsApply);
+    this.game.events.on('boss:introEnd', this.onBossIntroEnd);
   }
 
   private teardownUiBridge(): void {
@@ -4480,6 +4538,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('replay:startCampaign', this.onReplayStartCampaign);
     this.game.events.off('replay:finishEndless', this.onReplayFinishEndless);
     this.game.events.off('settings:apply', this.onSettingsApply);
+    this.game.events.off('boss:introEnd', this.onBossIntroEnd);
   }
 
   private getGeologyTextureKey(geology: GeologyType): string {
@@ -7754,7 +7813,6 @@ export class BaseScene extends Phaser.Scene {
         }
       } else {
         agent.dir = agent.dir === 1 ? -1 : 1;
-        agent.sprite.setFlipX(agent.dir < 0);
         agent.pauseMs = agent.patrolSquadId >= 0 ? 350 + this.rng() * 450 : 550 + this.rng() * 850;
       }
     }
@@ -7796,132 +7854,195 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 金剛狼生動動態：4 格動作表（待機呼吸、奔跑跨步、進攻揮爪、交叉爪防守）＋腳塵與巡邏
+   * 金剛狼生動動態：4 格動作表（待機呼吸、貼地形態奔跑、進攻揮爪、交叉爪防守）＋平滑轉身與插值
    */
   private updateWolverineLife(delta: number): void {
     const hasSheet = this.textures.exists('wolverine-sheet');
     if (!this.testUnit || (!hasSheet && !this.textures.exists('sprite-wolverine-art'))) return;
-    this.wolverineAnimClock += delta / 1000;
+    const clampedDelta = delta > 50 ? 50 : delta < 0 ? 0 : delta;
+    const dt = clampedDelta * 0.001;
+    this.wolverineAnimClock += dt;
     const baseScale = 50 / 64;
     const curAnim = this.testUnit.anims.currentAnim?.key;
     const playingAction =
       this.testUnit.anims.isPlaying && (curAnim === 'wolv-attack' || curAnim === 'wolv-guard');
 
+    let isRunning = false;
+    let desiredDir: 1 | -1 = this.wolverineDesiredFlipX ? -1 : 1;
+
     if (this.moveTween && this.moveTween.isPlaying()) {
       if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
-      const hop = Math.abs(Math.sin(this.wolverineAnimClock * 13)) * 1.8;
-      this.testUnit.setScale(baseScale, baseScale);
-      this.testUnit.setAngle(this.testUnit.flipX ? -2 : 2);
-      this.testUnit.y = this.wolverineBaseY - hop;
-      this.wolverineDustAccum += delta;
+      isRunning = true;
+      desiredDir = this.testUnit.flipX ? -1 : 1;
+      this.wolverineDustAccum += clampedDelta;
       if (this.wolverineDustAccum >= 160) {
         this.wolverineDustAccum = 0;
         this.spawnWolverineDust(this.testUnit.x, this.wolverineBaseY);
       }
-      return;
-    }
-
-    this.testUnit.setAngle(0);
-    if (this.wolverineInterceptCooldownMs > 0) {
-      this.wolverineInterceptCooldownMs = Math.max(0, this.wolverineInterceptCooldownMs - delta);
-    }
-
-    // 地下入侵時若英雄於基地內可見，主動攔截同樓層入侵者
-    if (this.testUnit.visible && this.undergroundInvaderUnits.length > 0) {
-      let nearestInv: UndergroundInvaderUnit | null = null;
-      let nearestDist = Infinity;
-      for (const inv of this.undergroundInvaderUnits) {
-        if (inv.hp <= 0 || inv.ty !== this.unitTile.ty) continue;
-        const d = Math.abs(inv.x - this.testUnit.x);
-        if (d < nearestDist) {
-          nearestDist = d;
-          nearestInv = inv;
-        }
+    } else {
+      if (this.wolverineInterceptCooldownMs > 0) {
+        this.wolverineInterceptCooldownMs = Math.max(0, this.wolverineInterceptCooldownMs - clampedDelta);
       }
-      if (nearestInv && nearestDist <= 300) {
-        const heroTier = STAFF_COMBAT_TIERS.hero;
-        const dir: 1 | -1 = nearestInv.x >= this.testUnit.x ? 1 : -1;
-        this.testUnit.setFlipX(dir < 0);
-        if (nearestDist > 48) {
-          const dt = delta / 1000;
-          const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
-          const nextX = this.testUnit.x + dir * heroTier.moveSpeed * dt;
-          const lookAheadTx = Math.floor((nextX + dir * 16 - this.mapOriginX) / tw);
-          if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
-            if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
-            this.testUnit.x = nextX;
-            this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
-            const hop = Math.abs(Math.sin(this.wolverineAnimClock * 12)) * 1.6;
-            this.testUnit.y = this.wolverineBaseY - hop;
-            this.testUnit.setScale(baseScale, baseScale);
+
+      // 地下入侵時若英雄於基地內可見，主動攔截同樓層入侵者
+      let intercepted = false;
+      if (this.testUnit.visible && this.undergroundInvaderUnits.length > 0) {
+        let nearestInv: UndergroundInvaderUnit | null = null;
+        let nearestDist = Infinity;
+        for (const inv of this.undergroundInvaderUnits) {
+          if (inv.hp <= 0 || inv.ty !== this.unitTile.ty) continue;
+          const d = Math.abs(inv.x - this.testUnit.x);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearestInv = inv;
           }
-        } else if (this.wolverineInterceptCooldownMs <= 0) {
-          this.wolverineInterceptCooldownMs = heroTier.attackCooldownMs;
-          this.triggerWolverineSlash();
-          nearestInv.hp = Math.max(0, nearestInv.hp - heroTier.baseAtk);
-          nearestInv.targetRef.hp = nearestInv.hp;
-          this.spawnDamageNumber(nearestInv.x, nearestInv.y - 38, heroTier.baseAtk, 'crit');
-          this.spawnSparkBurst(nearestInv.x, nearestInv.y - 22, true);
-          this.applyUnitHitFeedback(
-            nearestInv.sprite,
-            nearestInv.shadow,
-            dir,
-            false,
-            nearestInv.usesAiSheet ? 'enemy-trooper-ai-hit' : undefined,
-            nearestInv.usesAiSheet ? 'enemy-trooper-ai-walk' : undefined,
-            nearestInv.motion
-          );
-          audioSystem.playSfx('special');
         }
-        return;
+        if (nearestInv && nearestDist <= 300) {
+          intercepted = true;
+          const heroTier = STAFF_COMBAT_TIERS.hero;
+          const dir: 1 | -1 = nearestInv.x >= this.testUnit.x ? 1 : -1;
+          desiredDir = dir;
+          if (nearestDist > 48) {
+            const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+            const nextX = this.testUnit.x + dir * heroTier.moveSpeed * dt;
+            const lookAheadTx = Math.floor((nextX + dir * 16 - this.mapOriginX) / tw);
+            if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
+              if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
+              this.testUnit.x = nextX;
+              this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
+              isRunning = true;
+            }
+          } else if (this.wolverineInterceptCooldownMs <= 0) {
+            this.wolverineInterceptCooldownMs = heroTier.attackCooldownMs;
+            this.triggerWolverineSlash();
+            nearestInv.hp = Math.max(0, nearestInv.hp - heroTier.baseAtk);
+            nearestInv.targetRef.hp = nearestInv.hp;
+            this.spawnDamageNumber(nearestInv.x, nearestInv.y - 38, heroTier.baseAtk, 'crit');
+            this.spawnSparkBurst(nearestInv.x, nearestInv.y - 22, true);
+            this.applyUnitHitFeedback(
+              nearestInv.sprite,
+              nearestInv.shadow,
+              dir,
+              false,
+              nearestInv.usesAiSheet ? 'enemy-trooper-ai-hit' : undefined,
+              nearestInv.usesAiSheet ? 'enemy-trooper-ai-walk' : undefined,
+              nearestInv.motion
+            );
+            audioSystem.playSfx('special');
+          }
+        }
+      }
+
+      if (!intercepted && !playingAction) {
+        this.wolverineIdleMs += clampedDelta;
+        if (this.wolverineIdleMs > 4500) {
+          if (this.wolverinePatrolPauseMs > 0) {
+            this.wolverinePatrolPauseMs -= clampedDelta;
+            if (hasSheet && curAnim !== 'wolv-idle') this.testUnit.play('wolv-idle');
+          } else {
+            const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+            const nextX = this.testUnit.x + this.wolverinePatrolDir * 46 * dt;
+            const lookAheadTx = Math.floor((nextX + this.wolverinePatrolDir * 18 - this.mapOriginX) / tw);
+            if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
+              if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
+              this.testUnit.x = nextX;
+              desiredDir = this.wolverinePatrolDir;
+              isRunning = true;
+              this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
+              if (this.rng() < 0.006) {
+                this.wolverinePatrolPauseMs = 1400 + this.rng() * 1400;
+                const actRoll = this.rng();
+                if (actRoll < 0.35) this.triggerWolverineSlash();
+                else if (actRoll < 0.6) this.triggerWolverineGuard();
+              }
+            } else {
+              this.wolverinePatrolDir = this.wolverinePatrolDir === 1 ? -1 : 1;
+              desiredDir = this.wolverinePatrolDir;
+              this.wolverinePatrolPauseMs = 900 + this.rng() * 800;
+            }
+          }
+        } else if (hasSheet && curAnim !== 'wolv-idle') {
+          this.testUnit.play('wolv-idle');
+        }
       }
     }
 
-    if (playingAction) {
-      this.testUnit.setScale(baseScale, baseScale);
-      this.testUnit.y = this.wolverineBaseY;
-      return;
+    // 平滑轉身過渡（避免即時鏡像翻面）
+    const nextFlipX = desiredDir < 0;
+    if (nextFlipX !== this.wolverineDesiredFlipX) {
+      this.wolverineDesiredFlipX = nextFlipX;
+      this.wolverineTurnTimerMs = 95;
+      this.wolverineTurnFlipped = false;
     }
-
-    this.wolverineIdleMs += delta;
-
-    if (this.wolverineIdleMs > 4500) {
-      if (this.wolverinePatrolPauseMs > 0) {
-        this.wolverinePatrolPauseMs -= delta;
-        if (hasSheet && curAnim !== 'wolv-idle') this.testUnit.play('wolv-idle');
-        const breathe = Math.sin(this.wolverineAnimClock * 4.2) * 0.035;
-        this.testUnit.setScale(baseScale * (1 - breathe * 0.6), baseScale * (1 + breathe));
-        this.testUnit.y = this.wolverineBaseY;
+    if (this.wolverineTurnTimerMs > 0) {
+      this.wolverineTurnTimerMs = Math.max(0, this.wolverineTurnTimerMs - clampedDelta);
+      const p = 1 - this.wolverineTurnTimerMs / 95;
+      if (p < 0.5) {
+        const u = p / 0.5;
+        const ease = u * u * (3 - 2 * u);
+        this.wolverineTurnScaleX = 1 - ease * 0.58;
       } else {
-        const dt = delta / 1000;
-        const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
-        const nextX = this.testUnit.x + this.wolverinePatrolDir * 46 * dt;
-        const lookAheadTx = Math.floor((nextX + this.wolverinePatrolDir * 18 - this.mapOriginX) / tw);
-        if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
-          if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
-          this.testUnit.x = nextX;
-          this.testUnit.setFlipX(this.wolverinePatrolDir < 0);
-          const hop = Math.abs(Math.sin(this.wolverineAnimClock * 11)) * 1.4;
-          this.testUnit.y = this.wolverineBaseY - hop;
-          this.testUnit.setScale(baseScale, baseScale);
-          this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
-          if (this.rng() < 0.006) {
-            this.wolverinePatrolPauseMs = 1400 + this.rng() * 1400;
-            const actRoll = this.rng();
-            if (actRoll < 0.35) this.triggerWolverineSlash();
-            else if (actRoll < 0.6) this.triggerWolverineGuard();
-          }
-        } else {
-          this.wolverinePatrolDir = this.wolverinePatrolDir === 1 ? -1 : 1;
-          this.testUnit.setFlipX(this.wolverinePatrolDir < 0);
-          this.wolverinePatrolPauseMs = 900 + this.rng() * 800;
+        if (!this.wolverineTurnFlipped) {
+          this.testUnit.setFlipX(this.wolverineDesiredFlipX);
+          this.wolverineTurnFlipped = true;
         }
+        const u = (p - 0.5) / 0.5;
+        const ease = u * u * (3 - 2 * u);
+        this.wolverineTurnScaleX = 0.42 + ease * 0.58;
+      }
+      if (this.wolverineTurnTimerMs <= 0) {
+        if (!this.wolverineTurnFlipped) {
+          this.testUnit.setFlipX(this.wolverineDesiredFlipX);
+          this.wolverineTurnFlipped = true;
+        }
+        this.wolverineTurnScaleX = 1;
       }
     } else {
-      if (hasSheet && curAnim !== 'wolv-idle') this.testUnit.play('wolv-idle');
-      const breathe = Math.sin(this.wolverineAnimClock * 4.5) * 0.04;
-      this.testUnit.setScale(baseScale * (1 - breathe * 0.6), baseScale * (1 + breathe));
-      this.testUnit.y = this.wolverineBaseY;
+      this.wolverineTurnScaleX = 1;
+    }
+
+    // 貼地形態變化目標姿態（零垂直跳動）
+    let targetAngle = 0;
+    let targetScaleX = 1;
+    let targetScaleY = 1;
+    let targetShadowOffsetX = 0;
+    if (playingAction) {
+      targetAngle = desiredDir * 2.5;
+      targetScaleX = 1.03;
+      targetScaleY = 0.98;
+    } else if (isRunning) {
+      const stridePhase = this.wolverineAnimClock * 8.6;
+      const strideSin = Math.sin(stridePhase);
+      const plantWave = 0.5 + 0.5 * Math.cos(stridePhase * 2);
+      const plantHeavy = plantWave * plantWave;
+      targetScaleY = 1 - 0.052 * plantHeavy + 0.024 * (1 - plantWave);
+      targetScaleX = 1 + 0.04 * plantHeavy - 0.016 * (1 - plantWave) + strideSin * 0.024;
+      targetAngle = desiredDir * (4.8 + 1.5 * (1 - plantWave) + 0.6 * strideSin);
+      targetShadowOffsetX = strideSin * 2.2;
+    } else {
+      const breathe = Math.sin(this.wolverineAnimClock * 3.8) * 0.026;
+      targetScaleY = 1 + breathe;
+      targetScaleX = 1 - breathe * 0.6;
+      targetAngle = desiredDir * 0.8;
+    }
+
+    const blend = 1 - Math.exp(-dt * 16);
+    this.wolverineSmoothAngle += (targetAngle - this.wolverineSmoothAngle) * blend;
+    this.wolverineSmoothScaleX += (targetScaleX - this.wolverineSmoothScaleX) * blend;
+    this.wolverineSmoothScaleY += (targetScaleY - this.wolverineSmoothScaleY) * blend;
+    this.wolverineSmoothShadowOffsetX += (targetShadowOffsetX - this.wolverineSmoothShadowOffsetX) * blend;
+
+    this.testUnit.y = this.wolverineBaseY;
+    this.testUnit.setAngle(this.wolverineSmoothAngle);
+    this.testUnit.setScale(
+      baseScale * this.wolverineSmoothScaleX * this.wolverineTurnScaleX,
+      baseScale * this.wolverineSmoothScaleY
+    );
+    if (this.wolverineShadow && this.wolverineShadow.active) {
+      this.wolverineShadow.setPosition(
+        this.testUnit.x + this.wolverineSmoothShadowOffsetX,
+        this.wolverineBaseY + 1
+      );
     }
   }
 
@@ -9665,6 +9786,24 @@ export class BaseScene extends Phaser.Scene {
     const activeBossWeakHint = activeBossUnit?.bossProfile
       ? `🔍 弱點情報：【${activeBossUnit.bossProfile.name}】弱點係 ${formatBossWeaknesses(activeBossUnit.bossProfile.weaknesses)} — ${activeBossUnit.bossProfile.weaknessHint}`
       : null;
+
+    if (activeBossUnit && activeBossUnit.bossProfile && this.scene.isActive('UIScene')) {
+      const bp = activeBossUnit.bossProfile;
+      const tauntFallback = missionStory.bossTauntLines?.[0] ?? bp.weaknessHint;
+      this.bossIntroPaused = true;
+      this.triggerSubtleShake('heavy');
+      this.game.events.emit('boss:intro', {
+        bossId: bp.id,
+        bossName: activeBossUnit.name,
+        bossTitle:
+          bp.title ?? (activeBossUnit.isGiantMonster ? '超大型巨獸威脅' : '暗黑帝國精銳首領'),
+        introLine: bp.introLine ?? tauntFallback,
+        weaknessSummary: formatBossWeaknesses(bp.weaknesses),
+        accentColor: bp.accentColor,
+        isGiantMonster: activeBossUnit.isGiantMonster,
+      });
+    }
+
     const waveBriefingLines = spawnedMonsterBossName
       ? [
           `⚠ 巨大怪獸 Boss【${spawnedMonsterBossName}】現身！【${wave.label}】全體迎擊！`,
@@ -10061,12 +10200,20 @@ export class BaseScene extends Phaser.Scene {
         motion: createProceduralMotionState(spr, shadow, {
           isGiant: false,
           isFlying: vehicleSpec !== undefined ? vehicleSpec.flying : u.flying,
+          isVehicle: vehicleSpec !== undefined && !vehicleSpec.flying,
           weightClass:
             vehicleSpec !== undefined
               ? 'light'
               : isWolv || isR1Hero || isCustomHero
                 ? 'hero'
                 : 'light',
+          locomotionMode:
+            vehicleSpec !== undefined
+              ? vehicleSpec.flying
+                ? 'air_vehicle'
+                : 'ground_vehicle'
+              : 'biped',
+          trailColor: vehicleSpec?.accentColor,
           phaseOffset: idx * 1.23,
           heightOffsetY: vehicleSpec !== undefined ? 18 : 26,
           defaultFacesLeft: usesLeftFacingSheet,
@@ -10262,19 +10409,19 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 擊退地面敵襲後自動判定是否觸發「反攻敵方地上據點」事件（無按鈕、跳過不破壞流程）
+   * 擊退地面敵襲後的戰後反攻引導：
+   * 絕不自動或強制反攻；若資源未達標則明確引導玩家防守休整並提示補強項目，
+   * 若四項全達標則通知玩家可隨時由「戰略」分頁手動發動反攻。
    */
   private scheduleCounterattackIfEligible(): void {
     if (this.economySystem.state.bankrupt || this.enemyAISystem.state.missionCleared) return;
-    const shouldTrigger = this.wavesCleared === 1 || this.rng() < 0.45;
-    if (!shouldTrigger) return;
 
     if (this.counterattackTimer) {
       this.counterattackTimer.remove(false);
       this.counterattackTimer = null;
     }
 
-    this.counterattackTimer = this.time.delayedCall(1800, () => {
+    this.counterattackTimer = this.time.delayedCall(1200, () => {
       this.counterattackTimer = null;
       if (
         !this.scene.isActive() ||
@@ -10285,10 +10432,31 @@ export class BaseScene extends Phaser.Scene {
       ) {
         return;
       }
-      const squad = this.personnelSystem.getSquadMembers();
-      const giants = this.giantWeaponSystem.getDeployedCombatants();
-      if (squad.length === 0 && giants.length === 0) return;
-      this.launchEnemyBaseAssault('counterattack');
+      const raidReadiness = this.evaluateCounterattackReadiness('counterattack');
+      if (!raidReadiness.ready) {
+        const missing = raidReadiness.missingLabels.join('、');
+        this.lastMessage = `🛡 守住來襲！反攻就緒度 ${raidReadiness.readinessPct}%（尚缺：${missing}），建議先防守休整：${raidReadiness.primaryRecoveryHint}。`;
+        this.game.events.emit('cutscene:show', {
+          header: `🛡 防守休整建議 // 反攻就緒度 ${raidReadiness.readinessPct}%`,
+          lines: [
+            `剛才成功守住敵襲，但反攻戰備尚缺【${missing}】，暫時不宜貿然反攻！`,
+            `補強建議：${raidReadiness.primaryRecoveryHint}（可於「戰略」檢視逐項就緒清單）。`,
+          ],
+          durationMs: 3600,
+          speakerSide: 'ally',
+        });
+        this.emitHudState();
+        return;
+      }
+
+      this.game.events.emit('cutscene:show', {
+        header: '⚔ 反攻就緒 100% // 隨時可發動突襲',
+        lines: [
+          '資金、彈藥、部隊狀態與設施完好度四項全達標！可隨時於「戰略」分頁發動【突襲敵基】或【總攻斬首】。',
+        ],
+        durationMs: 3000,
+        speakerSide: 'ally',
+      });
     });
   }
 
@@ -13456,7 +13624,6 @@ export class BaseScene extends Phaser.Scene {
         m.fireCooldownMs -= delta * mechSlowMult;
       }
       if (m.flying) {
-        m.sprite.y = groundY - m.hoverOffsetY + Math.sin(this.simTimeMs * 0.009) * 6;
         m.thrusterAccumMs += delta;
         if (m.thrusterAccumMs >= 160) {
           m.thrusterAccumMs = 0;
@@ -15057,7 +15224,7 @@ export class BaseScene extends Phaser.Scene {
             this.game.events.emit('photo:captureRequest');
             return;
           }
-          if (!this.inBattle) {
+          if (!this.inBattle && !this.bossIntroPaused) {
             this.triggerWolverineSlash();
             audioSystem.playSfx('special');
           }
@@ -16072,6 +16239,7 @@ export class BaseScene extends Phaser.Scene {
         endlessLeaderboard: [...this.endlessLeaderboard],
         endlessLastRank: this.endlessLastRank,
       },
+      counterattackReadiness: this.evaluateAllCounterattackReadiness(),
     };
 
     void RESEARCH_CATALOG.length;

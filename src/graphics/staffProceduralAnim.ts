@@ -38,12 +38,20 @@ export interface StaffAnimState {
   workPhase: number;
   /** 平滑阻尼後之角度（度） */
   smoothAngle: number;
-  /** 平滑阻尼後之垂直抬升（px，嚴格 >= 0 防腳底穿地） */
+  /** 平滑阻尼後之垂直抬升（px，嚴格貼地為 0） */
   smoothBob: number;
   /** 平滑阻尼後之水平縮放倍率（相對 baseScaleX） */
   smoothScaleX: number;
   /** 平滑阻尼後之垂直縮放倍率（相對 baseScaleY） */
   smoothScaleY: number;
+  /** 平滑阻尼後之陰影水平偏移（模擬左右腳重心交替） */
+  smoothShadowOffsetX: number;
+  /** 平滑轉身狀態（避免即時鏡像翻面） */
+  currentFlipX: boolean;
+  desiredFlipX: boolean;
+  turnTimerMs: number;
+  turnFlipped: boolean;
+  turnScaleX: number;
   /** 偶爾左右張望倒數計時（ms） */
   lookAroundTimerMs: number;
   /** 左右張望維持時間（ms） */
@@ -60,8 +68,7 @@ export interface StaffAnimState {
 
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI * 0.5;
-/** 嚴格限制垂直抬升上限（px），確保 46px 精靈腳底貼地、絕不重現跳躍感 */
-const MAX_GROUNDED_BOB_PX = 2.0;
+const STAFF_TURN_DURATION_MS = 85;
 
 export function createStaffAnimState(seedIdx: number): StaffAnimState {
   const safeSeed = seedIdx < 0 ? -seedIdx : seedIdx;
@@ -73,6 +80,12 @@ export function createStaffAnimState(seedIdx: number): StaffAnimState {
     smoothBob: 0,
     smoothScaleX: 1,
     smoothScaleY: 1,
+    smoothShadowOffsetX: 0,
+    currentFlipX: false,
+    desiredFlipX: false,
+    turnTimerMs: 0,
+    turnFlipped: true,
+    turnScaleX: 1,
     lookAroundTimerMs: 2200 + ((safeSeed * 613) % 2800),
     lookAroundHoldMs: 0,
     lookAroundDir: safeSeed % 2 === 0 ? 1 : -1,
@@ -162,6 +175,12 @@ export function stepStaffProceduralAnim(
       state.smoothBob = 0;
       state.smoothScaleX = 1;
       state.smoothScaleY = 1;
+      state.smoothShadowOffsetX = 0;
+      state.turnTimerMs = 0;
+      state.turnFlipped = true;
+      state.turnScaleX = 1;
+      state.currentFlipX = facingDir < 0;
+      state.desiredFlipX = facingDir < 0;
       state.lookAroundHoldMs = 0;
       state.recoilPulse = 0;
       state.lowQualitySettled = true;
@@ -179,50 +198,50 @@ export function stepStaffProceduralAnim(
   }
 
   let targetAngle = 0;
-  let targetBob = 0;
   let targetScaleX = 1;
   let targetScaleY = 1;
+  let targetShadowOffsetX = 0;
   let visualFlipDir: 1 | -1 = facingDir;
 
   if (mode === 'walk') {
     state.lookAroundHoldMs = 0;
     const spd = effectiveSpeed > 0 ? effectiveSpeed : 28;
     if (isSoldier) {
-      // 士兵行軍：節奏明快、挺直微前傾、落地壓縮感清晰、擺動收斂
-      state.stridePhase += dt * spd * 0.245 * state.cadenceJitter;
+      // 士兵行軍：腳底貼地，節奏明快、挺直前傾、落腳壓縮與左右腳交替重心感
+      state.stridePhase += dt * spd * 0.24 * state.cadenceJitter;
       if (state.stridePhase > 10000) state.stridePhase %= TWO_PI;
       const p = state.stridePhase;
-      const sinP = Math.sin(p);
-      const stepWave = sinP < 0 ? -sinP : sinP;
-      targetBob = stepWave * stepWave * 1.15;
-      const flex = (stepWave - 0.52) * 0.056;
-      targetScaleY = 1 + flex;
-      targetScaleX = 1 - flex * 0.65;
-      targetAngle = facingDir * 1.35 + sinP * 1.6;
+      const strideSin = Math.sin(p);
+      const plantWave = 0.5 + 0.5 * Math.cos(p * 2);
+      const plantHeavy = plantWave * plantWave;
+      targetScaleY = 1 - 0.044 * plantHeavy + 0.022 * (1 - plantWave);
+      targetScaleX = 1 + 0.032 * plantHeavy - 0.014 * (1 - plantWave) + strideSin * 0.018;
+      // 始終朝行進方向微前傾（絕不向後搖擺）
+      targetAngle = facingDir * (2.2 + 0.85 * (1 - plantWave) + 0.35 * strideSin);
+      targetShadowOffsetX = strideSin * 1.8;
     } else if (workStyle === 'carry_crate') {
-      // 倉庫搬箱步行：重心略沉、微後仰配重、步伐穩健低伏
-      state.stridePhase += dt * spd * 0.195 * state.cadenceJitter;
+      // 倉庫搬箱步行：腳底貼地、重心沉穩、微後仰配重、左右步態重心轉移
+      state.stridePhase += dt * spd * 0.19 * state.cadenceJitter;
       if (state.stridePhase > 10000) state.stridePhase %= TWO_PI;
       const p = state.stridePhase;
-      const sinP = Math.sin(p);
-      const doubleCos = Math.cos(p * 2);
-      targetBob = (0.5 - 0.5 * doubleCos) * 0.72;
-      const flex = doubleCos * 0.024;
-      targetScaleY = 0.966 + flex;
-      targetScaleX = 1.032 - flex * 0.65;
-      targetAngle = -facingDir * 1.85 + sinP * 1.85;
+      const strideSin = Math.sin(p);
+      const plantWave = 0.5 + 0.5 * Math.cos(p * 2);
+      targetScaleY = 0.962 - 0.026 * plantWave;
+      targetScaleX = 1.036 + 0.022 * plantWave + strideSin * 0.014;
+      targetAngle = -facingDir * (1.8 + 0.45 * plantWave);
+      targetShadowOffsetX = strideSin * 1.4;
     } else {
-      // 文職／技師自然步行：左右擺臂邁步傾角＋體積守恆擠壓拉伸＋輕微起伏
-      state.stridePhase += dt * spd * 0.215 * state.cadenceJitter;
+      // 文職／技師自然步行：腳底貼地、前傾慣性、左右腳交替輪廓與陰影重心轉移
+      state.stridePhase += dt * spd * 0.21 * state.cadenceJitter;
       if (state.stridePhase > 10000) state.stridePhase %= TWO_PI;
       const p = state.stridePhase;
-      const sinP = Math.sin(p);
-      const doubleCos = Math.cos(p * 2);
-      targetBob = (0.5 - 0.5 * doubleCos) * 1.05;
-      const flex = doubleCos * 0.032;
-      targetScaleY = 1 + flex;
-      targetScaleX = 1 - flex * 0.65;
-      targetAngle = facingDir * 1.15 + sinP * 2.85;
+      const strideSin = Math.sin(p);
+      const plantWave = 0.5 + 0.5 * Math.cos(p * 2);
+      const plantHeavy = plantWave * plantWave;
+      targetScaleY = 1 - 0.036 * plantHeavy + 0.018 * (1 - plantWave);
+      targetScaleX = 1 + 0.026 * plantHeavy - 0.012 * (1 - plantWave) + strideSin * 0.022;
+      targetAngle = facingDir * (2.4 + 0.95 * (1 - plantWave) + 0.45 * strideSin);
+      targetShadowOffsetX = strideSin * 1.9;
     }
   } else if (mode === 'work' && workStyle !== 'idle') {
     state.lookAroundHoldMs = 0;
@@ -237,29 +256,25 @@ export function stepStaffProceduralAnim(
       targetAngle = facingDir * (3.5 + burst * 1.15) + typing * 0.85;
       targetScaleY = 0.985 + typing * 0.018;
       targetScaleX = 1.012 - typing * 0.012;
-      targetBob = 0;
     } else if (workStyle === 'hammer_weld') {
-      // 工場／動力／格納庫維護：蓄力後仰拉長 → 敲擊／焊接前傾壓縮＋電弧微震
+      // 工場／動力／格納庫維護：蓄力後仰拉長 → 敲擊／焊接前傾壓縮＋電弧微震（嚴格貼地）
       const cycle = (w * 2.15) % TWO_PI;
       if (cycle < 2.2) {
         const u = Math.sin((cycle / 2.2) * HALF_PI);
         targetAngle = -facingDir * (3.2 * u);
         targetScaleY = 1 + 0.046 * u;
         targetScaleX = 1 - 0.032 * u;
-        targetBob = 0.45 * u;
       } else if (cycle < 3.4) {
         const s = Math.sin(((cycle - 2.2) / 1.2) * Math.PI);
         const vib = Math.sin(w * 34) * 0.7 * s;
         targetAngle = facingDir * (5.2 * s) + vib;
         targetScaleY = 1 - 0.066 * s;
         targetScaleX = 1 + 0.054 * s;
-        targetBob = 0;
       } else {
         const breathe = Math.sin(w * 2.2) * 0.014;
         targetAngle = facingDir * 1.35;
         targetScaleY = 1 + breathe;
         targetScaleX = 1 - breathe * 0.6;
-        targetBob = 0;
       }
     } else if (workStyle === 'stir_serve') {
       // 糧庫／保健／保養端送：柔順攪拌與照護擺動節奏
@@ -268,61 +283,56 @@ export function stepStaffProceduralAnim(
       targetAngle = facingDir * 1.8 + sway * 3.25;
       targetScaleY = 1 + dip * 0.028;
       targetScaleX = 1 - dip * 0.019;
-      targetBob = 0;
     } else {
-      // carry_crate（倉庫崗位）：蹲身抱箱 → 抬舉配重起落
+      // carry_crate（倉庫崗位）：蹲身抱箱 → 抬舉配重起落（嚴格貼地）
       const heave = Math.sin(w * 2.1);
       if (heave < 0) {
         const q = -heave;
         targetAngle = facingDir * (3.4 * q);
         targetScaleY = 1 - 0.064 * q;
         targetScaleX = 1 + 0.054 * q;
-        targetBob = 0;
       } else {
         targetAngle = -facingDir * (2.25 * heave);
-        targetScaleY = 1 + 0.036 * heave;
-        targetScaleX = 1 - 0.024 * heave;
-        targetBob = 0.55 * heave;
+        targetScaleY = 1 + 0.042 * heave;
+        targetScaleX = 1 - 0.028 * heave;
       }
     }
   } else if (mode === 'flee') {
     state.lookAroundHoldMs = 0;
     if (effectiveSpeed > 1) {
-      // 入侵文職逃竄：急促高步頻、明顯前傾、高頻慌亂揮臂擺動錯覺
-      state.stridePhase += dt * effectiveSpeed * 0.31 * state.cadenceJitter;
+      // 入侵文職逃竄：急促高步頻、明顯前傾貼地疾跑、慌亂肩部擺動錯覺
+      state.stridePhase += dt * effectiveSpeed * 0.3 * state.cadenceJitter;
       if (state.stridePhase > 10000) state.stridePhase %= TWO_PI;
       const p = state.stridePhase;
-      const flail = Math.sin(p * 1.85);
-      const absFlail = flail < 0 ? -flail : flail;
-      const doubleCos = Math.cos(p * 2);
-      targetAngle = facingDir * 6.8 + flail * 4.3;
-      targetScaleX = 1 + absFlail * 0.054 - doubleCos * 0.022;
-      targetScaleY = 0.97 + doubleCos * 0.04;
-      targetBob = (0.5 - 0.5 * doubleCos) * 1.8;
+      const strideSin = Math.sin(p);
+      const plantWave = 0.5 + 0.5 * Math.cos(p * 2);
+      targetAngle = facingDir * (6.8 + 1.8 * (1 - plantWave) + 0.9 * strideSin);
+      targetScaleX = 1 + 0.036 * plantWave + strideSin * 0.032;
+      targetScaleY = 0.955 - 0.035 * plantWave + 0.028 * (1 - plantWave);
+      targetShadowOffsetX = strideSin * 2.4;
     } else {
       // 逃至死路受困：蹲縮發抖
       state.workPhase += dt * state.cadenceJitter;
       if (state.workPhase > 10000) state.workPhase %= TWO_PI;
       const shiver = Math.sin(state.workPhase * 28);
       const absShiver = shiver < 0 ? -shiver : shiver;
-      targetAngle = shiver * 3.3;
+      targetAngle = shiver * 3.0;
       targetScaleY = 0.936;
       targetScaleX = 1.054 + absShiver * 0.02;
-      targetBob = 0;
     }
   } else if (mode === 'intercept') {
-    // 士兵／警衛攔截推進：低重心戰術前傾衝刺，穩健持槍減少晃動
+    // 士兵／警衛攔截推進：低重心戰術貼地前傾衝刺，穩健持槍減少晃動
     state.lookAroundHoldMs = 0;
     const spd = effectiveSpeed > 0 ? effectiveSpeed : 40;
-    state.stridePhase += dt * spd * 0.275 * state.cadenceJitter;
+    state.stridePhase += dt * spd * 0.27 * state.cadenceJitter;
     if (state.stridePhase > 10000) state.stridePhase %= TWO_PI;
     const p = state.stridePhase;
-    const sinP = Math.sin(p);
-    const stepWave = sinP < 0 ? -sinP : sinP;
-    targetAngle = facingDir * 5.2 + sinP * 1.35;
-    targetScaleY = 0.956 + (stepWave - 0.5) * 0.044;
-    targetScaleX = 1.038 - (stepWave - 0.5) * 0.03;
-    targetBob = stepWave * stepWave * 1.25;
+    const strideSin = Math.sin(p);
+    const plantWave = 0.5 + 0.5 * Math.cos(p * 2);
+    targetAngle = facingDir * (5.2 + 1.1 * (1 - plantWave) + 0.4 * strideSin);
+    targetScaleY = 0.952 - 0.032 * plantWave + 0.022 * (1 - plantWave);
+    targetScaleX = 1.04 + 0.022 * plantWave + strideSin * 0.018;
+    targetShadowOffsetX = strideSin * 2.1;
   } else if (mode === 'engage_fire') {
     // 士兵／警衛交火架勢：紮馬穩固微前傾＋開火後座力反衝
     state.lookAroundHoldMs = 0;
@@ -333,7 +343,6 @@ export function stepStaffProceduralAnim(
     targetAngle = facingDir * 3.2 - facingDir * kick * 6.0;
     targetScaleX = 1.045 + kick * 0.045 - readyBreath * 0.5;
     targetScaleY = 0.955 - kick * 0.038 + readyBreath;
-    targetBob = 0;
   } else {
     // 待機呼吸＋偶爾左右張望（idle 或無專屬動作之工作暫停）
     state.workPhase += dt * state.cadenceJitter;
@@ -342,7 +351,6 @@ export function stepStaffProceduralAnim(
     const breathe = Math.sin(w * 2.4) * 0.02;
     targetScaleY = 1 + breathe;
     targetScaleX = 1 - breathe * 0.55;
-    targetBob = 0;
 
     if (state.lookAroundHoldMs > 0) {
       state.lookAroundHoldMs -= clampedDelta;
@@ -364,25 +372,61 @@ export function stepStaffProceduralAnim(
     }
   }
 
+  // 平滑轉身過渡（避免即時鏡像翻面）
+  const nextFlipX = visualFlipDir < 0;
+  if (nextFlipX !== state.desiredFlipX) {
+    state.desiredFlipX = nextFlipX;
+    state.turnTimerMs = STAFF_TURN_DURATION_MS;
+    state.turnFlipped = false;
+  }
+  if (state.turnTimerMs > 0) {
+    state.turnTimerMs = Math.max(0, state.turnTimerMs - clampedDelta);
+    const progress = 1 - state.turnTimerMs / STAFF_TURN_DURATION_MS;
+    if (progress < 0.5) {
+      const t = progress / 0.5;
+      const ease = t * t * (3 - 2 * t);
+      state.turnScaleX = 1 - ease * 0.58;
+    } else {
+      if (!state.turnFlipped) {
+        sprite.setFlipX(state.desiredFlipX);
+        state.currentFlipX = state.desiredFlipX;
+        state.turnFlipped = true;
+      }
+      const t = (progress - 0.5) / 0.5;
+      const ease = t * t * (3 - 2 * t);
+      state.turnScaleX = 0.42 + ease * 0.58;
+    }
+    if (state.turnTimerMs <= 0) {
+      if (!state.turnFlipped) {
+        sprite.setFlipX(state.desiredFlipX);
+        state.currentFlipX = state.desiredFlipX;
+        state.turnFlipped = true;
+      }
+      state.turnScaleX = 1;
+    }
+  } else {
+    state.turnScaleX = 1;
+    if (sprite.flipX !== state.desiredFlipX) {
+      sprite.setFlipX(state.desiredFlipX);
+      state.currentFlipX = state.desiredFlipX;
+    }
+  }
+
   // 指數平滑阻尼：在步行／工作／逃跑／迎擊切換時無瞬間跳變
   const blend = 1 - Math.exp(-dt * 18);
   state.smoothAngle += (targetAngle - state.smoothAngle) * blend;
-  state.smoothBob += (targetBob - state.smoothBob) * blend;
+  state.smoothBob = 0;
   state.smoothScaleX += (targetScaleX - state.smoothScaleX) * blend;
   state.smoothScaleY += (targetScaleY - state.smoothScaleY) * blend;
+  state.smoothShadowOffsetX += (targetShadowOffsetX - state.smoothShadowOffsetX) * blend;
 
-  const clampedBob =
-    state.smoothBob < 0
-      ? 0
-      : state.smoothBob > MAX_GROUNDED_BOB_PX
-        ? MAX_GROUNDED_BOB_PX
-        : state.smoothBob;
-
-  sprite.setFlipX(visualFlipDir < 0);
-  sprite.y = floorY - clampedBob;
+  sprite.y = floorY;
   sprite.setAngle(state.smoothAngle);
-  sprite.setScale(baseScaleX * state.smoothScaleX, baseScaleY * state.smoothScaleY);
+  sprite.setScale(
+    baseScaleX * state.smoothScaleX * state.turnScaleX,
+    baseScaleY * state.smoothScaleY
+  );
 
-  shadow.setPosition(sprite.x, floorY + 1);
-  shadow.setScale(baseShadowScale * (1 - clampedBob * 0.03));
+  shadow.setPosition(sprite.x + state.smoothShadowOffsetX, floorY + 1);
+  shadow.setScale(baseShadowScale * (1 + Math.max(0, 1 - state.smoothScaleY) * 0.55));
 }

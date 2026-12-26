@@ -100,6 +100,12 @@ export interface BossPhaseSpec {
 export interface BossAIProfile {
   id: string;
   name: string;
+  /** Boss 登場稱號（可選擴充欄位） */
+  title?: string;
+  /** Boss 登場台詞（可選擴充欄位） */
+  introLine?: string;
+  /** Boss 登場主色調（可選擴充欄位） */
+  accentColor?: number;
   missionId: number;
   weaknesses: readonly BossWeaknessType[];
   weaknessHint: string;
@@ -164,6 +170,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   1: {
     id: 'cmd_enemy_1',
     name: '暗影司令・黑曜',
+    title: '暗黑帝國前線統帥',
+    introLine: '【暗影司令・黑曜】區區地底秘密基地，今日就由我黑曜親手連根拔起！',
+    accentColor: PALETTE_HEX.ROYAL_PURPLE,
     missionId: 1,
     weaknesses: ['fire', 'firearms'],
     weaknessHint: '黑曜嘅暗影外甲最怕烈火灼燒同高頻槍械連射！',
@@ -204,6 +213,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   2: {
     id: 'cmd_enemy_2',
     name: '赤潮司令・煉獄',
+    title: '地底熔岩軍團長',
+    introLine: '【赤潮司令・煉獄】感受地心熔岩嘅怒火啦！赤潮軍團會燒盡你哋每一吋防線！',
+    accentColor: PALETTE_HEX.AMBER_ORANGE,
     missionId: 2,
     weaknesses: ['water', 'ice'],
     weaknessHint: '煉獄全身熔岩核心最忌水系沖擊同極寒冰凍冷卻！',
@@ -244,6 +256,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   3: {
     id: 'cmd_enemy_3',
     name: '雷穹司令・蒼雷',
+    title: '雷穹艦隊最高司令',
+    introLine: '【雷穹司令・蒼雷】成片天空都喺我雷雲封鎖之下！乖乖交出地脈能源啦！',
+    accentColor: PALETTE_HEX.CYBER_CYAN,
     missionId: 3,
     weaknesses: ['wind', 'artillery'],
     weaknessHint: '蒼雷嘅高壓雷雲護盾會被疾風吹散，重型火砲亦能直接轟碎！',
@@ -284,6 +299,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   4: {
     id: 'cmd_enemy_4',
     name: '霸王司令・鐵幕',
+    title: '移動鋼鐵要塞霸主',
+    introLine: '【霸王司令・鐵幕】喺我座鋼鐵要塞嘅絕對火力面前，你哋啲防禦塔只係廢鐵！',
+    accentColor: PALETTE_HEX.CRIMSON_RED,
     missionId: 4,
     weaknesses: ['lightning', 'artillery'],
     weaknessHint: '鐵幕嘅厚重鋼鐵裝甲導電性極高，用雷電過載或重型火砲破甲最有效！',
@@ -324,6 +342,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   5: {
     id: 'cmd_enemy_5',
     name: '終焉大帝・零式',
+    title: '暗黑帝國終焉君王',
+    introLine: '【終焉大帝・零式】能行到朕面前值得嘉許……但暗黑帝國嘅威嚴，絕不容挑戰！',
+    accentColor: PALETTE_HEX.CRIMSON_RED,
     missionId: 5,
     weaknesses: ['fire', 'lightning'],
     weaknessHint: '零式嘅暗黑結晶外殼怕高熱烈焰熔解，亦會被高壓雷電干擾中樞！',
@@ -364,6 +385,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   6: {
     id: 'cmd_enemy_6',
     name: '星門督軍・虛空',
+    title: '異界星門督戰官',
+    introLine: '【星門督軍・虛空】深淵星門已經洞開！喺十倍重力之下，連同基地一齊沉淪啦！',
+    accentColor: PALETTE_HEX.ROYAL_PURPLE,
     missionId: 6,
     weaknesses: ['ice', 'wind'],
     weaknessHint: '虛空嘅空間裂縫會被極寒凍結穩定，疾風亂流則可撕裂其重力場！',
@@ -404,6 +428,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   7: {
     id: 'cmd_enemy_7',
     name: '軌道元帥・蒼穹滅',
+    title: '軌道要塞總元帥',
+    introLine: '【軌道元帥・蒼穹滅】竟然打上我嘅軌道空域？即刻見識吓旗艦主砲嘅真正威力！',
+    accentColor: PALETTE_HEX.AMBER_ORANGE,
     missionId: 7,
     weaknesses: ['firearms', 'lightning'],
     weaknessHint: '蒼穹滅嘅高機動軌道推進翼最怕精準槍械點射同雷電癱瘓火控！',
@@ -444,6 +471,9 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
   8: {
     id: 'cmd_enemy_8',
     name: '暗黑星核神・永夜',
+    title: '星核帝國永恆主宰',
+    introLine: '【暗黑星核神・永夜】渺小嘅地底守望者……用你哋嘅微光，試吓照亮永恆黑夜啦！',
+    accentColor: PALETTE_HEX.ROYAL_PURPLE,
     missionId: 8,
     weaknesses: ['fire', 'artillery'],
     weaknessHint: '永夜嘅極寒星核本體畏懼熾熱烈焰與重型火砲嘅持續正面轟擊！',
@@ -490,6 +520,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
   monster_m01: {
     id: 'monster_m01',
     name: '鉗手星人・鉗',
+    title: '星際重甲巨獸',
+    introLine: '【鉗手星人・鉗】嘎啦啦！！區區地底堡壘，睇我對巨鉗一剪劈開佢！',
+    accentColor: PALETTE_HEX.CRIMSON_RED,
     missionId: 1,
     weaknesses: ['lightning', 'firearms'],
     weaknessHint: '鉗手星人甲殼導電而且關節位露空，電擊同槍械連射最傷！',
@@ -530,6 +563,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
   monster_m02: {
     id: 'monster_m02',
     name: '火山恐龍獸・熔',
+    title: '深層火山古龍',
+    introLine: '【火山恐龍獸・熔】吼啊啊！！成片地面都要喺我嘅熔岩吐息之下化做焦土！',
+    accentColor: PALETTE_HEX.AMBER_ORANGE,
     missionId: 2,
     weaknesses: ['water', 'ice'],
     weaknessHint: '火山恐龍獸體溫極高，水系同冰系攻擊可即時令佢熔岩外殼脆化！',
@@ -570,6 +606,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
   monster_m03: {
     id: 'monster_m03',
     name: '機械怪獸・械',
+    title: '帝國重裝殲滅機獸',
+    introLine: '【機械怪獸・械】鎖定秘密基地入口——重裝主砲充能完畢，執行全面殲滅！',
+    accentColor: PALETTE_HEX.CYBER_CYAN,
     missionId: 3,
     weaknesses: ['lightning', 'artillery'],
     weaknessHint: '機械怪獸屬重裝金屬機體，雷電短路同火砲穿甲最克制佢！',
@@ -610,6 +649,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
   monster_m04: {
     id: 'monster_m04',
     name: '深海甲殼獸・淵',
+    title: '萬米深海甲殼巨王',
+    introLine: '【深海甲殼獸・淵】嗚吼——！萬米深海嘅怒濤會將你哋座秘密基地徹底沖垮！',
+    accentColor: PALETTE_HEX.ROYAL_PURPLE,
     missionId: 4,
     weaknesses: ['wind', 'lightning'],
     weaknessHint: '深海甲殼獸全身濕潤極度導電，配合疾風切裂甲殼可打出暴擊弱點！',

@@ -1,7 +1,8 @@
 /**
  * 全角色程式化骨骼式動作狀態機（零配置熱迴圈）：
  * - 支援 8 種動作狀態：idle / walk / attack (melee & ranged) / block / hurt / special_charge / special_release / death
- * - 單張精靈以腳底錨點 (0.5, 1) 進行非等比縮放、旋轉、重心位移與分段蓄勢／爆發曲線變形，無紙牌左右搖晃感
+ * - 單張精靈以腳底錨點 (0.5, 1) 進行形態變化步行：重心前後轉移、左右腳交替感、身體前傾慣性、腳底貼地零跳動
+ * - 支援載具（履帶／車輪貼地滾動滑行）與飛行單位平順滑翔
  * - 重量感分級：giant（巨機／怪獸）、hero（英雄／反派）、light（小單位／載具）
  * - 嚴格優先級與狀態轉換規則：death 最高優先不可打斷；hurt 可打斷 walk/idle 但不可打斷 special_release
  */
@@ -18,6 +19,7 @@ export type AnimState =
 
 export type AttackStyle = 'melee' | 'ranged';
 export type WeightClass = 'giant' | 'hero' | 'light';
+export type LocomotionMode = 'biped' | 'ground_vehicle' | 'air_vehicle';
 export type AnimQualityTier = 'high' | 'medium' | 'low';
 export type AnimTintMode = 'none' | 'hit_white' | 'block_cyan';
 
@@ -54,14 +56,14 @@ export interface WeightProfile {
 
 export const WEIGHT_PROFILES: Readonly<Record<WeightClass, WeightProfile>> = {
   giant: {
-    walkFreq: 4.5,
-    idleBreatheFreq: 1.55,
+    walkFreq: 4.0,
+    idleBreatheFreq: 1.5,
     idleBreatheAmp: 0.022,
-    walkLiftPx: 4.0,
-    walkSinkPx: 3.8,
-    walkForwardLeanDeg: 5.2,
-    walkStridePushPx: 3.0,
-    walkSquashAmp: 0.068,
+    walkLiftPx: 0,
+    walkSinkPx: 0,
+    walkForwardLeanDeg: 5.5,
+    walkStridePushPx: 4.4,
+    walkSquashAmp: 0.078,
     meleeDurationMs: 540,
     rangedDurationMs: 340,
     meleeWindupX: 12,
@@ -84,15 +86,15 @@ export const WEIGHT_PROFILES: Readonly<Record<WeightClass, WeightProfile>> = {
     triggersCameraThud: true,
   },
   hero: {
-    walkFreq: 9.2,
-    idleBreatheFreq: 2.55,
+    walkFreq: 8.4,
+    idleBreatheFreq: 2.4,
     idleBreatheAmp: 0.024,
-    walkLiftPx: 3.8,
-    walkSinkPx: 1.9,
-    walkForwardLeanDeg: 6.4,
-    walkStridePushPx: 2.6,
-    walkSquashAmp: 0.05,
-    meleeDurationMs: 330,
+    walkLiftPx: 0,
+    walkSinkPx: 0,
+    walkForwardLeanDeg: 7.0,
+    walkStridePushPx: 3.6,
+    walkSquashAmp: 0.055,
+    meleeDurationMs: 340,
     rangedDurationMs: 225,
     meleeWindupX: 9,
     meleeLungeX: 19,
@@ -114,14 +116,14 @@ export const WEIGHT_PROFILES: Readonly<Record<WeightClass, WeightProfile>> = {
     triggersCameraThud: false,
   },
   light: {
-    walkFreq: 12.6,
-    idleBreatheFreq: 3.3,
+    walkFreq: 11.2,
+    idleBreatheFreq: 3.1,
     idleBreatheAmp: 0.02,
-    walkLiftPx: 3.2,
-    walkSinkPx: 1.1,
-    walkForwardLeanDeg: 7.2,
-    walkStridePushPx: 2.0,
-    walkSquashAmp: 0.04,
+    walkLiftPx: 0,
+    walkSinkPx: 0,
+    walkForwardLeanDeg: 6.8,
+    walkStridePushPx: 2.8,
+    walkSquashAmp: 0.044,
     meleeDurationMs: 260,
     rangedDurationMs: 185,
     meleeWindupX: 6,
@@ -148,6 +150,7 @@ export const WEIGHT_PROFILES: Readonly<Record<WeightClass, WeightProfile>> = {
 export interface AnimMachineState {
   state: AnimState;
   weightClass: WeightClass;
+  locomotionMode: LocomotionMode;
   attackStyle: AttackStyle;
   actionDir: 1 | -1;
   stateElapsedMs: number;
@@ -167,7 +170,9 @@ export interface AnimPoseOutput {
   scaleMultY: number;
   angleDeg: number;
   alpha: number;
+  shadowOffsetX: number;
   shadowScaleMult: number;
+  shadowScaleMultX: number;
   shadowAlpha: number;
   tintMode: AnimTintMode;
   footstepImpact: boolean;
@@ -186,11 +191,13 @@ const STATE_PRIORITY: Readonly<Record<AnimState, number>> = {
 
 export function createAnimMachineState(
   weightClass: WeightClass,
-  phaseOffset = 0
+  phaseOffset = 0,
+  locomotionMode: LocomotionMode = 'biped'
 ): AnimMachineState {
   return {
     state: 'idle',
     weightClass,
+    locomotionMode,
     attackStyle: 'ranged',
     actionDir: 1,
     stateElapsedMs: 0,
@@ -211,7 +218,9 @@ export function createAnimPoseOutput(): AnimPoseOutput {
     scaleMultY: 1,
     angleDeg: 0,
     alpha: 1,
+    shadowOffsetX: 0,
     shadowScaleMult: 1,
+    shadowScaleMultX: 1,
     shadowAlpha: 1,
     tintMode: 'none',
     footstepImpact: false,
@@ -341,6 +350,10 @@ function easeInQuad(t: number): number {
   return t * t;
 }
 
+function smoothstep(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
@@ -358,7 +371,8 @@ export function evaluateAnimStateMachine(
   isFlying: boolean,
   isStationary: boolean,
   qualityTier: AnimQualityTier,
-  out: AnimPoseOutput
+  out: AnimPoseOutput,
+  isVehicle = false
 ): void {
   const profile = WEIGHT_PROFILES[machine.weightClass];
   const dt = (deltaMs > 50 ? 50 : deltaMs) * 0.001;
@@ -374,7 +388,9 @@ export function evaluateAnimStateMachine(
   out.scaleMultY = 1;
   out.angleDeg = 0;
   out.alpha = 1;
+  out.shadowOffsetX = 0;
   out.shadowScaleMult = 1;
+  out.shadowScaleMultX = 1;
   out.shadowAlpha = 1;
   out.tintMode = 'none';
   out.footstepImpact = false;
@@ -388,16 +404,17 @@ export function evaluateAnimStateMachine(
     const dir = machine.actionDir;
 
     if (t < 0.22) {
-      // 致命一擊瞬間後仰白閃
+      // 致命一擊瞬間後仰白閃（腳底貼地，不垂直跳起）
       const u = t / 0.22;
       const hitEase = easeOutCubic(u);
       out.offsetX = dir * (profile.hurtKnockX * 0.85) * hitEase;
-      out.offsetY = 2.5 * Math.sin(u * Math.PI);
+      out.offsetY = 0;
       out.angleDeg = dir * 16 * hitEase;
-      out.scaleMultX = 1 - 0.1 * hitEase;
-      out.scaleMultY = 1 + 0.08 * hitEase;
+      out.scaleMultX = 1 - 0.08 * hitEase;
+      out.scaleMultY = 1 + 0.06 * hitEase;
       out.tintMode = u < 0.7 ? 'hit_white' : 'none';
       out.alpha = 1;
+      out.shadowOffsetX = out.offsetX * 0.5;
       out.shadowScaleMult = 1;
       out.shadowAlpha = 1;
     } else if (t < 0.72) {
@@ -407,9 +424,10 @@ export function evaluateAnimStateMachine(
       out.offsetX = dir * (profile.hurtKnockX * 0.85 + fall * (machine.weightClass === 'giant' ? 18 : 11));
       out.offsetY = -profile.deathSinkPx * fall;
       out.angleDeg = dir * (16 + (profile.deathFallDeg - 16) * fall);
-      out.scaleMultX = 0.9 + 0.18 * fall;
-      out.scaleMultY = 1.08 - 0.24 * fall;
+      out.scaleMultX = 0.92 + 0.16 * fall;
+      out.scaleMultY = 1.06 - 0.22 * fall;
       out.alpha = 1 - 0.15 * fall;
+      out.shadowOffsetX = out.offsetX * 0.6;
       out.shadowScaleMult = 1 + 0.28 * fall;
       out.shadowAlpha = 1 - 0.35 * fall;
     } else {
@@ -422,6 +440,7 @@ export function evaluateAnimStateMachine(
       out.scaleMultX = 1.08;
       out.scaleMultY = 0.84;
       out.alpha = Math.max(0, 0.85 * (1 - fade));
+      out.shadowOffsetX = out.offsetX * 0.6;
       out.shadowScaleMult = 1.28;
       out.shadowAlpha = Math.max(0, 0.65 * (1 - fade));
     }
@@ -449,31 +468,31 @@ export function evaluateAnimStateMachine(
     machine.state = isMoving && !isStationary ? 'walk' : 'idle';
   }
 
-  // 2. 依當前狀態計算骨骼式變形
+  // 2. 依當前狀態計算骨骼式變形（所有地面動作嚴格 offsetY = 0 腳底貼地，分段完全連續無跳變）
   if (machine.state === 'special_release') {
     const t = clamp01(
       machine.stateDurationMs > 0 ? machine.stateElapsedMs / machine.stateDurationMs : 1
     );
     const dir = machine.actionDir;
-    if (t < 0.3) {
-      // 爆發前衝
-      const u = easeOutCubic(t / 0.3);
+    if (t < 0.28) {
+      // 貼地爆發前衝
+      const u = easeOutCubic(t / 0.28);
       out.offsetX = isStationary ? 0 : dir * profile.specialLungeX * u;
-      out.offsetY = isStationary ? 0 : (machine.weightClass === 'giant' ? 6 : 4.5) * u;
+      out.offsetY = 0;
       out.angleDeg = isStationary ? 0 : dir * 13.5 * u;
-      out.scaleMultX = 1 + 0.14 * u;
-      out.scaleMultY = 1 + 0.1 * u;
+      out.scaleMultX = 1 + 0.12 * u;
+      out.scaleMultY = 1 + 0.08 * u;
     } else {
-      // 威勢收招
-      const u = easeOutCubic((t - 0.3) / 0.7);
-      const rem = 1 - u;
+      // 威勢平滑收招
+      const rem = 1 - smoothstep((t - 0.28) / 0.72);
       out.offsetX = isStationary ? 0 : dir * profile.specialLungeX * rem;
-      out.offsetY = isStationary ? 0 : (machine.weightClass === 'giant' ? 6 : 4.5) * rem;
+      out.offsetY = 0;
       out.angleDeg = isStationary ? 0 : dir * 13.5 * rem;
-      out.scaleMultX = 1 + 0.14 * rem;
-      out.scaleMultY = 1 + 0.1 * rem;
+      out.scaleMultX = 1 + 0.12 * rem;
+      out.scaleMultY = 1 + 0.08 * rem;
     }
-    out.shadowScaleMult = Math.max(0.75, 1 - Math.max(0, out.offsetY) * 0.025);
+    out.shadowOffsetX = out.offsetX * 0.55;
+    out.shadowScaleMult = 1 + 0.05 * Math.abs(out.offsetX) / Math.max(1, profile.specialLungeX);
     return;
   }
 
@@ -483,13 +502,15 @@ export function evaluateAnimStateMachine(
     );
     const dir = machine.actionDir;
     const tremble =
-      qualityTier === 'low' ? 0 : Math.sin(machine.stateElapsedMs * 0.075) * (1.2 + progress * 1.4);
-    const crouch = easeOutCubic(progress);
+      qualityTier === 'low' ? 0 : Math.sin(machine.stateElapsedMs * 0.075) * (1.0 + progress * 1.2);
+    const crouch = smoothstep(progress);
     out.offsetX = (isStationary ? 0 : -dir * 3.5 * crouch) + tremble;
-    out.offsetY = isStationary ? 0 : -(machine.weightClass === 'giant' ? 5.5 : 3.8) * crouch;
-    out.angleDeg = isStationary ? 0 : -dir * (4.5 + 4.5 * crouch);
-    out.scaleMultX = 1 + (0.09 + 0.05 * crouch);
-    out.scaleMultY = 1 - (0.09 + 0.05 * crouch);
+    out.offsetY = 0;
+    out.angleDeg = isStationary ? 0 : -dir * (4.0 + 4.5 * crouch);
+    // 以垂直壓縮＋橫向擴張呈現深蹲蓄勢，腳底始終緊貼地面
+    out.scaleMultX = 1 + (0.07 + 0.07 * crouch);
+    out.scaleMultY = 1 - (0.07 + 0.08 * crouch);
+    out.shadowOffsetX = out.offsetX * 0.45;
     out.shadowScaleMult = 1 + 0.12 * crouch;
     return;
   }
@@ -499,24 +520,26 @@ export function evaluateAnimStateMachine(
       machine.stateDurationMs > 0 ? machine.stateElapsedMs / machine.stateDurationMs : 1
     );
     const dir = machine.actionDir;
-    if (t < 0.3) {
-      const u = easeOutCubic(t / 0.3);
+    if (t < 0.28) {
+      const u = easeOutCubic(t / 0.28);
       out.offsetX = isStationary ? 0 : dir * profile.hurtKnockX * u;
-      out.offsetY = isStationary ? 0 : 2.0 * Math.sin(u * Math.PI);
+      out.offsetY = 0;
       out.angleDeg = isStationary ? 0 : dir * profile.hurtBackDeg * u;
-      out.scaleMultX = 1 - 0.1 * u;
-      out.scaleMultY = 1 + 0.09 * u;
+      out.scaleMultX = 1 - 0.08 * u;
+      out.scaleMultY = 1 + 0.06 * u;
       out.tintMode = 'hit_white';
     } else {
-      const rem = 1 - easeOutCubic((t - 0.3) / 0.7);
-      const jitter = qualityTier === 'low' ? 0 : Math.sin(machine.stateElapsedMs * 0.09) * 2.2 * rem;
+      const rem = 1 - smoothstep((t - 0.28) / 0.72);
+      const jitter = qualityTier === 'low' ? 0 : Math.sin(machine.stateElapsedMs * 0.085) * 1.8 * rem;
       out.offsetX = (isStationary ? 0 : dir * profile.hurtKnockX * rem) + jitter;
-      out.offsetY = isStationary ? 0 : -1.5 * rem;
+      out.offsetY = 0;
       out.angleDeg = isStationary ? 0 : dir * profile.hurtBackDeg * rem;
-      out.scaleMultX = 1 + 0.04 * rem;
-      out.scaleMultY = 1 - 0.04 * rem;
-      out.tintMode = t < 0.44 ? 'hit_white' : 'none';
+      out.scaleMultX = 1 - 0.08 * rem;
+      out.scaleMultY = 1 + 0.06 * rem;
+      out.tintMode = t < 0.42 ? 'hit_white' : 'none';
     }
+    out.shadowOffsetX = out.offsetX * 0.5;
+    out.shadowScaleMult = 1;
     return;
   }
 
@@ -527,19 +550,20 @@ export function evaluateAnimStateMachine(
     const dir = machine.actionDir;
     let guardFactor: number;
     if (t < 0.22) {
-      guardFactor = easeOutCubic(t / 0.22);
+      guardFactor = smoothstep(t / 0.22);
     } else if (t < 0.68) {
       guardFactor = 1;
     } else {
-      guardFactor = 1 - easeOutCubic((t - 0.68) / 0.32);
+      guardFactor = 1 - smoothstep((t - 0.68) / 0.32);
     }
     out.offsetX = isStationary ? 0 : dir * profile.blockPushX * guardFactor;
-    out.offsetY = isStationary ? 0 : -(machine.weightClass === 'giant' ? 4.2 : 2.8) * guardFactor;
+    out.offsetY = 0;
     out.angleDeg = isStationary ? 0 : dir * profile.blockBraceDeg * guardFactor;
-    // 防禦收縮姿勢：略縮窄加厚重下沉
-    out.scaleMultX = 1 - 0.1 * guardFactor;
+    // 防禦下蹲穩姿：腳底貼地壓縮加寬
+    out.scaleMultX = 1 + 0.06 * guardFactor;
     out.scaleMultY = 1 - 0.11 * guardFactor;
-    out.shadowScaleMult = 1 + 0.08 * guardFactor;
+    out.shadowOffsetX = out.offsetX * 0.5;
+    out.shadowScaleMult = 1 + 0.09 * guardFactor;
     out.tintMode = machine.blockFlashMs > 0 ? 'block_cyan' : 'none';
     return;
   }
@@ -551,67 +575,57 @@ export function evaluateAnimStateMachine(
     const dir = machine.actionDir;
 
     if (machine.attackStyle === 'melee') {
-      // 近戰 4 段：蓄勢後拉 (0-0.24) → 前衝 (0.24-0.50) → 揮擊弧線 (0.50-0.72) → 收招 (0.72-1.0)
-      if (t < 0.24) {
-        const u = easeOutCubic(t / 0.24);
+      // 近戰連貫 3 段（全段 C1 連續、腳底貼地無離地跳躍）：
+      // 蓄勢後拉 (0..0.28) → 爆發前衝揮擊 (0.28..0.56) → 收招回穩 (0.56..1.0)
+      if (t < 0.28) {
+        const u = smoothstep(t / 0.28);
         out.offsetX = isStationary ? 0 : -dir * profile.meleeWindupX * u;
-        out.offsetY = isStationary ? 0 : -(machine.weightClass === 'giant' ? 4.0 : 2.5) * u;
+        out.offsetY = 0;
         out.angleDeg = isStationary ? 0 : -dir * profile.meleeWindupDeg * u;
-        out.scaleMultX = 1 + 0.08 * u;
-        out.scaleMultY = 1 - 0.09 * u;
-      } else if (t < 0.5) {
-        const u = easeOutCubic((t - 0.24) / 0.26);
+        out.scaleMultX = 1 + 0.09 * u;
+        out.scaleMultY = 1 - 0.11 * u;
+      } else if (t < 0.56) {
+        const u = easeOutCubic((t - 0.28) / 0.28);
         const startX = -dir * profile.meleeWindupX;
         const endX = dir * profile.meleeLungeX;
         out.offsetX = isStationary ? 0 : startX + (endX - startX) * u;
-        out.offsetY = isStationary ? 0 : (machine.weightClass === 'giant' ? 4.5 : 3.5) * Math.sin(u * Math.PI);
+        out.offsetY = 0;
         const startDeg = -dir * profile.meleeWindupDeg;
-        const endDeg = dir * (profile.meleeSwingDeg * 0.72);
+        const endDeg = dir * profile.meleeSwingDeg;
         out.angleDeg = isStationary ? 0 : startDeg + (endDeg - startDeg) * u;
-        out.scaleMultX = 1.08 + 0.05 * u;
-        out.scaleMultY = 0.91 + 0.05 * u;
-      } else if (t < 0.72) {
-        const u = (t - 0.5) / 0.22;
-        const arc = Math.sin(u * Math.PI);
-        out.offsetX = isStationary ? 0 : dir * (profile.meleeLungeX * (1 + 0.08 * arc));
-        out.offsetY = isStationary ? 0 : -(machine.weightClass === 'giant' ? 2.0 : 1.0) * u;
-        out.angleDeg = isStationary ? 0 : dir * (profile.meleeSwingDeg * (0.72 + 0.28 * arc));
-        out.scaleMultX = 1 - 0.04 * arc;
-        out.scaleMultY = 1 + 0.07 * arc;
+        out.scaleMultX = 1.09 - 0.15 * u;
+        out.scaleMultY = 0.89 + 0.19 * u;
       } else {
-        const rem = 1 - easeOutCubic((t - 0.72) / 0.28);
+        const rem = 1 - smoothstep((t - 0.56) / 0.44);
         out.offsetX = isStationary ? 0 : dir * profile.meleeLungeX * rem;
-        out.offsetY = isStationary ? 0 : -(machine.weightClass === 'giant' ? 2.0 : 1.0) * rem;
-        out.angleDeg = isStationary ? 0 : dir * (profile.meleeSwingDeg * 0.72) * rem;
-        out.scaleMultX = 1;
-        out.scaleMultY = 1;
+        out.offsetY = 0;
+        out.angleDeg = isStationary ? 0 : dir * profile.meleeSwingDeg * rem;
+        out.scaleMultX = 1 - 0.06 * rem;
+        out.scaleMultY = 1 + 0.08 * rem;
       }
-      out.shadowScaleMult = Math.max(0.76, 1 - Math.max(0, out.offsetY) * 0.025);
+      out.shadowOffsetX = out.offsetX * 0.55;
+      out.shadowScaleMult = 1 + 0.06 * (1 - out.scaleMultY);
       return;
     }
 
-    // 遠程射擊後座：瞬間後退仰角 → 壓縮穩姿 → 歸位
+    // 遠程射擊後座（全段連續、腳底貼地）：瞬間後退壓低穩姿 → 平滑歸位
     if (t < 0.18) {
       const u = easeOutCubic(t / 0.18);
       out.offsetX = isStationary ? 0 : -dir * profile.rangedRecoilX * u;
+      out.offsetY = 0;
       out.angleDeg = isStationary ? 0 : -dir * profile.rangedRecoilDeg * u;
-      out.scaleMultX = 1 - 0.07 * u;
-      out.scaleMultY = 1 + 0.06 * u;
-    } else if (t < 0.55) {
-      const u = (t - 0.18) / 0.37;
-      const rem = 1 - easeOutCubic(u);
-      out.offsetX = isStationary ? 0 : -dir * profile.rangedRecoilX * rem;
-      out.offsetY = isStationary ? 0 : -1.5 * Math.sin(u * Math.PI);
-      out.angleDeg = isStationary ? 0 : -dir * profile.rangedRecoilDeg * rem;
-      out.scaleMultX = 1 + 0.04 * Math.sin(u * Math.PI);
-      out.scaleMultY = 1 - 0.04 * Math.sin(u * Math.PI);
+      out.scaleMultX = 1 + 0.05 * u;
+      out.scaleMultY = 1 - 0.05 * u;
     } else {
-      const rem = 1 - easeOutCubic((t - 0.55) / 0.45);
-      out.offsetX = isStationary ? 0 : -dir * (profile.rangedRecoilX * 0.1) * rem;
-      out.angleDeg = 0;
-      out.scaleMultX = 1;
-      out.scaleMultY = 1;
+      const rem = 1 - smoothstep((t - 0.18) / 0.82);
+      out.offsetX = isStationary ? 0 : -dir * profile.rangedRecoilX * rem;
+      out.offsetY = 0;
+      out.angleDeg = isStationary ? 0 : -dir * profile.rangedRecoilDeg * rem;
+      out.scaleMultX = 1 + 0.05 * rem;
+      out.scaleMultY = 1 - 0.05 * rem;
     }
+    out.shadowOffsetX = out.offsetX * 0.5;
+    out.shadowScaleMult = 1 + 0.04 * (1 - out.scaleMultY);
     return;
   }
 
@@ -620,57 +634,109 @@ export function evaluateAnimStateMachine(
     return;
   }
 
-  if (isFlying) {
-    const hover = Math.sin(walkPhase) * (machine.weightClass === 'giant' ? 5.5 : 4.2);
-    const bank = facingDir * (3.0 + 4.5 * walkBlend);
-    const pulse = qualityTier === 'low' ? 0 : Math.sin(walkPhase * 1.5) * 0.018;
-    out.offsetY = hover;
-    out.angleDeg = bank;
-    out.scaleMultX = 1 - pulse * 0.5;
-    out.scaleMultY = 1 + pulse;
-    out.shadowScaleMult = Math.max(0.72, 1 - (hover + 4) * 0.02);
+  // 3A. 飛行載具／飛行單位：穩定懸浮前傾＋微推進脈衝，取消垂直 bob 跳動
+  if (isFlying || machine.locomotionMode === 'air_vehicle') {
+    const isAirVehicle = machine.locomotionMode === 'air_vehicle';
+    const baseBank = isAirVehicle ? 2.4 + 4.4 * walkBlend : 2.0 + 3.4 * walkBlend;
+    const trim =
+      qualityTier === 'low' ? 0 : Math.sin(walkPhase * 0.55) * (isAirVehicle ? 0.85 : 0.75);
+    const thrustSurge =
+      walkBlend > 0.01
+        ? facingDir *
+          (1.35 * walkBlend +
+            (qualityTier === 'low' ? 0 : Math.sin(walkPhase * 0.9) * 0.95 * walkBlend))
+        : 0;
+    const pulse = qualityTier === 'low' ? 0 : Math.sin(walkPhase * 1.6) * 0.012;
+    out.offsetX = thrustSurge;
+    out.offsetY = 0;
+    out.angleDeg = facingDir * baseBank + trim;
+    out.scaleMultX = 1 + 0.022 * walkBlend + pulse;
+    out.scaleMultY = 1 - 0.016 * walkBlend - pulse * 0.65;
+    out.shadowOffsetX = -facingDir * 2.8 * walkBlend;
+    out.shadowScaleMult = 0.86;
+    out.shadowScaleMultX = 1.05 + 0.04 * walkBlend;
     return;
   }
 
-  // 步行偵測落腳瞬間（每半週期 PI 踏地一次）
+  // 3B. 地面載具（重戰車／突擊跑車／裝甲列車潛艦）：履帶與車輪貼地滾動滑行、零垂直彈跳
+  if (machine.locomotionMode === 'ground_vehicle' || isVehicle) {
+    const curRollStep = Math.floor(walkPhase / (Math.PI * 1.6));
+    if (walkBlend > 0.35 && curRollStep !== machine.stepCount) {
+      machine.stepCount = curRollStep;
+      out.footstepImpact = true;
+    }
+
+    const treadVib = qualityTier === 'low' ? 0 : Math.sin(walkPhase * 3.0);
+    const treadRipple = qualityTier === 'low' ? 0 : 0.5 + 0.5 * Math.cos(walkPhase * 6.0);
+    const idleEngine =
+      qualityTier === 'low' ? 0 : Math.sin(machine.idleClock * 16.0) * 0.005 * (1 - walkBlend);
+
+    out.offsetX = facingDir * (1.2 + 0.5 * treadVib) * walkBlend;
+    out.offsetY = 0;
+    // 推進微前傾＋懸吊微幅俯仰，永不向後紙牌搖晃
+    out.angleDeg = facingDir * (1.2 + 0.45 * treadVib) * walkBlend;
+    out.scaleMultY = 1 - 0.015 * treadRipple * walkBlend + idleEngine;
+    out.scaleMultX = 1 + (0.012 * treadRipple + 0.01) * walkBlend - idleEngine * 0.5;
+    out.shadowOffsetX = out.offsetX * 0.6;
+    out.shadowScaleMult = 1 + 0.025 * walkBlend;
+    out.shadowScaleMultX = 1.04 + 0.04 * walkBlend;
+    return;
+  }
+
+  // 3C. 雙足步行（巨機／怪獸／英雄／反派／步兵）：落腳瞬間偵測（每半週期 PI 踏地一次，保留巨機落腳塵土與震屏）
   const curStep = Math.floor(walkPhase / Math.PI);
   if (walkBlend > 0.35 && curStep !== machine.stepCount) {
     machine.stepCount = curStep;
     out.footstepImpact = true;
   }
 
-  // 步行分量（非對稱跨步：蓄力落腳下沉 → 蹬地前推 → 空中微伸展，絕不後仰紙牌搖晃）
+  // 形態變化步行（Azito 3 風格）：
+  // 嚴格腳底貼地 (out.offsetY = 0)，以重心前後轉移、左右腳交替輪廓變化、
+  // 踏地壓縮→蹬地伸展、前傾慣性與陰影位移伸縮呈現厚實步行感，徹底消除上下跳動與紙牌搖擺
   let walkOffsetX = 0;
-  let walkOffsetY = 0;
   let walkAngle = 0;
   let walkScaleX = 0;
   let walkScaleY = 0;
+  let walkShadowOffsetX = 0;
+  let walkShadowScale = 0;
+  let walkShadowScaleMultX = 1;
 
   if (walkBlend > 0.01) {
-    const rawU = (walkPhase % Math.PI) / Math.PI;
-    const u = rawU < 0 ? rawU + 1 : rawU;
-    const parity = (curStep & 1) === 0 ? 1 : -1;
+    const strideSin = Math.sin(walkPhase); // 左右腳平滑交替 (+1 / -1)
+    const plantWave = 0.5 + 0.5 * Math.cos(walkPhase * 2); // 0..1，落腳瞬間達 1
+    const plantHeavy = plantWave * plantWave; // 沉重著地壓縮曲線（C1 連續）
+    const driveWave = 1 - plantWave; // 蹬地推進伸展曲線
+    const stridePush = 0.5 + 0.5 * Math.sin(walkPhase * 2 - Math.PI * 0.35);
 
-    if (u < 0.2) {
-      // 落腳著地壓縮下沉
-      const p = Math.sin((u / 0.2) * Math.PI);
-      walkOffsetY = -profile.walkSinkPx * p;
-      walkScaleY = -profile.walkSquashAmp * p;
-      walkScaleX = profile.walkSquashAmp * 0.72 * p;
-      walkOffsetX = facingDir * profile.walkStridePushPx * 0.25 * (1 - u / 0.2);
-      walkAngle = facingDir * (profile.walkForwardLeanDeg * (1.05 + 0.25 * p));
-    } else {
-      // 蹬地跨步＋擺臂重心前送（角度始終正向朝面向方向，避免紙牌式左右搖擺）
-      const s = (u - 0.2) / 0.8;
-      const liftArc = Math.sin(s * Math.PI);
-      walkOffsetY = profile.walkLiftPx * liftArc;
-      walkOffsetX = facingDir * profile.walkStridePushPx * liftArc;
-      walkScaleY = profile.walkSquashAmp * 0.52 * liftArc;
-      // 交替左右肩微轉的 2.5D 輪廓寬度變化（非低畫質啟用）
-      const shoulderTwist = qualityTier === 'low' ? 0 : parity * 0.022 * liftArc;
-      walkScaleX = -profile.walkSquashAmp * 0.32 * liftArc + shoulderTwist;
-      walkAngle = facingDir * (profile.walkForwardLeanDeg * (0.72 + 0.45 * liftArc));
-    }
+    // 腳底貼地，身體透過非等比縮放完成重心沉降→蹬地舒展
+    walkScaleY = -profile.walkSquashAmp * plantHeavy + profile.walkSquashAmp * 0.46 * driveWave;
+    const shoulderShift =
+      qualityTier === 'low'
+        ? 0
+        : strideSin * (machine.weightClass === 'giant' ? 0.032 : 0.026);
+    walkScaleX =
+      profile.walkSquashAmp * 0.76 * plantHeavy -
+      profile.walkSquashAmp * 0.3 * driveWave +
+      shoulderShift;
+
+    // 重心隨步伐前後轉移（始終朝行進方向推進）
+    walkOffsetX = facingDir * profile.walkStridePushPx * (0.2 + 0.8 * stridePush);
+
+    // 身體前傾慣性＋左右步態韻律（始終為正向面對方向，絕不向後搖晃）
+    walkAngle =
+      facingDir *
+      profile.walkForwardLeanDeg *
+      (0.7 + 0.36 * driveWave + 0.14 * strideSin);
+
+    // 陰影隨左右腳交替與踏地重量感微調位置、大小與橫向伸縮
+    const footSpread = machine.weightClass === 'giant' ? 4.5 : 2.4;
+    walkShadowOffsetX =
+      walkOffsetX * 0.45 + (qualityTier === 'low' ? 0 : strideSin * footSpread);
+    walkShadowScale = (machine.weightClass === 'giant' ? 0.075 : 0.045) * plantHeavy;
+    walkShadowScaleMultX =
+      qualityTier === 'low'
+        ? 1
+        : 1 + (0.08 * (strideSin < 0 ? -strideSin : strideSin) - 0.03);
   }
 
   // 待機呼吸＋微重心（低畫質自動略過微動態，保留清晰主要動作）
@@ -685,14 +751,17 @@ export function evaluateAnimStateMachine(
     const weightShift = Math.sin(machine.idleClock * profile.idleBreatheFreq * Math.PI * 0.5);
     idleScaleY = breathe * profile.idleBreatheAmp;
     idleScaleX = -breathe * profile.idleBreatheAmp * 0.58;
-    idleOffsetX = facingDir * (0.5 + 0.5 * weightShift) * (machine.weightClass === 'giant' ? 1.2 : 0.75);
-    idleAngle = facingDir * (1.1 + 0.55 * weightShift);
+    idleOffsetX =
+      facingDir * (0.4 + 0.4 * weightShift) * (machine.weightClass === 'giant' ? 1.1 : 0.65);
+    idleAngle = facingDir * (0.9 + 0.45 * weightShift);
   }
 
   out.offsetX = walkOffsetX * walkBlend + idleOffsetX * idleWeight;
-  out.offsetY = walkOffsetY * walkBlend;
+  out.offsetY = 0;
   out.angleDeg = walkAngle * walkBlend + idleAngle * idleWeight;
   out.scaleMultX = 1 + walkScaleX * walkBlend + idleScaleX * idleWeight;
   out.scaleMultY = 1 + walkScaleY * walkBlend + idleScaleY * idleWeight;
-  out.shadowScaleMult = Math.max(0.75, 1 - out.offsetY * 0.025);
+  out.shadowOffsetX = walkShadowOffsetX * walkBlend + idleOffsetX * 0.4 * idleWeight;
+  out.shadowScaleMult = 1 + walkShadowScale * walkBlend;
+  out.shadowScaleMultX = 1 + (walkShadowScaleMultX - 1) * walkBlend;
 }
