@@ -117,10 +117,26 @@ interface EvilAmbientStaff {
   floor: number;
   x: number;
   y: number;
+  minX: number;
+  maxX: number;
   dir: 1 | -1;
   speed: number;
+  bobPhase: number;
   fleeing: boolean;
   visual: Phaser.GameObjects.Container;
+  panicTag: Phaser.GameObjects.Text;
+}
+
+interface EvilRoomSmokePuff {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  ageMs: number;
+  maxAgeMs: number;
+  ember: boolean;
 }
 
 interface AssaultProjectile {
@@ -178,6 +194,8 @@ const FACILITY_H = 118;
 
 const MAX_PROJECTILES = 48;
 const MAX_POPUPS = 20;
+const MAX_EVIL_ROOM_SMOKE = 18;
+const MAX_EVIL_AMBIENT_STAFF = 10;
 
 /**
  * EnemyBaseScene：獨立敵方邪惡剖面基地突襲場景
@@ -201,6 +219,8 @@ export class EnemyBaseScene extends Phaser.Scene {
   private enemies: AssaultEnemyUnit[] = [];
   private facilities: AssaultFacilityNode[] = [];
   private evilStaff: EvilAmbientStaff[] = [];
+  private roomSmokePool: EvilRoomSmokePuff[] = [];
+  private roomSmokeAccumMs = 0;
   private projectiles: AssaultProjectile[] = [];
   private popups: FloatingPopup[] = [];
   private popupCursor = 0;
@@ -255,6 +275,8 @@ export class EnemyBaseScene extends Phaser.Scene {
     this.enemies = [];
     this.facilities = [];
     this.evilStaff = [];
+    this.roomSmokePool = [];
+    this.roomSmokeAccumMs = 0;
     this.projectiles = [];
     this.popups = [];
     this.popupCursor = 0;
@@ -331,6 +353,8 @@ export class EnemyBaseScene extends Phaser.Scene {
       this.bossIntroOverlay?.destroy();
       this.bossIntroOverlay = null;
       this.particlePool?.destroy();
+      this.roomSmokePool = [];
+      this.evilStaff = [];
     });
 
     this.playIntroTransition();
@@ -354,6 +378,20 @@ export class EnemyBaseScene extends Phaser.Scene {
       });
     }
     this.popups = [];
+    this.roomSmokePool = [];
+    for (let i = 0; i < MAX_EVIL_ROOM_SMOKE; i += 1) {
+      this.roomSmokePool.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        radius: 6,
+        ageMs: 0,
+        maxAgeMs: 900,
+        ember: false,
+      });
+    }
     for (let i = 0; i < MAX_POPUPS; i += 1) {
       const txt = this.add
         .text(0, 0, '', {
@@ -651,19 +689,32 @@ export class EnemyBaseScene extends Phaser.Scene {
     // 各設施專屬邪惡程式建築風格細節
     this.drawEvilRoomInterior(g, fac.type, w, h);
 
+    // 共通工業管道與接頭（頂部橫管＋左右垂直導管＋金屬法蘭）
+    g.fillStyle(EVIL_COLORS.STEEL_DARK, 1);
+    g.fillRect(-w / 2 + 6, -h / 2 + 12, w - 12, 6);
+    g.fillRect(-w / 2 + 8, -h / 2 + 12, 6, h - 20);
+    g.fillRect(w / 2 - 14, -h / 2 + 12, 6, h - 20);
+    g.fillStyle(EVIL_COLORS.STEEL_EDGE, 0.9);
+    g.fillRect(-w / 2 + 6, -h / 2 + 12, w - 12, 2);
+    for (let px = -w / 2 + 28; px <= w / 2 - 28; px += 46) {
+      g.fillStyle(EVIL_COLORS.PURPLE_NEON, 0.8);
+      g.fillRect(px - 2, -h / 2 + 10, 4, 10);
+    }
+
     // 邪惡裝甲外框＋頂部紅紫警示條
     g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.85);
     g.fillRect(-w / 2, -h / 2, w, 4);
     g.lineStyle(2, EVIL_COLORS.PURPLE_NEON, 0.9);
     g.strokeRect(-w / 2, -h / 2, w, h);
 
+    const floorCode = `B${fac.floor === 2 ? 2 : 1}-0${Math.max(1, fac.slot + 1)}`;
     const badge = this.add
-      .text(-w / 2 + 8, -h / 2 + 8, `${fac.name}`, {
+      .text(-w / 2 + 8, -h / 2 + 7, `[${floorCode}] ${fac.name}`, {
         fontFamily: UI_FONT,
         fontSize: '11px',
         fontStyle: 'bold',
         color: PALETTE.GOLD_BRIGHT,
-        backgroundColor: 'rgba(13, 14, 21, 0.84)',
+        backgroundColor: 'rgba(13, 14, 21, 0.88)',
         padding: { x: 4, y: 1 },
       })
       .setOrigin(0, 0);
@@ -961,29 +1012,56 @@ export class EnemyBaseScene extends Phaser.Scene {
       });
     }
 
-    // 4. 敵方地底工作人員（純視覺氛圍，遇到我方突入會驚慌逃跑）
-    for (let fl = 1; fl <= 2; fl += 1) {
-      const fy = fl === 1 ? FLOOR1_Y - 4 : FLOOR2_Y - 4;
-      for (let s = 0; s < 2; s += 1) {
-        const sx = 430 + s * 290;
+    // 4. 敵方地底工作人員（每間完好房內來回行走＋轉身翻轉，遇襲驚慌逃跑，上限 MAX_EVIL_AMBIENT_STAFF）
+    for (let i = 0; i < this.facilities.length; i += 1) {
+      if (this.evilStaff.length >= MAX_EVIL_AMBIENT_STAFF) break;
+      const fac = this.facilities[i]!;
+      if (!fac.intact) continue;
+      const fy = fac.floor === 1 ? FLOOR1_Y - 4 : FLOOR2_Y - 4;
+      const staffInRoom = this.evilStaff.length + 2 <= MAX_EVIL_AMBIENT_STAFF ? 2 : 1;
+      for (let s = 0; s < staffInRoom; s += 1) {
+        const minX = fac.cx - fac.w * 0.5 + 20;
+        const maxX = fac.cx + fac.w * 0.5 - 20;
+        const sx = Phaser.Math.Clamp(fac.cx + (s === 0 ? -36 : 36), minX, maxX);
         const c = this.add.container(sx, fy);
         const g = this.add.graphics();
+        // 敵方人員剪影（頭盔＋面罩＋制服＋前傾方向視覺）
         g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-        g.fillRect(-6, -22, 12, 22);
-        g.fillStyle(EVIL_COLORS.MAGENTA_GLOW, 1);
-        g.fillRect(-5, -21, 10, 14);
+        g.fillRect(-6, -24, 12, 24);
+        g.fillStyle(s === 0 ? EVIL_COLORS.MAGENTA_GLOW : EVIL_COLORS.PURPLE_NEON, 1);
+        g.fillRect(-5, -22, 10, 14);
         g.fillStyle(PALETTE_HEX.SILVER_MIST, 1);
-        g.fillRect(-4, -20, 8, 5);
-        c.add(g);
+        g.fillRect(0, -21, 5, 4);
+        g.fillStyle(EVIL_COLORS.STEEL_EDGE, 1);
+        g.fillRect(-4, -8, 3, 8);
+        g.fillRect(1, -8, 3, 8);
+        const panicTag = this.add
+          .text(0, -34, '!', {
+            fontFamily: UI_FONT,
+            fontSize: '12px',
+            fontStyle: 'bold',
+            color: PALETTE.GOLD_BRIGHT,
+            backgroundColor: PALETTE.CRIMSON_RED,
+            padding: { x: 3, y: 0 },
+          })
+          .setOrigin(0.5, 0.5)
+          .setVisible(false);
+        c.add([g, panicTag]);
         this.unitLayer.add(c);
+        const dir: 1 | -1 = s % 2 === 0 ? 1 : -1;
+        c.setScale(dir, 1);
         this.evilStaff.push({
-          floor: fl,
+          floor: fac.floor,
           x: sx,
           y: fy,
-          dir: s % 2 === 0 ? 1 : -1,
-          speed: 32,
+          minX,
+          maxX,
+          dir,
+          speed: 26 + (i % 3) * 5,
+          bobPhase: i * 1.1 + s * 2.3,
           fleeing: false,
           visual: c,
+          panicTag,
         });
       }
     }
@@ -1466,7 +1544,7 @@ export class EnemyBaseScene extends Phaser.Scene {
       }
     }
 
-    this.updateEvilRoomAmbience();
+    this.updateEvilRoomAmbience(delta);
     this.updateEvilStaff(dt);
     this.updateAllies(delta, dt);
     this.updateEnemies(delta, dt);
@@ -1477,23 +1555,80 @@ export class EnemyBaseScene extends Phaser.Scene {
     this.checkEndConditions();
   }
 
-  private updateEvilRoomAmbience(): void {
+  private spawnEvilRoomSmoke(x: number, y: number, ember: boolean): void {
+    for (let i = 0; i < this.roomSmokePool.length; i += 1) {
+      const p = this.roomSmokePool[i]!;
+      if (!p.active) {
+        p.active = true;
+        p.x = x + (this.rng() - 0.5) * 44;
+        p.y = y + (this.rng() - 0.5) * 18;
+        p.vx = (this.rng() - 0.5) * 14;
+        p.vy = -(22 + this.rng() * 18);
+        p.radius = ember ? 3 + this.rng() * 2.5 : 6 + this.rng() * 5;
+        p.ageMs = 0;
+        p.maxAgeMs = ember ? 560 : 950;
+        p.ember = ember;
+        return;
+      }
+    }
+  }
+
+  private updateEvilRoomAmbience(delta: number): void {
     const g = this.animRoomGraphics;
     g.clear();
+    const dt = delta * 0.001;
     const pulse = 0.5 + 0.5 * Math.sin(this.simTimeMs * 0.006);
+    this.roomSmokeAccumMs += delta;
+    const emitSmokeNow = this.roomSmokeAccumMs >= 260;
+    if (emitSmokeNow) {
+      this.roomSmokeAccumMs = 0;
+    }
+
     for (let i = 0; i < this.facilities.length; i += 1) {
       const f = this.facilities[i]!;
       if (!f.intact) continue;
+      const hpRatio = f.maxHp > 0 ? f.hp / f.maxHp : 1;
+      const left = f.cx - f.w / 2;
+      const top = f.cy - f.h / 2;
+
       if (f.hitFlashMs > 0) {
         f.hitFlashMs = Math.max(0, f.hitFlashMs - 16);
         g.fillStyle(PALETTE_HEX.PURE_WHITE, 0.28);
-        g.fillRect(f.cx - f.w / 2, f.cy - f.h / 2, f.w, f.h);
+        g.fillRect(left, top, f.w, f.h);
       }
-      // 邪惡設施脈衝光環（動力/研究/司令）
-      if (f.data.type === 'power' || f.data.type === 'research') {
-        g.lineStyle(2, EVIL_COLORS.PURPLE_NEON, 0.35 + pulse * 0.5);
-        g.strokeCircle(f.cx, f.cy + 4, 14 + pulse * 10);
-      } else if (f.data.type === 'command') {
+
+      // 1. 閃爍指示燈（每間房右上角三盞狀態燈，依受損程度變紅閃爍）
+      for (let led = 0; led < 3; led += 1) {
+        const blink = Math.sin(this.simTimeMs * (0.007 + led * 0.003) + i * 1.4 + led) > 0;
+        const ledX = f.cx + f.w / 2 - 42 + led * 12;
+        const ledY = top + 15;
+        const ledCol =
+          hpRatio < 0.5
+            ? EVIL_COLORS.CRIMSON_NEON
+            : led === 0
+              ? PALETTE_HEX.EMERALD_GREEN
+              : led === 1
+                ? PALETTE_HEX.GOLD_BRIGHT
+                : EVIL_COLORS.PURPLE_NEON;
+        g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+        g.fillCircle(ledX, ledY, 4);
+        g.fillStyle(ledCol, blink ? 0.95 : 0.25);
+        g.fillCircle(ledX, ledY, 2.5);
+      }
+
+      // 2. 螢幕掃描線（司令室主屏／研究室培養槽／動力爐／工場顯示器）
+      if (f.data.type === 'command') {
+        const scrX = f.cx - 64;
+        const scrY = top + 26;
+        const scrW = 128;
+        const scrH = 40;
+        for (let sy = scrY + 3; sy < scrY + scrH; sy += 6) {
+          g.fillStyle(EVIL_COLORS.CRIMSON_NEON, 0.14);
+          g.fillRect(scrX, sy, scrW, 1);
+        }
+        const scanY = scrY + ((this.simTimeMs * 0.045 + i * 19) % scrH);
+        g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.42);
+        g.fillRect(scrX, scanY, scrW, 2);
         const angle = this.simTimeMs * 0.003;
         g.lineStyle(2, EVIL_COLORS.CRIMSON_NEON, 0.8);
         g.lineBetween(
@@ -1502,7 +1637,44 @@ export class EnemyBaseScene extends Phaser.Scene {
           f.cx + Math.cos(angle) * 16,
           f.cy - 12 + Math.sin(angle) * 10
         );
+      } else if (f.data.type === 'power' || f.data.type === 'research') {
+        g.lineStyle(2, EVIL_COLORS.PURPLE_NEON, 0.35 + pulse * 0.5);
+        g.strokeCircle(f.cx, f.cy + 4, 14 + pulse * 10);
+        const scanH = f.h - 42;
+        const scanY = top + 26 + ((this.simTimeMs * 0.035 + i * 23) % Math.max(12, scanH));
+        g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.3);
+        g.fillRect(f.cx - 56, scanY, 112, 2);
+      } else if (f.data.type === 'factory') {
+        const glowAlpha = 0.25 + pulse * 0.35;
+        g.fillStyle(PALETTE_HEX.AMBER_ORANGE, glowAlpha);
+        g.fillRect(f.cx - 62, f.cy - 2, 28, 34);
       }
+
+      // 3. 受損房間冒煙（hp < 70%）與起火火星（hp < 35%）
+      if (emitSmokeNow && hpRatio < 0.7) {
+        this.spawnEvilRoomSmoke(f.cx, f.cy - 8, false);
+        if (hpRatio < 0.35) {
+          this.spawnEvilRoomSmoke(f.cx, f.cy + 4, true);
+        }
+      }
+    }
+
+    // 更新與繪製上限 18 顆嘅受損房煙霧／火星（零配置）
+    for (let i = 0; i < this.roomSmokePool.length; i += 1) {
+      const p = this.roomSmokePool[i]!;
+      if (!p.active) continue;
+      p.ageMs += delta;
+      if (p.ageMs >= p.maxAgeMs) {
+        p.active = false;
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      const t = p.ageMs / p.maxAgeMs;
+      const alpha = (1 - t) * (p.ember ? 0.9 : 0.55);
+      const rad = p.ember ? p.radius * (1 - t * 0.4) : p.radius * (1 + t * 0.7);
+      g.fillStyle(p.ember ? PALETTE_HEX.AMBER_ORANGE : 0x3a3246, alpha);
+      g.fillCircle(p.x, p.y, rad);
     }
   }
 
@@ -1511,19 +1683,27 @@ export class EnemyBaseScene extends Phaser.Scene {
       const st = this.evilStaff[i]!;
       const allyOnFloor = this.allies.some((a) => a.hp > 0 && a.floor === st.floor);
       st.fleeing = allyOnFloor;
+      st.panicTag.setVisible(st.fleeing);
       const spd = st.fleeing ? st.speed * 2.1 : st.speed;
       if (st.fleeing) {
         st.dir = 1;
       }
       st.x += st.dir * spd * dt;
-      if (st.x < SHAFT_X + 40) {
-        st.x = SHAFT_X + 40;
+      const leftBound = st.fleeing ? SHAFT_X + 40 : st.minX;
+      const rightBound = st.fleeing ? WORLD_W - 44 : st.maxX;
+      if (st.x < leftBound) {
+        st.x = leftBound;
         st.dir = 1;
-      } else if (st.x > WORLD_W - 44) {
-        st.x = WORLD_W - 44;
+      } else if (st.x > rightBound) {
+        st.x = rightBound;
         if (!st.fleeing) st.dir = -1;
       }
-      st.visual.setPosition(st.x, st.y);
+      st.bobPhase += dt * (st.fleeing ? 16 : 8);
+      const bobY = Math.abs(Math.sin(st.bobPhase)) * (st.fleeing ? 3.5 : 1.8);
+      st.visual.setPosition(st.x, st.y - bobY);
+      st.visual.setScale(st.dir, 1);
+      // 避免翻轉時把 ! 文字左右倒轉
+      st.panicTag.setScale(st.dir, 1);
     }
   }
 

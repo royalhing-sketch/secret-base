@@ -842,6 +842,7 @@ interface BaseSceneQaHook {
   damageCommandRoom: (amount?: number) => QaStateSnapshot;
   occupyCommandRoom: () => QaStateSnapshot;
   skipOnboarding: () => QaStateSnapshot;
+  triggerOrigPresentation: (kind: string) => boolean;
 }
 /** 效能上限與物件池常數（目標穩定 60fps、熱迴圈零配置） */
 const MAX_POOLED_FX = 40;
@@ -932,6 +933,30 @@ export class BaseScene extends Phaser.Scene {
   private onboardingWorldHighlight: Phaser.GameObjects.Graphics | null = null;
   private turretFireCooldowns: number[] = [];
   private turretSprites: Array<{ img: Phaser.GameObjects.Image; baseX: number } | null> = [];
+  // 原作演出強化層狀態（純視覺，戰鬥結束與場景 SHUTDOWN 統一清理）
+  private surfaceFacilityVisuals: Array<{
+    key: string;
+    img: Phaser.GameObjects.Image;
+    baseX: number;
+    groundY: number;
+    type: SurfaceFacilityId;
+    constructing: boolean;
+  }> = [];
+  private surfaceDisguiseOverlays: Phaser.GameObjects.GameObject[] = [];
+  private surfaceDisguiseActive = false;
+  private surfaceDamageVisuals = new Map<
+    string,
+    { hpRatio: number; x: number; y: number; smokeAccumMs: number; fireAccumMs: number }
+  >();
+  private surfaceRubbleOverlays: Phaser.GameObjects.GameObject[] = [];
+  private activeCityDebrisCount = 0;
+  private activeFleePaperCount = 0;
+  private activeRoomAlarmCount = 0;
+  private origPresentationObjects: Phaser.GameObjects.GameObject[] = [];
+  private fusionLetterboxTop: Phaser.GameObjects.Rectangle | null = null;
+  private fusionLetterboxBottom: Phaser.GameObjects.Rectangle | null = null;
+  private interrogationOverlay: Phaser.GameObjects.Container | null = null;
+  private interrogationTimers: Phaser.Time.TimerEvent[] = [];
   private lastShakeAtMs = 0;
   private lastFootstepShakeAtMs = 0;
   private readonly onHeavyFootstepThud = (): void => {
@@ -1493,6 +1518,19 @@ export class BaseScene extends Phaser.Scene {
     this.invasionAlarmFloorsBuf.length = 0;
     this.turretFireCooldowns = [];
     this.turretSprites = [];
+    this.surfaceFacilityVisuals = [];
+    this.surfaceDisguiseOverlays = [];
+    this.surfaceDisguiseActive = false;
+    this.surfaceDamageVisuals.clear();
+    this.surfaceRubbleOverlays = [];
+    this.activeCityDebrisCount = 0;
+    this.activeFleePaperCount = 0;
+    this.activeRoomAlarmCount = 0;
+    this.origPresentationObjects = [];
+    this.fusionLetterboxTop = null;
+    this.fusionLetterboxBottom = null;
+    this.interrogationOverlay = null;
+    this.interrogationTimers = [];
     this.lastShakeAtMs = 0;
     this.lastHoverCoord = null;
     this.surfaceSkyTile = null;
@@ -1694,6 +1732,7 @@ export class BaseScene extends Phaser.Scene {
       }
       this.scale.off('resize', this.onViewportResize);
       this.cleanupUndergroundInvasion();
+      this.cleanupAllOrigPresentations();
       this.clearDyingUnits();
       this.roomMicroMotion?.destroy();
       this.roomParticlePool?.destroy();
@@ -5433,23 +5472,25 @@ export class BaseScene extends Phaser.Scene {
    * 渲染地面帶設施（百貨店／農田／醫院／放送局／溫泉）＋砲台（5 種）＋未建空地裝飾
    */
   private rebuildSurfaceVisuals(): void {
+    this.clearSurfaceDisguiseOverlays();
     this.surfaceObjectLayer.removeAll(true);
     this.turretSprites = [];
+    this.surfaceFacilityVisuals = [];
 
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
     const groundY = this.getSurfaceGroundY();
 
     // 組合所有地上偽裝設施（FacilitySystem.surface + EconomySystem 農田／建造中農田）
-    const surfaceEntries: Array<{ type: SurfaceFacilityId; constructing: boolean }> = [];
+    const surfaceEntries: Array<{ key: string; type: SurfaceFacilityId; constructing: boolean }> = [];
     for (const s of this.facilitySystem.surface) {
-      surfaceEntries.push({ type: s.type, constructing: false });
+      surfaceEntries.push({ key: `surf-${s.id}`, type: s.type, constructing: false });
     }
     for (let i = 0; i < this.economySystem.state.farmCount; i += 1) {
-      surfaceEntries.push({ type: 'farm', constructing: false });
+      surfaceEntries.push({ key: `farm-${i}`, type: 'farm', constructing: false });
     }
     for (let i = 0; i < this.economySystem.state.farmQueue.length; i += 1) {
-      surfaceEntries.push({ type: 'farm', constructing: true });
+      surfaceEntries.push({ key: `farm-q-${i}`, type: 'farm', constructing: true });
     }
 
     this.lastFarmVisualSig =
@@ -5490,6 +5531,14 @@ export class BaseScene extends Phaser.Scene {
           .setAlpha(entry.constructing ? 0.9 : 0.72)
           .setResolution(2);
         this.surfaceObjectLayer.add([img, lbl]);
+        this.surfaceFacilityVisuals.push({
+          key: entry.key,
+          img,
+          baseX: cx,
+          groundY,
+          type: entry.type,
+          constructing: entry.constructing,
+        });
       }
     }
 
@@ -7472,6 +7521,7 @@ export class BaseScene extends Phaser.Scene {
       this.adjustMorale(5);
       audioSystem.playSfx('victory');
       if (this.undergroundInvasionCaptured > 0) {
+        this.startInterrogationPresentation(null, false);
         this.lastMessage = `🛡 侵入者擊退！俘虜送往尋問室（＋${reward} 萬）。`;
         this.game.events.emit('cutscene:show', '🛡 侵入者擊退！俘虜送往尋問室！');
       } else {
@@ -7565,35 +7615,68 @@ export class BaseScene extends Phaser.Scene {
   private spawnStaffStatusIcon(x: number, y: number, kind: 'flee' | 'engage' | 'chat'): void {
     if (this.activeStaffEmotes >= MAX_CONCURRENT_STAFF_EMOTES) return;
     this.activeStaffEmotes += 1;
+
+    if (kind === 'flee' || kind === 'engage') {
+      const container = this.add.container(x, y - 46).setDepth(9215).setScale(0.65);
+      const isEngage = kind === 'engage';
+      const bw = isEngage ? 44 : 22;
+      const bh = 18;
+      const bg = this.add.graphics();
+      bg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+      bg.fillRoundedRect(-bw * 0.5, -bh * 0.5, bw, bh, 3);
+      bg.fillTriangle(-3, bh * 0.5, 3, bh * 0.5, 0, bh * 0.5 + 4);
+      bg.lineStyle(1.5, isEngage ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.GOLD_BRIGHT, 0.96);
+      bg.strokeRoundedRect(-bw * 0.5, -bh * 0.5, bw, bh, 3);
+
+      const txt = this.add
+        .text(0, 0, isEngage ? '迎擊！' : '!', {
+          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+          fontSize: isEngage ? '10px' : '13px',
+          fontStyle: 'bold',
+          color: isEngage ? PALETTE.CRIMSON_RED : PALETTE.GOLD_BRIGHT,
+        })
+        .setOrigin(0.5, 0.5)
+        .setResolution(2);
+
+      container.add([bg, txt]);
+      this.trackOrigPresentationObject(container);
+
+      this.tweens.add({
+        targets: container,
+        scaleX: 1,
+        scaleY: 1,
+        duration: 120,
+        ease: 'Back.easeOut',
+      });
+      this.tweens.add({
+        targets: container,
+        y: y - 62,
+        alpha: 0,
+        delay: 260,
+        duration: 720,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          this.activeStaffEmotes = Math.max(0, this.activeStaffEmotes - 1);
+          if (container.active) container.destroy();
+        },
+      });
+
+      if (kind === 'flee') {
+        this.spawnFleePaperParticles(x, y - 16);
+      }
+      return;
+    }
+
     const g = this.add.graphics({ x, y: y - 44 }).setDepth(9210);
     g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.88);
     g.fillRect(-5, -5, 10, 9);
     g.fillRect(-1, 4, 2, 2);
-    const borderColor =
-      kind === 'engage'
-        ? PALETTE_HEX.CRIMSON_RED
-        : kind === 'flee'
-          ? PALETTE_HEX.AMBER_ORANGE
-          : PALETTE_HEX.CYBER_CYAN;
-    g.lineStyle(1, borderColor, 0.95);
+    g.lineStyle(1, PALETTE_HEX.CYBER_CYAN, 0.95);
     g.strokeRect(-5, -5, 10, 9);
-
-    if (kind === 'flee') {
-      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
-      g.fillRect(-1, -3, 2, 4);
-      g.fillRect(-1, 2, 2, 1);
-    } else if (kind === 'engage') {
-      g.fillStyle(PALETTE_HEX.CRIMSON_RED, 1);
-      g.fillRect(-3, -1, 6, 1);
-      g.fillRect(-1, -3, 1, 5);
-      g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
-      g.fillRect(-1, -1, 2, 2);
-    } else {
-      g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
-      g.fillRect(-3, -1, 1, 1);
-      g.fillRect(0, -1, 1, 1);
-      g.fillRect(3, -1, 1, 1);
-    }
+    g.fillStyle(PALETTE_HEX.PURE_WHITE, 1);
+    g.fillRect(-3, -1, 1, 1);
+    g.fillRect(0, -1, 1, 1);
+    g.fillRect(3, -1, 1, 1);
 
     this.tweens.add({
       targets: g,
@@ -7853,6 +7936,8 @@ export class BaseScene extends Phaser.Scene {
             this.activeStaffEmotes < MAX_CONCURRENT_STAFF_EMOTES
           ) {
             this.spawnStaffStatusIcon(agent.sprite.x, floorY, 'flee');
+            const fleeTx = Math.floor((agent.sprite.x - this.mapOriginX) / tw);
+            this.triggerRoomAlarmLamp(fleeTx, agent.ty);
             agent.emoteCooldownMs = 4500 + this.rng() * 2500;
           }
           return true;
@@ -10246,6 +10331,7 @@ export class BaseScene extends Phaser.Scene {
     }
 
     // 2–4. 派出我方英雄小隊、支援戰機與巨大機器人（依編成選擇派出）
+    this.playSurfaceDisguiseTransform(true);
     this.spawnSurfacePlayerForces(squad, entranceX, groundY, selection);
 
     // 鏡頭平滑移至戰場：若有巨大兵器／怪獸參戰則自動取景框住雙方巨人，玩家輸入隨時接管
@@ -11197,6 +11283,7 @@ export class BaseScene extends Phaser.Scene {
       this.liveHeroMech = mechObj;
       this.applyMechLoadoutVisual(mechObj, loadout);
       this.recordAchievementProgress('giant_deploy', 1, 'add');
+      this.playHangarLaunchPresentation(launchX, groundY, mechSpr);
       this.spawnHangarLaunchSteam(launchX, groundY, 5);
       this.time.delayedCall(380, () => {
         if (this.liveBattleActive && mechSpr.active) {
@@ -11212,6 +11299,7 @@ export class BaseScene extends Phaser.Scene {
           mechObj.launching = false;
           mechShadow.setAlpha(1);
           this.spawnHangarLaunchSteam(launchX, groundY, 4);
+          this.spawnHangarLandingDustRing(launchX, groundY);
           this.triggerSubtleShake('light');
           if (mechObj.isSentai && this.liveBattleActive && mechSpr.active) {
             this.triggerSentaiCombineEffect(mechSpr.x, groundY - 76);
@@ -12308,6 +12396,7 @@ export class BaseScene extends Phaser.Scene {
 
     audioSystem.playSfx('combine');
     this.triggerSubtleShake('light');
+    this.showFusionLetterbox();
     this.game.events.emit('combo:cutin', {
       title: `五機合體！${spec.mechName}`,
       subtitle: '戰機(胴體) × 戰車(右腳) × 跑車(右腕) × 直升機(左腕) × 列車(基座)',
@@ -12458,10 +12547,13 @@ export class BaseScene extends Phaser.Scene {
       }
       if (dockingStatusTxt.active) dockingStatusTxt.setText(statusMsg);
       audioSystem.playSfx(sfx);
+      let dockOrder = 0;
       for (let i = 0; i < sentaiMembers.length; i += 1) {
         const member = sentaiMembers[i]!;
         const vSpec = member.vehicleSpec ?? spec.vehicles[i]!;
         if (!slots.includes(vSpec.partSlot)) continue;
+        this.flashFusionDockingBanner(vSpec, dockOrder);
+        dockOrder += 1;
         const dx = fusionX + vSpec.dockOffsetX;
         const dy = fusionCenterY + vSpec.dockOffsetY;
         const dockLabelOffsetY = this.getSentaiVehicleVisualMetrics(vSpec.vehicleKind).labelOffsetY;
@@ -12707,6 +12799,12 @@ export class BaseScene extends Phaser.Scene {
       this.sentaiFinisherCooldownMs = 0;
 
       this.triggerSentaiCombineEffect(fusionX, groundY - 76);
+      this.playFusionSilhouetteReveal(this.liveHeroMech?.sprite ?? null, fusionX, groundY - 76);
+      this.time.delayedCall(820, () => {
+        if (this.scene.isActive()) {
+          this.hideFusionLetterbox(false);
+        }
+      });
       this.spawnHangarLaunchSteam(fusionX, groundY, 5);
       this.lastMessage = `★ 五機對接合體完成！【${spec.mechName}】降臨（HP+45%、攻擊+55%，持續 ${Math.round(spec.durationMs / 1000)} 秒）！`;
       this.emitHudState();
@@ -14944,12 +15042,16 @@ export class BaseScene extends Phaser.Scene {
       this.surfaceFacilityHpMap.set(target.key, state);
     }
     state.hp = Math.max(0, state.hp - damage);
+    const hpRatio = state.maxHp > 0 ? state.hp / state.maxHp : 0;
+    this.playSurfaceStructureHitVisual(target.key, target.x, groundY, hpRatio, state.hp <= 0);
     this.spawnDamageNumber(target.x, groundY - 56, damage, 'enemy');
     this.spawnSparkBurst(target.x, groundY - 28, state.hp <= 0);
     this.spawnSurfaceExplosion(target.x, groundY - 22, state.hp <= 0);
 
     if (state.hp <= 0) {
       this.surfaceFacilityHpMap.delete(target.key);
+      this.surfaceDamageVisuals.delete(target.key);
+      this.playSurfaceStructureCollapseVisual(target.x, groundY);
       if (target.kind === 'turret') {
         const idx = this.facilitySystem.turrets.findIndex((t) => t.id === target.id);
         if (idx >= 0) {
@@ -15007,6 +15109,7 @@ export class BaseScene extends Phaser.Scene {
     const viewRight = camView.x + camView.width + 120;
 
     // 0. 推進合體／組合技／巨機換裝冷卻與解體條件判定（零熱迴圈配置）
+    this.updateSurfaceCityDamageFx(delta);
     if (this.giantLoadoutSwitchCooldownMs > 0) {
       this.giantLoadoutSwitchCooldownMs = Math.max(0, this.giantLoadoutSwitchCooldownMs - delta);
     }
@@ -16948,6 +17051,10 @@ export class BaseScene extends Phaser.Scene {
     }
     this.surfaceAlliesWipedNotified = false;
     this.surfaceFacilityHpMap.clear();
+    this.surfaceDamageVisuals.clear();
+    this.playSurfaceDisguiseTransform(false);
+    this.clearSurfaceRubbleOverlays();
+    this.hideFusionLetterbox(true);
     const hasActiveEventInvaders =
       this.undergroundInvaderUnits.some((inv) => inv.source === 'event') ||
       (this.pendingInvaderSpawns > 0 && this.nextInvaderSpawnSource === 'event');
@@ -18798,6 +18905,9 @@ export class BaseScene extends Phaser.Scene {
         this.game.events.emit('onboarding:skip');
         return this.getQaStateSnapshot();
       },
+      triggerOrigPresentation: (kind: string): boolean => {
+        return this.triggerOrigPresentationForQa(kind);
+      },
     };
     this.qaHookRef = hook;
     (window as unknown as { __SECRET_BASE_QA__?: BaseSceneQaHook }).__SECRET_BASE_QA__ = hook;
@@ -18810,5 +18920,1287 @@ export class BaseScene extends Phaser.Scene {
       delete win.__SECRET_BASE_QA__;
     }
     this.qaHookRef = null;
+  }
+
+  // =========================================================================
+  // 原作（Azito 3 精神）八項演出強化層（純視覺，零玩法改動，統一清理）
+  // =========================================================================
+
+  private trackOrigPresentationObject<T extends Phaser.GameObjects.GameObject>(obj: T): T {
+    // 定期壓縮已銷毀引用，避免陣列增長
+    if (this.origPresentationObjects.length > 64) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.origPresentationObjects.length; i += 1) {
+        const cur = this.origPresentationObjects[i]!;
+        if (cur.active && cur.scene) {
+          this.origPresentationObjects[writeIdx] = cur;
+          writeIdx += 1;
+        }
+      }
+      this.origPresentationObjects.length = writeIdx;
+    }
+    this.origPresentationObjects.push(obj);
+    return obj;
+  }
+
+  private clearSurfaceDisguiseOverlays(): void {
+    for (let i = 0; i < this.surfaceDisguiseOverlays.length; i += 1) {
+      const obj = this.surfaceDisguiseOverlays[i];
+      if (obj && obj.active) {
+        this.tweens.killTweensOf(obj);
+        obj.destroy();
+      }
+    }
+    this.surfaceDisguiseOverlays = [];
+    this.surfaceDisguiseActive = false;
+  }
+
+  private clearSurfaceRubbleOverlays(): void {
+    for (let i = 0; i < this.surfaceRubbleOverlays.length; i += 1) {
+      const obj = this.surfaceRubbleOverlays[i];
+      if (obj && obj.active) {
+        this.tweens.killTweensOf(obj);
+        obj.destroy();
+      }
+    }
+    this.surfaceRubbleOverlays = [];
+  }
+
+  private clearInterrogationPresentation(): void {
+    for (let i = 0; i < this.interrogationTimers.length; i += 1) {
+      this.interrogationTimers[i]?.remove(false);
+    }
+    this.interrogationTimers = [];
+    if (this.interrogationOverlay) {
+      if (this.interrogationOverlay.active) {
+        this.tweens.killTweensOf(this.interrogationOverlay);
+        this.interrogationOverlay.destroy(true);
+      }
+      this.interrogationOverlay = null;
+    }
+  }
+
+  private cleanupAllOrigPresentations(): void {
+    this.clearSurfaceDisguiseOverlays();
+    this.clearSurfaceRubbleOverlays();
+    this.clearInterrogationPresentation();
+    this.hideFusionLetterbox(true);
+    this.surfaceDamageVisuals.clear();
+    for (let i = 0; i < this.origPresentationObjects.length; i += 1) {
+      const obj = this.origPresentationObjects[i];
+      if (obj && obj.active) {
+        this.tweens.killTweensOf(obj);
+        obj.destroy();
+      }
+    }
+    this.origPresentationObjects = [];
+    this.activeCityDebrisCount = 0;
+    this.activeFleePaperCount = 0;
+    this.activeRoomAlarmCount = 0;
+  }
+
+  /**
+   * 1. 發射井升起演出：裝甲艙門左右滑開＋黃黑斜紋＋紅色警示燈＋噴射尾焰光錐＋短橫幅＋合門清理
+   */
+  private playHangarLaunchPresentation(
+    launchX: number,
+    groundY: number,
+    mechSpr?: Phaser.GameObjects.Sprite | null
+  ): void {
+    const hatchY = groundY - 6;
+    const leafW = 54;
+    const leafH = 14;
+
+    const makeDoorLeaf = (offsetX: number): Phaser.GameObjects.Graphics => {
+      const leaf = this.add.graphics({ x: launchX + offsetX, y: hatchY }).setDepth(4955);
+      leaf.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      leaf.fillRect(-leafW / 2, -leafH / 2, leafW, leafH);
+      // 黃黑警示斜紋
+      leaf.fillStyle(PALETTE_HEX.VOID_BLACK, 0.95);
+      leaf.fillRect(-leafW / 2 + 2, -leafH / 2 + 2, leafW - 4, 5);
+      leaf.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.96);
+      for (let sx = -leafW / 2 + 2; sx < leafW / 2 - 4; sx += 12) {
+        leaf.fillRect(sx, -leafH / 2 + 2, 6, 5);
+      }
+      leaf.lineStyle(1.5, PALETTE_HEX.STEEL_GRAY, 0.95);
+      leaf.strokeRect(-leafW / 2, -leafH / 2, leafW, leafH);
+      return this.trackOrigPresentationObject(leaf);
+    };
+
+    const leftDoor = makeDoorLeaf(-leafW / 2);
+    const rightDoor = makeDoorLeaf(leafW / 2);
+
+    // 井口左右兩盞紅色警示燈閃爍
+    const leftBeacon = this.trackOrigPresentationObject(
+      this.add.circle(launchX - leafW - 8, hatchY - 4, 5, PALETTE_HEX.CRIMSON_RED, 0.95).setDepth(4956)
+    );
+    const rightBeacon = this.trackOrigPresentationObject(
+      this.add.circle(launchX + leafW + 8, hatchY - 4, 5, PALETTE_HEX.CRIMSON_RED, 0.95).setDepth(4956)
+    );
+    this.tweens.add({
+      targets: [leftBeacon, rightBeacon],
+      alpha: 0.2,
+      scaleX: 1.45,
+      scaleY: 1.45,
+      duration: 160,
+      yoyo: true,
+      repeat: 7,
+    });
+
+    // 艙門向左右滑開
+    this.tweens.add({
+      targets: leftDoor,
+      x: launchX - leafW - 34,
+      duration: 260,
+      ease: 'Cubic.easeOut',
+    });
+    this.tweens.add({
+      targets: rightDoor,
+      x: launchX + leafW + 34,
+      duration: 260,
+      ease: 'Cubic.easeOut',
+    });
+
+    // 短橫幅「發射井開放・巨機升空」
+    const vw = this.scale.width;
+    const banner = this.trackOrigPresentationObject(
+      this.add
+        .container(vw * 0.5, 94)
+        .setScrollFactor(0)
+        .setDepth(9645)
+        .setAlpha(0)
+        .setScale(1, 0.2)
+    );
+    const bg = this.add.graphics();
+    const bw = 356;
+    const bh = 38;
+    bg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.88);
+    bg.fillRect(-bw / 2, -bh / 2, bw, bh);
+    bg.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.95);
+    bg.fillRect(-bw / 2, -bh / 2, bw, 3);
+    bg.fillRect(-bw / 2, bh / 2 - 3, bw, 3);
+    const txt = this.add
+      .text(0, 0, '▲ 發射井開放・巨機升空 ▲', {
+        fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+        stroke: PALETTE.VOID_BLACK,
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0.5)
+      .setResolution(2);
+    banner.add([bg, txt]);
+    this.tweens.add({
+      targets: banner,
+      alpha: 1,
+      scaleY: 1,
+      duration: 150,
+      ease: 'Back.easeOut',
+      onComplete: () => {
+        if (!banner.active) return;
+        this.tweens.add({
+          targets: banner,
+          alpha: 0,
+          scaleY: 0.4,
+          delay: 860,
+          duration: 220,
+          ease: 'Cubic.easeIn',
+          onComplete: () => {
+            if (banner.active) banner.destroy();
+          },
+        });
+      },
+    });
+
+    // 巨機上升期間噴射尾焰光錐（ADD blend）
+    const flameCone = this.trackOrigPresentationObject(
+      this.add
+        .graphics({ x: launchX, y: mechSpr && mechSpr.active ? mechSpr.y : groundY + 46 })
+        .setDepth(4952)
+        .setBlendMode(Phaser.BlendModes.ADD)
+    );
+    flameCone.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.62);
+    flameCone.fillTriangle(-24, 0, 24, 0, 0, 74);
+    flameCone.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.85);
+    flameCone.fillTriangle(-14, 0, 14, 0, 0, 52);
+    flameCone.fillStyle(PALETTE_HEX.PURE_WHITE, 0.9);
+    flameCone.fillTriangle(-6, 0, 6, 0, 0, 28);
+
+    this.tweens.add({
+      targets: flameCone,
+      y: groundY - 6,
+      scaleX: 1.15,
+      scaleY: 0.85,
+      duration: 920,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        if (mechSpr && mechSpr.active && flameCone.active) {
+          flameCone.setPosition(mechSpr.x, mechSpr.y);
+        }
+      },
+      onComplete: () => {
+        if (!flameCone.active) return;
+        this.tweens.add({
+          targets: flameCone,
+          alpha: 0,
+          scaleY: 0.2,
+          duration: 180,
+          onComplete: () => {
+            if (flameCone.active) flameCone.destroy();
+          },
+        });
+      },
+    });
+
+    // 巨機離開後艙門合返並清理物件
+    this.time.delayedCall(1120, () => {
+      if (!this.scene.isActive()) return;
+      if (leftDoor.active) {
+        this.tweens.add({
+          targets: leftDoor,
+          x: launchX - leafW / 2,
+          duration: 280,
+          ease: 'Cubic.easeInOut',
+        });
+      }
+      if (rightDoor.active) {
+        this.tweens.add({
+          targets: rightDoor,
+          x: launchX + leafW / 2,
+          duration: 280,
+          ease: 'Cubic.easeInOut',
+        });
+      }
+      this.time.delayedCall(380, () => {
+        if (leftDoor.active) leftDoor.destroy();
+        if (rightDoor.active) rightDoor.destroy();
+        if (leftBeacon.active) leftBeacon.destroy();
+        if (rightBeacon.active) rightBeacon.destroy();
+      });
+    });
+  }
+
+  private spawnHangarLandingDustRing(launchX: number, groundY: number): void {
+    const ring = this.trackOrigPresentationObject(
+      this.add.graphics({ x: launchX, y: groundY + 1 }).setDepth(4954)
+    );
+    ring.lineStyle(4, PALETTE_HEX.SILVER_MIST, 0.85);
+    ring.strokeEllipse(0, 0, 56, 16);
+    ring.lineStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.65);
+    ring.strokeEllipse(0, 0, 38, 10);
+    ring.setScale(0.45, 0.55);
+    this.tweens.add({
+      targets: ring,
+      scaleX: 2.25,
+      scaleY: 1.55,
+      alpha: 0,
+      duration: 460,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        if (ring.active) ring.destroy();
+      },
+    });
+  }
+
+  /**
+   * 2. 偽裝設施變形出砲（純演出，唔改砲台數值/開火邏輯）：
+   * 戰鬥開始時屋頂面板左右分開、砲台升起＋閃光＋標籤「偽裝解除・砲台展開」；
+   * 戰鬥結束時收返屋頂並清理物件。
+   */
+  private playSurfaceDisguiseTransform(deploying: boolean): void {
+    if (!deploying) {
+      if (!this.surfaceDisguiseActive && this.surfaceDisguiseOverlays.length === 0) return;
+      this.surfaceDisguiseActive = false;
+      for (let i = 0; i < this.turretSprites.length; i += 1) {
+        const entry = this.turretSprites[i];
+        if (!entry || !entry.img.active) continue;
+        this.tweens.killTweensOf(entry.img);
+        const origY = entry.img.getData('origGroundY') as number | undefined;
+        const origScaleY = entry.img.getData('origScaleY') as number | undefined;
+        if (origY !== undefined) entry.img.setY(origY);
+        if (origScaleY !== undefined) entry.img.setScale(entry.img.scaleX, origScaleY);
+      }
+      const overlays = this.surfaceDisguiseOverlays;
+      this.surfaceDisguiseOverlays = [];
+      for (let i = 0; i < overlays.length; i += 1) {
+        const obj = overlays[i];
+        if (!obj || !obj.active) continue;
+        const closedX = obj.getData('closedX') as number | undefined;
+        if (closedX !== undefined && 'x' in obj) {
+          this.tweens.add({
+            targets: obj,
+            x: closedX,
+            alpha: 0,
+            duration: 280,
+            ease: 'Cubic.easeInOut',
+            onComplete: () => {
+              if (obj.active) obj.destroy();
+            },
+          });
+        } else {
+          this.tweens.add({
+            targets: obj,
+            alpha: 0,
+            duration: 240,
+            onComplete: () => {
+              if (obj.active) obj.destroy();
+            },
+          });
+        }
+      }
+      return;
+    }
+
+    this.clearSurfaceDisguiseOverlays();
+    this.surfaceDisguiseActive = true;
+    const groundY = this.getSurfaceGroundY();
+    let labelShown = false;
+
+    const addRoofPanels = (cx: number, roofY: number, withBeacon: boolean): void => {
+      const panelW = 24;
+      const panelH = 8;
+      const leftPanel = this.add
+        .rectangle(cx - panelW / 2, roofY, panelW, panelH, PALETTE_HEX.SLATE_BLUE, 0.96)
+        .setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9)
+        .setDepth(4915);
+      const rightPanel = this.add
+        .rectangle(cx + panelW / 2, roofY, panelW, panelH, PALETTE_HEX.SLATE_BLUE, 0.96)
+        .setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9)
+        .setDepth(4915);
+      leftPanel.setData('closedX', cx - panelW / 2);
+      rightPanel.setData('closedX', cx + panelW / 2);
+      this.surfaceDisguiseOverlays.push(leftPanel, rightPanel);
+
+      this.tweens.add({
+        targets: leftPanel,
+        x: cx - panelW - 14,
+        duration: 300,
+        ease: 'Cubic.easeOut',
+      });
+      this.tweens.add({
+        targets: rightPanel,
+        x: cx + panelW + 14,
+        duration: 300,
+        ease: 'Cubic.easeOut',
+      });
+
+      if (withBeacon) {
+        const beacon = this.add
+          .circle(cx, roofY - 6, 4.5, PALETTE_HEX.CRIMSON_RED, 0.95)
+          .setDepth(4916);
+        this.surfaceDisguiseOverlays.push(beacon);
+        this.tweens.add({
+          targets: beacon,
+          alpha: 0.2,
+          scaleX: 1.4,
+          scaleY: 1.4,
+          duration: 260,
+          yoyo: true,
+          repeat: -1,
+        });
+      }
+    };
+
+    const spawnDeployTag = (x: number, y: number, text: string): void => {
+      const tag = this.trackOrigPresentationObject(
+        this.add
+          .text(x, y, text, {
+            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: PALETTE.GOLD_BRIGHT,
+            backgroundColor: 'rgba(13, 14, 21, 0.88)',
+            padding: { x: 5, y: 2 },
+          })
+          .setOrigin(0.5, 1)
+          .setDepth(9575)
+          .setResolution(2)
+      );
+      this.tweens.add({
+        targets: tag,
+        y: y - 22,
+        alpha: 0,
+        delay: 950,
+        duration: 360,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          if (tag.active) tag.destroy();
+        },
+      });
+    };
+
+    // 1. 地上偽裝設施屋頂開合＋警示燈
+    for (let i = 0; i < this.surfaceFacilityVisuals.length; i += 1) {
+      const fac = this.surfaceFacilityVisuals[i]!;
+      if (fac.constructing || !fac.img.active) continue;
+      addRoofPanels(fac.baseX, fac.groundY - 56, true);
+    }
+
+    // 2. 砲台由屋頂裝甲板升起＋閃光＋「偽裝解除・砲台展開」標籤
+    for (let slot = 0; slot < this.turretSprites.length; slot += 1) {
+      const entry = this.turretSprites[slot];
+      if (!entry || !entry.img.active) continue;
+      const img = entry.img;
+      const origY = (img.getData('origGroundY') as number | undefined) ?? img.y;
+      const origScaleY = (img.getData('origScaleY') as number | undefined) ?? img.scaleY;
+      img.setData('origGroundY', origY);
+      img.setData('origScaleY', origScaleY);
+
+      addRoofPanels(entry.baseX, groundY - 46, false);
+
+      this.tweens.killTweensOf(img);
+      img.setY(origY + 18);
+      img.setScale(img.scaleX, origScaleY * 0.25);
+      this.tweens.add({
+        targets: img,
+        y: origY,
+        scaleY: origScaleY,
+        duration: 360,
+        ease: 'Back.easeOut',
+      });
+
+      const flash = this.trackOrigPresentationObject(
+        this.add
+          .circle(entry.baseX, groundY - 34, 18, PALETTE_HEX.CYBER_CYAN, 0.8)
+          .setBlendMode(Phaser.BlendModes.ADD)
+          .setDepth(4918)
+      );
+      this.tweens.add({
+        targets: flash,
+        scaleX: 2.1,
+        scaleY: 2.1,
+        alpha: 0,
+        duration: 300,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          if (flash.active) flash.destroy();
+        },
+      });
+
+      if (!labelShown) {
+        labelShown = true;
+        spawnDeployTag(entry.baseX, groundY - 76, '⚙ 偽裝解除・砲台展開！');
+      }
+    }
+
+    // 若只有偽裝設施而未建砲台，仍在首座設施上方顯示偽裝警戒標籤
+    if (!labelShown && this.surfaceFacilityVisuals.length > 0) {
+      const first = this.surfaceFacilityVisuals[0]!;
+      spawnDeployTag(first.baseX, groundY - 76, '⚙ 偽裝解除・警戒展開！');
+    }
+  }
+
+  /**
+   * 4. 怪獸破壞城市（純視覺）：建築搖晃＋碎片飛散＋塵煙＋hp<60%冒煙/<30%起火＋摧毀瓦礫倒塌
+   */
+  private playSurfaceStructureHitVisual(
+    key: string,
+    x: number,
+    groundY: number,
+    hpRatio: number,
+    destroyed: boolean
+  ): void {
+    // 建築／砲台受擊搖晃
+    const fac = this.surfaceFacilityVisuals.find((f) => f.key === key);
+    if (fac && fac.img.active) {
+      this.tweens.killTweensOf(fac.img);
+      fac.img.setX(fac.baseX - 4);
+      this.tweens.add({
+        targets: fac.img,
+        x: fac.baseX + 4,
+        duration: 45,
+        yoyo: true,
+        repeat: 2,
+        onComplete: () => {
+          if (fac.img.active) fac.img.setX(fac.baseX);
+        },
+      });
+    } else if (key.startsWith('turret-')) {
+      const tId = Number(key.slice(7));
+      const idx = this.facilitySystem.turrets.findIndex((t) => t.id === tId);
+      const tEntry = idx >= 0 ? this.turretSprites[idx] : null;
+      if (tEntry && tEntry.img.active) {
+        this.tweens.killTweensOf(tEntry.img);
+        tEntry.img.setX(tEntry.baseX - 4);
+        this.tweens.add({
+          targets: tEntry.img,
+          x: tEntry.baseX + 4,
+          duration: 45,
+          yoyo: true,
+          repeat: 2,
+          onComplete: () => {
+            if (tEntry.img.active) tEntry.img.setX(tEntry.baseX);
+          },
+        });
+      }
+    }
+
+    // 碎片飛散（上限 24 塊）
+    const debrisToSpawn = Math.min(destroyed ? 6 : 4, Math.max(0, 24 - this.activeCityDebrisCount));
+    for (let i = 0; i < debrisToSpawn; i += 1) {
+      this.activeCityDebrisCount += 1;
+      const chunk = this.trackOrigPresentationObject(
+        this.add
+          .rectangle(
+            x + (this.rng() - 0.5) * 28,
+            groundY - 22 - this.rng() * 24,
+            4 + Math.round(this.rng() * 4),
+            4 + Math.round(this.rng() * 3),
+            i % 2 === 0 ? PALETTE_HEX.STEEL_GRAY : PALETTE_HEX.ROCK_DARK,
+            0.95
+          )
+          .setDepth(9524)
+      );
+      const dx = (this.rng() - 0.5) * 64;
+      const peakY = chunk.y - 16 - this.rng() * 22;
+      this.tweens.add({
+        targets: chunk,
+        x: chunk.x + dx,
+        y: peakY,
+        angle: (this.rng() - 0.5) * 320,
+        duration: 210,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (!chunk.active) {
+            this.activeCityDebrisCount = Math.max(0, this.activeCityDebrisCount - 1);
+            return;
+          }
+          this.tweens.add({
+            targets: chunk,
+            y: groundY + 2,
+            alpha: 0,
+            duration: 260,
+            ease: 'Quad.easeIn',
+            onComplete: () => {
+              this.activeCityDebrisCount = Math.max(0, this.activeCityDebrisCount - 1);
+              if (chunk.active) chunk.destroy();
+            },
+          });
+        },
+      });
+    }
+
+    // 塵煙（重用物件池，零額外配置）
+    this.spawnHangarLaunchSteam(x, groundY, 2);
+
+    if (!destroyed) {
+      const existing = this.surfaceDamageVisuals.get(key);
+      if (existing) {
+        existing.hpRatio = hpRatio;
+        existing.x = x;
+        existing.y = groundY;
+      } else {
+        this.surfaceDamageVisuals.set(key, {
+          hpRatio,
+          x,
+          y: groundY,
+          smokeAccumMs: 0,
+          fireAccumMs: 0,
+        });
+      }
+    }
+  }
+
+  private playSurfaceStructureCollapseVisual(x: number, groundY: number): void {
+    // 建築倒塌下沉剪影＋瓦礫堆＋焦痕（戰鬥結束清理）
+    const collapseBlock = this.trackOrigPresentationObject(
+      this.add
+        .rectangle(x, groundY - 26, 54, 52, PALETTE_HEX.ROCK_DARK, 0.86)
+        .setStrokeStyle(1.5, PALETTE_HEX.CRIMSON_RED, 0.7)
+        .setDepth(4912)
+    );
+    this.tweens.add({
+      targets: collapseBlock,
+      y: groundY - 4,
+      scaleY: 0.14,
+      alpha: 0,
+      duration: 380,
+      ease: 'Cubic.easeIn',
+      onComplete: () => {
+        if (collapseBlock.active) collapseBlock.destroy();
+      },
+    });
+
+    const rubble = this.add.graphics({ x, y: groundY }).setDepth(3520);
+    // 焦痕底墊
+    rubble.fillStyle(PALETTE_HEX.VOID_BLACK, 0.75);
+    rubble.fillEllipse(0, 1, 66, 12);
+    // 瓦礫堆
+    rubble.fillStyle(PALETTE_HEX.ROCK_DARK, 0.96);
+    rubble.fillTriangle(-28, 2, -10, -16, 8, 2);
+    rubble.fillTriangle(-4, 2, 14, -12, 30, 2);
+    rubble.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.9);
+    rubble.fillRect(-16, -6, 12, 6);
+    rubble.fillRect(6, -5, 10, 5);
+    rubble.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.72);
+    rubble.fillCircle(-4, -5, 3);
+    rubble.fillCircle(10, -4, 2.5);
+    this.surfaceRubbleOverlays.push(rubble);
+  }
+
+  private updateSurfaceCityDamageFx(delta: number): void {
+    if (this.surfaceDamageVisuals.size === 0 || this.particleDensityScale <= 0) return;
+    this.surfaceDamageVisuals.forEach((st) => {
+      if (st.hpRatio >= 0.6) return;
+      st.smokeAccumMs += delta;
+      if (st.smokeAccumMs >= 420) {
+        st.smokeAccumMs = 0;
+        const puff = this.acquirePooledFx('fx-explosion-puff');
+        if (puff) {
+          puff
+            .setPosition(st.x + (this.rng() - 0.5) * 24, st.y - 34)
+            .setDepth(9518)
+            .setScale(0.55)
+            .setTint(0x3a3d4a)
+            .setAlpha(0.65);
+          this.tweens.add({
+            targets: puff,
+            y: puff.y - 26,
+            scaleX: 1.1,
+            scaleY: 1.1,
+            alpha: 0,
+            duration: 620,
+            ease: 'Cubic.easeOut',
+            onComplete: () => this.releasePooledFx(puff),
+          });
+        }
+      }
+      if (st.hpRatio < 0.3) {
+        st.fireAccumMs += delta;
+        if (st.fireAccumMs >= 260) {
+          st.fireAccumMs = 0;
+          const flame = this.acquirePooledFx('fx-spark');
+          if (flame) {
+            flame
+              .setPosition(st.x + (this.rng() - 0.5) * 26, st.y - 22 - this.rng() * 14)
+              .setDepth(9519)
+              .setScale(1.1)
+              .setTint(this.rng() < 0.5 ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.CRIMSON_RED)
+              .setBlendMode(Phaser.BlendModes.ADD)
+              .setAlpha(0.9);
+            this.tweens.add({
+              targets: flame,
+              y: flame.y - 20,
+              scaleX: 0.4,
+              scaleY: 0.4,
+              alpha: 0,
+              duration: 340,
+              ease: 'Cubic.easeOut',
+              onComplete: () => this.releasePooledFx(flame),
+            });
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * 5. 人員逃跑細節：散落文件紙片粒子（上限 14）與房間警報燈紅閃（上限 4）
+   */
+  private spawnFleePaperParticles(x: number, y: number): void {
+    const count = Math.min(3, Math.max(0, 14 - this.activeFleePaperCount));
+    for (let i = 0; i < count; i += 1) {
+      this.activeFleePaperCount += 1;
+      const paper = this.trackOrigPresentationObject(
+        this.add
+          .rectangle(
+            x + (this.rng() - 0.5) * 14,
+            y - 8 - this.rng() * 10,
+            5,
+            6,
+            i % 2 === 0 ? PALETTE_HEX.PURE_WHITE : 0xf2ebd9,
+            0.95
+          )
+          .setStrokeStyle(0.5, PALETTE_HEX.STEEL_GRAY, 0.8)
+          .setDepth(9205)
+      );
+      const driftX = (this.rng() - 0.5) * 34;
+      this.tweens.add({
+        targets: paper,
+        x: paper.x + driftX,
+        y: y + 12,
+        angle: (this.rng() - 0.5) * 240,
+        alpha: 0,
+        duration: 680 + Math.round(this.rng() * 240),
+        ease: 'Sine.easeInOut',
+        onComplete: () => {
+          this.activeFleePaperCount = Math.max(0, this.activeFleePaperCount - 1);
+          if (paper.active) paper.destroy();
+        },
+      });
+    }
+  }
+
+  private triggerRoomAlarmLamp(tx: number, ty: number): void {
+    if (this.activeRoomAlarmCount >= 4) return;
+    const room = this.roomSystem.getRoomAt(tx, ty);
+    const pos = room
+      ? crossTileToWorld(
+          room.tx + (room.width - 1) * 0.5,
+          room.ty,
+          this.mapOriginX,
+          this.mapOriginY
+        )
+      : crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const lampY = pos.y - GAME_CONSTANTS.CROSS_TILE_HEIGHT * 0.5 + 8;
+    this.activeRoomAlarmCount += 1;
+    const glow = this.trackOrigPresentationObject(
+      this.add
+        .circle(pos.x, lampY, 12, PALETTE_HEX.CRIMSON_RED, 0.65)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(4680)
+    );
+    const bulb = this.trackOrigPresentationObject(
+      this.add.circle(pos.x, lampY, 3.5, PALETTE_HEX.GOLD_BRIGHT, 0.95).setDepth(4681)
+    );
+    this.tweens.add({
+      targets: [glow, bulb],
+      alpha: 0.12,
+      duration: 180,
+      yoyo: true,
+      repeat: 5,
+      onComplete: () => {
+        this.activeRoomAlarmCount = Math.max(0, this.activeRoomAlarmCount - 1);
+        if (glow.active) glow.destroy();
+        if (bulb.active) bulb.destroy();
+      },
+    });
+  }
+
+  /**
+   * 6. 合體全屏演出強化：上下黑邊 letterbox＋逐部載具對接特寫條＋巨機剪影顯形再現真身
+   */
+  private showFusionLetterbox(): void {
+    this.hideFusionLetterbox(true);
+    const vw = this.scale.width;
+    const vh = this.scale.height;
+    const barH = Math.min(58, Math.max(40, Math.round(vh * 0.075)));
+
+    this.fusionLetterboxTop = this.add
+      .rectangle(0, -barH, vw, barH, PALETTE_HEX.VOID_BLACK, 0.96)
+      .setOrigin(0, 0)
+      .setScrollFactor(0)
+      .setDepth(9640);
+    this.fusionLetterboxBottom = this.add
+      .rectangle(0, vh, vw, barH, PALETTE_HEX.VOID_BLACK, 0.96)
+      .setOrigin(0, 0)
+      .setScrollFactor(0)
+      .setDepth(9640);
+
+    this.tweens.add({
+      targets: this.fusionLetterboxTop,
+      y: 0,
+      duration: 180,
+      ease: 'Cubic.easeOut',
+    });
+    this.tweens.add({
+      targets: this.fusionLetterboxBottom,
+      y: vh - barH,
+      duration: 180,
+      ease: 'Cubic.easeOut',
+    });
+  }
+
+  private hideFusionLetterbox(immediate: boolean): void {
+    const top = this.fusionLetterboxTop;
+    const bot = this.fusionLetterboxBottom;
+    this.fusionLetterboxTop = null;
+    this.fusionLetterboxBottom = null;
+    if (immediate) {
+      if (top && top.active) {
+        this.tweens.killTweensOf(top);
+        top.destroy();
+      }
+      if (bot && bot.active) {
+        this.tweens.killTweensOf(bot);
+        bot.destroy();
+      }
+      return;
+    }
+    const vh = this.scale.height;
+    if (top && top.active) {
+      this.tweens.killTweensOf(top);
+      this.tweens.add({
+        targets: top,
+        y: -(top.height || 54),
+        duration: 240,
+        ease: 'Cubic.easeIn',
+        onComplete: () => {
+          if (top.active) top.destroy();
+        },
+      });
+    }
+    if (bot && bot.active) {
+      this.tweens.killTweensOf(bot);
+      this.tweens.add({
+        targets: bot,
+        y: vh,
+        duration: 240,
+        ease: 'Cubic.easeIn',
+        onComplete: () => {
+          if (bot.active) bot.destroy();
+        },
+      });
+    }
+  }
+
+  private flashFusionDockingBanner(vSpec: SentaiVehicleSpec, staggerIdx: number): void {
+    const vw = this.scale.width;
+    const y = 78 + staggerIdx * 34;
+    const strip = this.trackOrigPresentationObject(
+      this.add
+        .container(vw * 0.5 - 120, y)
+        .setScrollFactor(0)
+        .setDepth(9648)
+        .setAlpha(0)
+    );
+    const bg = this.add.graphics();
+    const bw = 340;
+    const bh = 28;
+    bg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+    bg.fillRect(-bw / 2, -bh / 2, bw, bh);
+    bg.fillStyle(vSpec.color, 0.95);
+    bg.fillRect(-bw / 2, -bh / 2, 8, bh);
+    bg.lineStyle(1.5, vSpec.color, 0.95);
+    bg.strokeRect(-bw / 2, -bh / 2, bw, bh);
+    const lbl = this.add
+      .text(
+        0,
+        0,
+        `★ 0${vSpec.unitNumber}號機・${vSpec.vehicleName}【${vSpec.partLabel}】對接！`,
+        {
+          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: PALETTE.GOLD_BRIGHT,
+          stroke: PALETTE.VOID_BLACK,
+          strokeThickness: 3,
+        }
+      )
+      .setOrigin(0.5, 0.5)
+      .setResolution(2);
+    strip.add([bg, lbl]);
+
+    this.tweens.add({
+      targets: strip,
+      x: vw * 0.5,
+      alpha: 1,
+      delay: staggerIdx * 90,
+      duration: 120,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        if (!strip.active) return;
+        this.tweens.add({
+          targets: strip,
+          x: vw * 0.5 + 110,
+          alpha: 0,
+          delay: 240,
+          duration: 180,
+          ease: 'Cubic.easeIn',
+          onComplete: () => {
+            if (strip.active) strip.destroy();
+          },
+        });
+      },
+    });
+  }
+
+  private playFusionSilhouetteReveal(
+    mechSpr: Phaser.GameObjects.Sprite | null,
+    x: number,
+    y: number
+  ): void {
+    // 背後耀眼白光背光環
+    const halo = this.trackOrigPresentationObject(
+      this.add
+        .circle(x, y, 74, PALETTE_HEX.PURE_WHITE, 0.9)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(4945)
+        .setScale(0.4)
+    );
+    this.tweens.add({
+      targets: halo,
+      scaleX: 1.55,
+      scaleY: 1.55,
+      alpha: 0,
+      duration: 520,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        if (halo.active) halo.destroy();
+      },
+    });
+
+    if (mechSpr && mechSpr.active) {
+      // 剪影顯形 → 純白閃現 → 還原真身
+      mechSpr.setTintFill(PALETTE_HEX.VOID_BLACK);
+      this.time.delayedCall(220, () => {
+        if (!this.scene.isActive() || !mechSpr.active) return;
+        mechSpr.setTintFill(PALETTE_HEX.PURE_WHITE);
+        this.time.delayedCall(100, () => {
+          if (!this.scene.isActive() || !mechSpr.active) return;
+          mechSpr.clearTint();
+        });
+      });
+    }
+  }
+
+  /**
+   * 7. 尋問俘虜演出（純視覺）：
+   * 房內俘虜坐姿剪影＋單燈光錐搖曳＋對白氣泡輪播情報台詞＋尋問進度條＋結算「情報入手」橫幅
+   */
+  private startInterrogationPresentation(
+    targetRoom: RoomInstance | null,
+    allowFallback: boolean
+  ): boolean {
+    const room =
+      targetRoom ??
+      this.roomSystem.rooms.find(
+        (r) => r.type === 'interrogation' && r.status !== 'constructing'
+      ) ??
+      (allowFallback
+        ? (this.roomSystem.rooms.find((r) => r.type === 'command') ?? this.roomSystem.rooms[0] ?? null)
+        : null);
+
+    let cx: number;
+    let cy: number;
+    let roomW: number;
+    let roomH: number;
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    if (room) {
+      roomW = room.width * tw;
+      roomH = room.height * th;
+      cx = this.mapOriginX + room.tx * tw + roomW * 0.5;
+      cy = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * th + roomH * 0.5;
+    } else if (allowFallback) {
+      roomW = tw * 2;
+      roomH = th;
+      const centerPos = crossTileToWorld(
+        Math.floor(this.mapSystem.width / 2),
+        1,
+        this.mapOriginX,
+        this.mapOriginY
+      );
+      cx = centerPos.x;
+      cy = centerPos.y;
+    } else {
+      return false;
+    }
+
+    this.clearInterrogationPresentation();
+
+    const container = this.add.container(cx, cy).setDepth(4820);
+    this.interrogationOverlay = container;
+
+    // 1. 單燈光錐（掛喺天花，左右輕輕搖曳）
+    const lampPivot = this.add.container(0, -roomH * 0.5 + 4);
+    const cone = this.add.graphics().setBlendMode(Phaser.BlendModes.ADD);
+    cone.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.24);
+    cone.fillTriangle(0, 6, -42, roomH - 8, 42, roomH - 8);
+    cone.fillStyle(PALETTE_HEX.PURE_WHITE, 0.35);
+    cone.fillTriangle(0, 6, -18, roomH - 8, 18, roomH - 8);
+    const fixture = this.add.graphics();
+    fixture.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
+    fixture.fillRect(-1, 0, 2, 6);
+    fixture.fillTriangle(-7, 10, 7, 10, 0, 5);
+    fixture.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+    fixture.fillCircle(0, 10, 3);
+    lampPivot.add([cone, fixture]);
+    lampPivot.setAngle(-8);
+    this.tweens.add({
+      targets: lampPivot,
+      angle: 8,
+      duration: 950,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    // 2. 俘虜坐姿剪影（椅子＋低頭坐姿剪影）
+    const floorOffsetY = roomH * 0.5 - 6;
+    const silhouette = this.add.graphics();
+    // 椅子
+    silhouette.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.95);
+    silhouette.fillRect(-10, floorOffsetY - 14, 20, 3);
+    silhouette.fillRect(-9, floorOffsetY - 12, 3, 12);
+    silhouette.fillRect(6, floorOffsetY - 12, 3, 12);
+    silhouette.fillRect(-10, floorOffsetY - 30, 3, 18);
+    // 坐姿俘虜剪影
+    silhouette.fillStyle(PALETTE_HEX.VOID_BLACK, 0.96);
+    silhouette.fillCircle(1, floorOffsetY - 31, 6.5);
+    silhouette.fillRoundedRect(-6, floorOffsetY - 24, 14, 14, 3);
+    silhouette.fillRect(4, floorOffsetY - 12, 9, 4);
+    silhouette.fillRect(10, floorOffsetY - 10, 3, 10);
+    silhouette.lineStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.55);
+    silhouette.strokeCircle(1, floorOffsetY - 31, 6.5);
+
+    // 3. 尋問進度條
+    const barW = Math.min(104, roomW - 20);
+    const barY = floorOffsetY + 2;
+    const barBg = this.add
+      .rectangle(0, barY, barW, 7, PALETTE_HEX.VOID_BLACK, 0.9)
+      .setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.9);
+    const barFill = this.add
+      .rectangle(-barW * 0.5 + 1, barY, barW - 2, 5, PALETTE_HEX.CYBER_CYAN, 1)
+      .setOrigin(0, 0.5)
+      .setScale(0.02, 1);
+    this.tweens.add({
+      targets: barFill,
+      scaleX: 1,
+      duration: 3900,
+      ease: 'Linear',
+    });
+
+    // 4. 對白氣泡輪播繁中港式情報台詞
+    const bubbleY = -roomH * 0.5 - 12;
+    const bubbleText = this.add
+      .text(0, bubbleY, '「我講！敵軍下一波會由東面嚟！」', {
+        fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: PALETTE.PURE_WHITE,
+        backgroundColor: 'rgba(13, 14, 21, 0.92)',
+        padding: { x: 6, y: 3 },
+      })
+      .setOrigin(0.5, 1)
+      .setResolution(2);
+
+    container.add([lampPivot, silhouette, barBg, barFill, bubbleText]);
+
+    const lines = [
+      '「我講！敵軍下一波會由東面嚟！」',
+      '「佢哋裝甲接縫位最脆，打嗰度就得！」',
+      '「放過我啦！敵基佈防圖我全部講晒！」',
+    ];
+    for (let li = 1; li < lines.length; li += 1) {
+      const t = this.time.delayedCall(li * 1300, () => {
+        if (bubbleText.active) {
+          bubbleText.setText(lines[li]!);
+        }
+      });
+      this.interrogationTimers.push(t);
+    }
+
+    // 5. 結算彈「情報入手」橫幅並清理尋問演出
+    const finishTimer = this.time.delayedCall(3950, () => {
+      if (!this.scene.isActive()) return;
+      audioSystem.playSfx('treasure');
+      const vw = this.scale.width;
+      const intelBanner = this.trackOrigPresentationObject(
+        this.add
+          .container(vw * 0.5, 118)
+          .setScrollFactor(0)
+          .setDepth(9646)
+          .setAlpha(0)
+          .setScale(0.85)
+      );
+      const ibg = this.add.graphics();
+      ibg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.92);
+      ibg.fillRect(-165, -22, 330, 44);
+      ibg.lineStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.98);
+      ibg.strokeRect(-165, -22, 330, 44);
+      const itxt = this.add
+        .text(0, 0, '★ 情報入手！敵軍動向已掌握 ★', {
+          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+          fontSize: '16px',
+          fontStyle: 'bold',
+          color: PALETTE.GOLD_BRIGHT,
+          stroke: PALETTE.VOID_BLACK,
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5, 0.5)
+        .setResolution(2);
+      intelBanner.add([ibg, itxt]);
+      this.tweens.add({
+        targets: intelBanner,
+        alpha: 1,
+        scaleX: 1,
+        scaleY: 1,
+        duration: 160,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          if (!intelBanner.active) return;
+          this.tweens.add({
+            targets: intelBanner,
+            alpha: 0,
+            y: 96,
+            delay: 1150,
+            duration: 280,
+            ease: 'Cubic.easeIn',
+            onComplete: () => {
+              if (intelBanner.active) intelBanner.destroy();
+            },
+          });
+        },
+      });
+      this.clearInterrogationPresentation();
+    });
+    this.interrogationTimers.push(finishTimer);
+    return true;
+  }
+
+  /**
+   * ?qa=1 專用演出驗收入口（零玩法改動，正常玩家完全不掛載）
+   */
+  private triggerOrigPresentationForQa(kind: string): boolean {
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const groundY = this.getSurfaceGroundY();
+    const centerTx = Math.floor(this.mapSystem.width / 2);
+    const entranceX = ox + centerTx * tw;
+
+    if (kind === 'launch') {
+      const hangar = this.roomSystem.rooms.find((r) => r.type === 'hangar');
+      const launchX = hangar ? ox + (hangar.tx + hangar.width / 2) * tw : entranceX;
+      this.focusCameraSmooth(launchX, groundY - 36, 0.95, 'none', 0);
+      this.playHangarLaunchPresentation(launchX, groundY, this.liveHeroMech?.sprite ?? null);
+      this.spawnHangarLaunchSteam(launchX, groundY, 5);
+      this.time.delayedCall(920, () => {
+        if (this.scene.isActive()) this.spawnHangarLandingDustRing(launchX, groundY);
+      });
+      return true;
+    }
+
+    if (kind === 'disguise') {
+      this.focusCameraSmooth(entranceX, groundY - 30, 0.95, 'none', 0);
+      if (this.surfaceFacilityVisuals.length > 0 || this.turretSprites.some((t) => t !== null)) {
+        this.playSurfaceDisguiseTransform(true);
+        if (!this.liveBattleActive) {
+          this.time.delayedCall(2200, () => {
+            if (this.scene.isActive() && !this.liveBattleActive) {
+              this.playSurfaceDisguiseTransform(false);
+            }
+          });
+        }
+      } else {
+        // 無地上設施時亦於地表中央顯示純視覺示範屋頂開合＋展開標籤（唔改 facilitySystem）
+        const demoX = entranceX + tw * 2;
+        const leftP = this.trackOrigPresentationObject(
+          this.add
+            .rectangle(demoX - 14, groundY - 42, 26, 8, PALETTE_HEX.SLATE_BLUE, 0.96)
+            .setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.95)
+            .setDepth(4915)
+        );
+        const rightP = this.trackOrigPresentationObject(
+          this.add
+            .rectangle(demoX + 14, groundY - 42, 26, 8, PALETTE_HEX.SLATE_BLUE, 0.96)
+            .setStrokeStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.95)
+            .setDepth(4915)
+        );
+        const tag = this.trackOrigPresentationObject(
+          this.add
+            .text(demoX, groundY - 68, '⚙ 偽裝解除・砲台展開！', {
+              fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+              fontSize: '11px',
+              fontStyle: 'bold',
+              color: PALETTE.GOLD_BRIGHT,
+              backgroundColor: 'rgba(13, 14, 21, 0.9)',
+              padding: { x: 5, y: 2 },
+            })
+            .setOrigin(0.5, 1)
+            .setDepth(9575)
+            .setResolution(2)
+        );
+        this.tweens.add({ targets: leftP, x: demoX - 36, duration: 300, ease: 'Cubic.easeOut' });
+        this.tweens.add({ targets: rightP, x: demoX + 36, duration: 300, ease: 'Cubic.easeOut' });
+        this.time.delayedCall(1500, () => {
+          if (leftP.active) leftP.destroy();
+          if (rightP.active) rightP.destroy();
+          if (tag.active) tag.destroy();
+        });
+      }
+      return true;
+    }
+
+    if (kind === 'cutin') {
+      this.game.events.emit('special:closeup', {
+        unitId: 'hero_h01',
+        unitName: '蒼穹劍俠',
+        specialName: '蒼穹烈焰斬',
+        accentColor: PALETTE_HEX.GOLD_BRIGHT,
+        durationMs: 1200,
+      });
+      return true;
+    }
+
+    if (kind === 'city') {
+      const targetFac = this.surfaceFacilityVisuals[0];
+      const cx = targetFac ? targetFac.baseX : entranceX - tw * 2;
+      const key = targetFac ? targetFac.key : 'qa-city-demo';
+      this.focusCameraSmooth(cx, groundY - 24, 1.0, 'none', 0);
+      this.playSurfaceStructureHitVisual(key, cx, groundY, 0.25, false);
+      this.spawnSurfaceExplosion(cx, groundY - 24, true);
+      this.time.delayedCall(650, () => {
+        if (!this.scene.isActive()) return;
+        this.surfaceDamageVisuals.delete(key);
+        this.playSurfaceStructureCollapseVisual(cx, groundY);
+        this.time.delayedCall(2200, () => {
+          if (this.scene.isActive() && !this.liveBattleActive) {
+            this.clearSurfaceRubbleOverlays();
+          }
+        });
+      });
+      return true;
+    }
+
+    if (kind === 'flee') {
+      const b1Center = crossTileToWorld(centerTx, 1, ox, this.mapOriginY);
+      const civilian = this.ambientStaff.find((a) => a.behavior === 'flee' && a.sprite.visible);
+      const soldier = this.ambientStaff.find((a) => a.behavior === 'engage' && a.sprite.visible);
+      const fxX = civilian ? civilian.sprite.x : b1Center.x - 36;
+      const fxY = civilian ? civilian.sprite.y : b1Center.y + 18;
+      const sX = soldier ? soldier.sprite.x : b1Center.x + 36;
+      const sY = soldier ? soldier.sprite.y : b1Center.y + 18;
+      this.focusCameraSmooth((fxX + sX) * 0.5, fxY - 12, 1.08, 'none', 0);
+      this.spawnStaffStatusIcon(fxX, fxY, 'flee');
+      this.spawnStaffStatusIcon(sX, sY, 'engage');
+      this.triggerRoomAlarmLamp(centerTx, 1);
+      return true;
+    }
+
+    if (kind === 'fusion') {
+      const spec = SENTAI_FUSION_CONFIG[this.faction];
+      this.focusCameraSmooth(entranceX, groundY - 48, 0.92, 'none', 0);
+      this.showFusionLetterbox();
+      spec.vehicles.slice(0, 3).forEach((v, idx) => {
+        this.flashFusionDockingBanner(v, idx);
+      });
+      this.time.delayedCall(650, () => {
+        if (!this.scene.isActive()) return;
+        this.playFusionSilhouetteReveal(this.liveHeroMech?.sprite ?? null, entranceX, groundY - 64);
+        this.game.events.emit('combo:cutin', {
+          title: `五機合體！${spec.mechName}`,
+          subtitle: `${spec.teamName} // 必殺：${spec.finisherName}`,
+          kind: 'sentai_fusion',
+          colors: [spec.auraColors[0], spec.auraColors[2]],
+        } satisfies ComboCutinPayload);
+      });
+      this.time.delayedCall(1550, () => {
+        if (this.scene.isActive()) {
+          this.hideFusionLetterbox(false);
+        }
+      });
+      return true;
+    }
+
+    if (kind === 'interrogate') {
+      const interRoom =
+        this.roomSystem.rooms.find((r) => r.type === 'interrogation') ??
+        this.roomSystem.rooms.find((r) => r.type === 'command') ??
+        null;
+      const focusPos = interRoom
+        ? crossTileToWorld(
+            interRoom.tx + Math.floor(interRoom.width / 2),
+            interRoom.ty,
+            ox,
+            this.mapOriginY
+          )
+        : crossTileToWorld(centerTx, 1, ox, this.mapOriginY);
+      this.focusCameraSmooth(focusPos.x, focusPos.y, 1.08, 'none', 0);
+      return this.startInterrogationPresentation(interRoom, true);
+    }
+
+    return false;
   }
 }
