@@ -174,6 +174,44 @@ export function getGiantMonsterSheetFrame(unitId: string): number | undefined {
 }
 
 /**
+ * 巨大機器人／巨大怪獸專屬 6 格步行精靈表（1536x256, 6x 256x256，腳貼底）
+ * - 巨機（giant_g01 / giant_g03 / giant_g04）面向右（defaultFacesLeft: false）
+ * - 巨獸（monster_m02）面向左（defaultFacesLeft: true）
+ */
+export interface GiantWalkAnimSpec {
+  readonly sheetKey: string;
+  readonly animKey: string;
+  readonly defaultFacesLeft: boolean;
+}
+
+export const GIANT_WALK_ANIM_SPECS: Readonly<Record<string, GiantWalkAnimSpec>> = {
+  giant_g01: {
+    sheetKey: 'giant-g01-walk-sheet',
+    animKey: 'giant-g01-walk',
+    defaultFacesLeft: false,
+  },
+  giant_g03: {
+    sheetKey: 'giant-g03-walk-sheet',
+    animKey: 'giant-g03-walk',
+    defaultFacesLeft: false,
+  },
+  giant_g04: {
+    sheetKey: 'giant-g04-walk-sheet',
+    animKey: 'giant-g04-walk',
+    defaultFacesLeft: false,
+  },
+  monster_m02: {
+    sheetKey: 'monster-m02-walk-sheet',
+    animKey: 'monster-m02-walk',
+    defaultFacesLeft: true,
+  },
+};
+
+export function getGiantWalkAnimSpec(unitId: string): GiantWalkAnimSpec | undefined {
+  return GIANT_WALK_ANIM_SPECS[unitId];
+}
+
+/**
  * 透過 column alpha 投影搵出相鄰角色之間最疏嘅切位，並將跨原格線被切半嘅角色殘片無縫拼返、
  * 過濾細微雜點、等比貼合單格尺寸、水平置中且腳貼底重構為乾淨 spritesheet。
  * 若 Canvas／像素讀取不可用則安全略過，呼叫端透過 resolve*SheetKey 自動 fallback 至原 sheet。

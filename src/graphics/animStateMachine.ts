@@ -372,7 +372,8 @@ export function evaluateAnimStateMachine(
   isStationary: boolean,
   qualityTier: AnimQualityTier,
   out: AnimPoseOutput,
-  isVehicle = false
+  isVehicle = false,
+  hasWalkFrames = false
 ): void {
   const profile = WEIGHT_PROFILES[machine.weightClass];
   const dt = (deltaMs > 50 ? 50 : deltaMs) * 0.001;
@@ -701,7 +702,7 @@ export function evaluateAnimStateMachine(
   let walkShadowScale = 0;
   let walkShadowScaleMultX = 1;
 
-  if (walkBlend > 0.01) {
+  if (walkBlend > 0.01 && !hasWalkFrames) {
     const strideSin = Math.sin(walkPhase); // 左右腳平滑交替 (+1 / -1)
     const plantWave = 0.5 + 0.5 * Math.cos(walkPhase * 2); // 0..1，落腳瞬間達 1
     const plantHeavy = plantWave * plantWave; // 沉重著地壓縮曲線（C1 連續）

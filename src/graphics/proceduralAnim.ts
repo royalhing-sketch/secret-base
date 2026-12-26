@@ -72,6 +72,7 @@ export interface ProceduralMotionState {
   isFlying: boolean;
   isVehicle: boolean;
   isStationary: boolean;
+  hasWalkFrames: boolean;
   locomotionMode: LocomotionMode;
   trailAccumMs: number;
   trailColor: number;
@@ -98,6 +99,7 @@ export function createProceduralMotionState(
     isFlying?: boolean;
     isVehicle?: boolean;
     isStationary?: boolean;
+    hasWalkFrames?: boolean;
     weightClass?: WeightClass;
     locomotionMode?: LocomotionMode;
     trailColor?: number;
@@ -152,6 +154,7 @@ export function createProceduralMotionState(
     isFlying,
     isVehicle,
     isStationary: Boolean(opts.isStationary),
+    hasWalkFrames: Boolean(opts.hasWalkFrames),
     locomotionMode,
     trailAccumMs: 0,
     trailColor: opts.trailColor ?? PALETTE_HEX.CYBER_CYAN,
@@ -464,7 +467,8 @@ export function stepProceduralMotion(
     state.isStationary,
     qualityTier,
     SCRATCH_POSE,
-    state.isVehicle
+    state.isVehicle,
+    state.hasWalkFrames
   );
 
   // 全參數幀率無關指數平滑插值：確保所有狀態轉換（idle/walk/attack/block/hurt/special/death）零跳變

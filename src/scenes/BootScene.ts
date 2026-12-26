@@ -99,7 +99,7 @@ export class BootScene extends Phaser.Scene {
     });
     // Stage 1A 地面背景／裝飾／敵方步兵像素素材
     this.load.image('bg-sky-mountain-city', './assets/background/bg-sky-mountain-city.png');
-    // Segment 3 日景晴空遠景與地表草皮／表土過渡條
+    // 城市地面全景（2592x340 鏡像無縫日景城市與遠山）與地表草皮／表土過渡條（1024x72）
     this.load.image('bg-sky-daylight', './assets/background/bg-sky-daylight.png');
     this.load.image('tile-surface-ground', './assets/tiles/tile-surface-ground.png');
     // Segment 4 地底結構件（走廊／樓梯／電梯／格納庫發射井）與深沉低噪地質磚
@@ -111,7 +111,7 @@ export class BootScene extends Phaser.Scene {
     this.load.image('tile-art-hard-dark', './assets/tiles/tile-soil-hard-dark.png');
     this.load.image('tile-art-rock-dark', './assets/tiles/tile-rock-dark.png');
     this.load.image('tile-art-bedrock-dark', './assets/tiles/tile-bedrock-dark.png');
-    // Segment 4B：細節化暗地層地質磚（216x216）與地下裝飾精靈表（1152x144, 8x 144x144）
+    // Segment 4B：四層細節化地層地質磚（軟土／硬土／岩石／剛石，各 216x216）與地下裝飾精靈表（1152x144, 8x 144x144）
     this.load.image('tile-art-soft-rich', './assets/tiles/tile-soil-soft-rich.png');
     this.load.image('tile-art-hard-rich', './assets/tiles/tile-soil-hard-rich.png');
     this.load.image('tile-art-rock-rich', './assets/tiles/tile-rock-rich.png');
@@ -169,6 +169,23 @@ export class BootScene extends Phaser.Scene {
       frameHeight: 256,
     });
     this.load.spritesheet('giant-monsters-sheet', './assets/sprites/giant-monsters-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    // GIANT WALK CYCLES：6 格步行精靈表（1536x256, 6x 256x256，腳貼底；巨機面向右、怪獸面向左）
+    this.load.spritesheet('giant-g01-walk-sheet', './assets/sprites/giant-g01-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('giant-g04-walk-sheet', './assets/sprites/giant-g04-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('giant-g03-walk-sheet', './assets/sprites/giant-g03-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m02-walk-sheet', './assets/sprites/monster-m02-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
     });
@@ -239,6 +256,10 @@ export class BootScene extends Phaser.Scene {
       'roster-r1-villains-sheet',
       'giant-robots-sheet',
       'giant-monsters-sheet',
+      'giant-g01-walk-sheet',
+      'giant-g04-walk-sheet',
+      'giant-g03-walk-sheet',
+      'monster-m02-walk-sheet',
     ]) {
       if (this.textures.exists(key)) {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -435,6 +456,22 @@ export class BootScene extends Phaser.Scene {
         frameRate: 14,
         repeat: 0,
       });
+    }
+    // 巨大機器人／巨大怪獸 6 幀步行循環動畫（7fps）
+    for (const [sheetKey, animKey] of [
+      ['giant-g01-walk-sheet', 'giant-g01-walk'],
+      ['giant-g04-walk-sheet', 'giant-g04-walk'],
+      ['giant-g03-walk-sheet', 'giant-g03-walk'],
+      ['monster-m02-walk-sheet', 'monster-m02-walk'],
+    ] as const) {
+      if (this.textures.exists(sheetKey) && !this.anims.exists(animKey)) {
+        this.anims.create({
+          key: animKey,
+          frames: this.anims.generateFrameNumbers(sheetKey, { start: 0, end: 5 }),
+          frameRate: 7,
+          repeat: -1,
+        });
+      }
     }
     // 地下剖面圖地質圖塊（40x28 正交矩形）
     this.createCrossGeologyTile('tile-soft', PALETTE_HEX.EARTH_MID, PALETTE_HEX.EARTH_DARK, PALETTE_HEX.EARTH_LIGHT);
@@ -845,7 +882,7 @@ export class BootScene extends Phaser.Scene {
   }
 
   /**
-   * Segment 4B：為 216x216 細節化地質磚建立 3×3（72x72）子影格供相鄰格子無縫平鋪，
+   * Segment 4B：為四層 216x216 地層地質磚（軟土／硬土／岩石／剛石）建立 3×3（72x72）子影格供相鄰格子無縫平鋪，
    * 並裁去 underground-props-sheet 第 6 格（石板）頂緣微小雜點。
    */
   private registerSegment4BGeologySubFrames(): void {
