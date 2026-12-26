@@ -92,7 +92,7 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 64,
       frameHeight: 64,
     });
-    // LIVELY BASE：8 格多樣化基地人員精靈表（1024x128, 8x 128x128）
+    // LIVELY BASE：8 職種 × 6 幀步行基地人員精靈表（768x1024, 6欄x8行, 每格 128x128，面向右）
     this.load.spritesheet('staff-variety-sheet', './assets/sprites/staff-variety-sheet.png', {
       frameWidth: 128,
       frameHeight: 128,
@@ -155,6 +155,21 @@ export class BootScene extends Phaser.Scene {
     this.load.image('portrait-operator-evil', './assets/portraits/portrait-operator-evil.png');
     // ROSTER R1：原創正派英雄 5 格精靈表（960x192, 5x 192x192 面向右）
     this.load.spritesheet('roster-r1-heroes-sheet', './assets/sprites/roster-r1-heroes-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h01（鋼爪浪人）6×6 動作精靈表（1152x1152, 192x192，面向右：行0步行6幀/行1拳擊4幀/行2爪擊4幀/行3擋格3幀/行4受傷3幀/行5必殺4幀）
+    this.load.spritesheet('hero-h01-action-sheet', './assets/sprites/hero-h01-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h02（赤金裝甲）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h02-action-sheet', './assets/sprites/hero-h02-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h04（翠嶽巨人）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h04-action-sheet', './assets/sprites/hero-h04-action-sheet.png', {
       frameWidth: 192,
       frameHeight: 192,
     });
@@ -308,6 +323,9 @@ export class BootScene extends Phaser.Scene {
       'portrait-operator-justice',
       'portrait-operator-evil',
       'roster-r1-heroes-sheet',
+      'hero-h01-action-sheet',
+      'hero-h02-action-sheet',
+      'hero-h04-action-sheet',
       'roster-r1-villains-sheet',
       'giant-robots-sheet',
       'giant-monsters-sheet',
@@ -409,6 +427,66 @@ export class BootScene extends Phaser.Scene {
           frameRate: 2.4,
           repeat: -1,
         });
+      }
+    }
+
+    // 註冊新版 staff-variety-sheet（768x1024, 6欄x8行, 128x128）8 職種 6 幀步行動畫
+    if (
+      this.textures.exists('staff-variety-sheet') &&
+      this.textures.get('staff-variety-sheet').frameTotal > 48
+    ) {
+      const staffVarietyRoles = [
+        'clerk_woman',
+        'clerk_man',
+        'medic',
+        'engineer',
+        'cook',
+        'janitor',
+        'soldier_man',
+        'soldier_woman',
+      ] as const;
+      for (let row = 0; row < staffVarietyRoles.length; row += 1) {
+        const role = staffVarietyRoles[row]!;
+        const animKey = `staff-variety-${role}-walk`;
+        if (!this.anims.exists(animKey)) {
+          this.anims.create({
+            key: animKey,
+            frames: this.anims.generateFrameNumbers('staff-variety-sheet', {
+              start: row * 6,
+              end: row * 6 + 5,
+            }),
+            frameRate: 8,
+            repeat: -1,
+          });
+        }
+      }
+    }
+
+    // 註冊 hero_h01 / hero_h02 / hero_h04 6×6 動作精靈表動畫（192x192，面向右）
+    for (const prefix of ['hero-h01', 'hero-h02', 'hero-h04'] as const) {
+      const sheetKey = `${prefix}-action-sheet`;
+      if (this.textures.exists(sheetKey) && this.textures.get(sheetKey).frameTotal > 33) {
+        const heroAnims = [
+          { key: `${prefix}-walk`, start: 0, end: 5, frameRate: 10, repeat: -1 },
+          { key: `${prefix}-attack-punch`, start: 6, end: 9, frameRate: 12, repeat: 0 },
+          { key: `${prefix}-attack-claw`, start: 12, end: 15, frameRate: 12, repeat: 0 },
+          { key: `${prefix}-block`, start: 18, end: 20, frameRate: 10, repeat: 0 },
+          { key: `${prefix}-hurt`, start: 24, end: 26, frameRate: 10, repeat: 0 },
+          { key: `${prefix}-special`, start: 30, end: 33, frameRate: 11, repeat: 0 },
+        ] as const;
+        for (const spec of heroAnims) {
+          if (!this.anims.exists(spec.key)) {
+            this.anims.create({
+              key: spec.key,
+              frames: this.anims.generateFrameNumbers(sheetKey, {
+                start: spec.start,
+                end: spec.end,
+              }),
+              frameRate: spec.frameRate,
+              repeat: spec.repeat,
+            });
+          }
+        }
       }
     }
 

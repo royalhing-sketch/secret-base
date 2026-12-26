@@ -57,6 +57,73 @@ interface CharacterVisualSpec {
 }
 
 /**
+ * hero_h01（鋼爪浪人）6×6 動作精靈表（public/assets/sprites/hero-h01-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H01_ACTION_SHEET_KEY = 'hero-h01-action-sheet';
+
+export const HERO_H01_ANIMS = {
+  walk: 'hero-h01-walk',
+  attackPunch: 'hero-h01-attack-punch',
+  attackClaw: 'hero-h01-attack-claw',
+  block: 'hero-h01-block',
+  hurt: 'hero-h01-hurt',
+  special: 'hero-h01-special',
+} as const;
+
+/**
+ * hero_h02（赤金裝甲）6×6 動作精靈表（public/assets/sprites/hero-h02-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H02_ACTION_SHEET_KEY = 'hero-h02-action-sheet';
+
+export const HERO_H02_ANIMS = {
+  walk: 'hero-h02-walk',
+  attackPunch: 'hero-h02-attack-punch',
+  attackClaw: 'hero-h02-attack-claw',
+  block: 'hero-h02-block',
+  hurt: 'hero-h02-hurt',
+  special: 'hero-h02-special',
+} as const;
+
+/**
+ * hero_h04（翠嶽巨人）6×6 動作精靈表（public/assets/sprites/hero-h04-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H04_ACTION_SHEET_KEY = 'hero-h04-action-sheet';
+
+export const HERO_H04_ANIMS = {
+  walk: 'hero-h04-walk',
+  attackPunch: 'hero-h04-attack-punch',
+  attackClaw: 'hero-h04-attack-claw',
+  block: 'hero-h04-block',
+  hurt: 'hero-h04-hurt',
+  special: 'hero-h04-special',
+} as const;
+
+export interface HeroActionAnimSpec {
+  readonly sheetKey: string;
+  readonly anims: {
+    readonly walk: string;
+    readonly attackPunch: string;
+    readonly attackClaw: string;
+    readonly block: string;
+    readonly hurt: string;
+    readonly special: string;
+  };
+}
+
+export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>> = {
+  hero_h01: { sheetKey: HERO_H01_ACTION_SHEET_KEY, anims: HERO_H01_ANIMS },
+  hero_wolverine: { sheetKey: HERO_H01_ACTION_SHEET_KEY, anims: HERO_H01_ANIMS },
+  hero_h02: { sheetKey: HERO_H02_ACTION_SHEET_KEY, anims: HERO_H02_ANIMS },
+  hero_iron_man: { sheetKey: HERO_H02_ACTION_SHEET_KEY, anims: HERO_H02_ANIMS },
+  hero_h04: { sheetKey: HERO_H04_ACTION_SHEET_KEY, anims: HERO_H04_ANIMS },
+  hero_hulk: { sheetKey: HERO_H04_ACTION_SHEET_KEY, anims: HERO_H04_ANIMS },
+};
+
+export function getHeroActionAnimSpec(unitId: string): HeroActionAnimSpec | undefined {
+  return HERO_ACTION_ANIM_SPECS[unitId];
+}
+
+/**
  * R1 原創正派英雄精靈表鍵名與影格索引（public/assets/sprites/roster-r1-heroes-sheet.png, 960x192, 5x 192x192 面向右）
  */
 export const R1_HEROES_SHEET_KEY = 'roster-r1-heroes-sheet';
@@ -660,11 +727,11 @@ export function resolveGiantMonstersSheetKey(textures: Phaser.Textures.TextureMa
 }
 
 /**
- * LIVELY BASE：基地多樣化人員精靈表（public/assets/sprites/staff-variety-sheet.png, 1024x128, 8x 128x128）
- * 0 clerk woman tablet, 1 clerk man documents, 2 medic nurse, 3 engineer wrench,
- * 4 cook tray, 5 janitor mop, 6 soldier rifle, 7 soldier woman rifle
+ * LIVELY BASE：基地多樣化人員精靈表（public/assets/sprites/staff-variety-sheet.png, 768x1024, 6欄x8行, 128x128 面向右）
+ * 行 0 clerk woman, 1 clerk man, 2 medic, 3 engineer, 4 cook, 5 janitor, 6 soldier man, 7 soldier woman；每行 6 幀步行
  */
 export const STAFF_VARIETY_SHEET_KEY = 'staff-variety-sheet';
+export const STAFF_VARIETY_COLS = 6;
 
 export type StaffVarietyRole =
   | 'clerk_woman'
@@ -690,6 +757,15 @@ export const STAFF_VARIETY_FRAME: Readonly<Record<StaffVarietyRole, number>> = {
   soldier_man: 6,
   soldier_woman: 7,
 };
+
+export function getStaffVarietyWalkAnimKey(role: StaffVarietyRole): string {
+  return `staff-variety-${role}-walk`;
+}
+
+export function isStaffVarietyAnimatedSheet(textures: Phaser.Textures.TextureManager): boolean {
+  if (!textures.exists(STAFF_VARIETY_SHEET_KEY)) return false;
+  return textures.get(STAFF_VARIETY_SHEET_KEY).frameTotal > 48;
+}
 
 export const STAFF_VARIETY_FALLBACK_KEY: Readonly<Record<StaffVarietyRole, LegacyStaffRoleKey>> = {
   clerk_woman: 'staff-scientist',
@@ -722,7 +798,8 @@ export interface ResolvedStaffSpriteVisual {
 }
 
 /**
- * 解析基地人員貼圖：優先使用 staff-variety-sheet，缺少時自動 fallback 至既有 staff-*-sheet 或程式像素精靈。
+ * 解析基地人員貼圖：優先使用 staff-variety-sheet（支援新版 6x8 步行表與舊版單行 fallback），
+ * 缺少時自動 fallback 至既有 staff-*-sheet 或程式像素精靈。
  */
 export function resolveStaffSpriteVisual(
   textures: Phaser.Textures.TextureManager,
@@ -730,9 +807,11 @@ export function resolveStaffSpriteVisual(
 ): ResolvedStaffSpriteVisual {
   const legacyRole = getStaffFallbackLegacyRole(role);
   if (isStaffVarietyRole(role) && textures.exists(STAFF_VARIETY_SHEET_KEY)) {
+    const row = STAFF_VARIETY_FRAME[role];
+    const animated = isStaffVarietyAnimatedSheet(textures);
     return {
       textureKey: STAFF_VARIETY_SHEET_KEY,
-      frame: STAFF_VARIETY_FRAME[role],
+      frame: animated ? row * STAFF_VARIETY_COLS : row,
       isVarietySheet: true,
       legacyRole,
       useLegacyAiSheet: false,
