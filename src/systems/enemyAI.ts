@@ -35,6 +35,21 @@ export interface EnemyBaseFacility {
   unlockDevPoints: number;
 }
 
+export type EnemyResourceTier = 'depleted' | 'tight' | 'steady' | 'abundant' | 'full';
+
+export interface EnemyResourceStage {
+  tier: EnemyResourceTier;
+  label: string;
+  bar: string;
+  ratio: number;
+}
+
+export const ENEMY_UNIT_COSTS = {
+  infantry: 120,
+  villain: 420,
+  giant: 1100,
+} as const;
+
 export interface EnemyBaseMirrorState {
   developmentPoints: number;
   developmentLevel: number;
@@ -50,6 +65,12 @@ export interface EnemyBaseMirrorState {
   lastMilestoneLevel: number;
   hoursElapsed: number;
   facilitiesDestroyedTotal: number;
+  /** Additive SaveDataV1 fields: 敵方出兵軍費資源池 */
+  warFunds?: number;
+  warFundsCap?: number;
+  warFundsRatePerHour?: number;
+  lastWaveSpent?: number;
+  lastWaveDowngraded?: boolean;
 }
 
 export interface EnemyDevelopmentTickResult {
@@ -266,8 +287,13 @@ export class EnemyAISystem {
       lastMilestoneLevel: startLevel,
       hoursElapsed: 0,
       facilitiesDestroyedTotal: 0,
+      warFunds: 800 + (mission.id - 1) * 300,
+      warFundsCap: 2600 + (mission.id - 1) * 450,
+      warFundsRatePerHour: 62,
+      lastWaveSpent: 0,
+      lastWaveDowngraded: false,
     };
-    this.recomputeMirrorDerivedStats(mirror);
+    this.recomputeMirrorDerivedStats(mirror, mission.id);
     return mirror;
   }
 
@@ -309,11 +335,14 @@ export class EnemyAISystem {
     this.recomputeMirrorDerivedStats(this.ensureMirrorBase());
   }
 
-  private recomputeMirrorDerivedStats(mirror: EnemyBaseMirrorState): void {
+  private recomputeMirrorDerivedStats(mirror: EnemyBaseMirrorState, missionId?: number): void {
+    const mission = missionId !== undefined ? getMissionById(missionId) : this.getMission();
     const intact = mirror.facilities.filter((f) => f.built && !f.destroyed);
     mirror.roomsBuilt = intact.length;
     const hasPower = intact.some((f) => f.type === 'power');
     const hasCommand = intact.some((f) => f.type === 'command');
+    const hasFactory = intact.some((f) => f.type === 'factory');
+    const hasHangar = intact.some((f) => f.type === 'hangar');
     mirror.powerOutput =
       (hasPower ? 120 : 30) +
       (hasCommand ? 40 : 0) +
@@ -323,6 +352,29 @@ export class EnemyAISystem {
     mirror.threatTier = computeThreatTier(mirror.developmentLevel);
     mirror.researchProgress = Math.max(0, Math.min(100, mirror.researchProgress));
     mirror.researchLevel = Math.min(5, Math.floor(mirror.researchProgress / 20));
+
+    const cap = 2600 + (mission.id - 1) * 450;
+    mirror.warFundsCap = cap;
+    if (typeof mirror.warFunds !== 'number' || !Number.isFinite(mirror.warFunds)) {
+      mirror.warFunds = Math.min(cap, 800 + (mission.id - 1) * 300);
+    } else {
+      mirror.warFunds = Math.max(0, Math.min(cap, Math.round(mirror.warFunds)));
+    }
+    const powerFactor = hasPower ? 1 : 0.45;
+    const commandFactor = hasCommand ? 1 : 0.65;
+    const missionFactor = 1 + (mission.id - 1) * 0.12;
+    const rawRate =
+      (42 + mirror.roomsBuilt * 10 + (hasFactory ? 38 : 0) + (hasHangar ? 18 : 0)) *
+      powerFactor *
+      commandFactor *
+      missionFactor;
+    mirror.warFundsRatePerHour = Math.round(rawRate * 10) / 10;
+    if (typeof mirror.lastWaveSpent !== 'number' || !Number.isFinite(mirror.lastWaveSpent)) {
+      mirror.lastWaveSpent = 0;
+    }
+    if (typeof mirror.lastWaveDowngraded !== 'boolean') {
+      mirror.lastWaveDowngraded = false;
+    }
   }
 
   /**
@@ -365,9 +417,16 @@ export class EnemyAISystem {
       mirror.developmentPoints + deltaGameHours * effectiveRate
     );
 
-    // 敵方資金與挖掘深度同步成長
+    // 敵方資金、軍費池與挖掘深度同步成長
+    this.recomputeMirrorDerivedStats(mirror);
     const fundsPerHour = (95 + mirror.roomsBuilt * 28 + (intactFactory ? 65 : 0)) * powerFactor;
     mirror.funds = Math.min(999999, Math.round(mirror.funds + deltaGameHours * fundsPerHour));
+    const warCap = mirror.warFundsCap ?? 2600 + (mission.id - 1) * 450;
+    const warRate = mirror.warFundsRatePerHour ?? 60;
+    mirror.warFunds = Math.min(
+      warCap,
+      Math.round((mirror.warFunds ?? 800) + deltaGameHours * warRate)
+    );
     mirror.excavatedTiles = Math.min(
       180,
       Math.max(mirror.excavatedTiles, Math.round(10 + mirror.developmentPoints * 1.4))
@@ -473,7 +532,7 @@ export class EnemyAISystem {
       extraTroopers: (lv >= 2 ? 1 : 0) + (lv >= 4 || hasBarracks ? 1 : 0),
       extraVillains: (lv >= 3 ? 1 : 0) + (lv >= 5 ? 1 : 0),
       unlockVillainEarly: lv >= 2,
-      unlockGiantMonsterEarly: lv >= 3 || (hasHangar && lv >= 2),
+      unlockGiantMonsterEarly: lv >= 3 || (hasHangar && lv >= 3),
       giantMonsterHpBonus: (lv - 1) * 65 + (hasHangar ? 45 : 0),
       giantMonsterAtkBonus: (lv - 1) * 7 + (hasHangar ? 5 : 0),
     };
@@ -520,6 +579,17 @@ export class EnemyAISystem {
       mirror.funds = Math.max(0, mirror.funds - 2500);
     }
 
+    // 摧毀敵設施同步重創敵方出兵軍費儲備與累積速度
+    const warPenalty =
+      fac.type === 'factory'
+        ? 700
+        : fac.type === 'command'
+          ? 650
+          : fac.type === 'power'
+            ? 550
+            : 300;
+    mirror.warFunds = Math.max(0, Math.round((mirror.warFunds ?? 0) - warPenalty));
+
     this.state.enemyBaseHp = Math.max(10, this.state.enemyBaseHp - 10);
     this.recomputeMirrorDerivedStats(mirror);
 
@@ -527,8 +597,83 @@ export class EnemyAISystem {
       destroyed: true,
       facility: fac,
       devReduced,
-      message: `💥 摧毀敵方【${fac.name}】！敵基地開發度 -${devReduced}%（降至 Lv.${mirror.developmentLevel}）！`,
+      message: `💥 摧毀敵方【${fac.name}】！敵基地開發度 -${devReduced}%（降至 Lv.${mirror.developmentLevel}），敵軍儲備大減！`,
     };
+  }
+
+  public getWarFunds(): number {
+    const mirror = this.ensureMirrorBase();
+    this.recomputeMirrorDerivedStats(mirror);
+    return mirror.warFunds ?? 0;
+  }
+
+  public getEnemyResourceStage(): EnemyResourceStage {
+    const mirror = this.ensureMirrorBase();
+    this.recomputeMirrorDerivedStats(mirror);
+    const warFunds = mirror.warFunds ?? 0;
+    const cap = Math.max(1, mirror.warFundsCap ?? 2600);
+    const ratio = Math.max(0, Math.min(1, warFunds / cap));
+    if (ratio < 0.2) {
+      return { tier: 'depleted', label: '枯竭', bar: '[█░░░░]', ratio };
+    }
+    if (ratio < 0.45) {
+      return { tier: 'tight', label: '緊張', bar: '[██░░░]', ratio };
+    }
+    if (ratio < 0.7) {
+      return { tier: 'steady', label: '平穩', bar: '[███░░]', ratio };
+    }
+    if (ratio < 0.9) {
+      return { tier: 'abundant', label: '充裕', bar: '[████░]', ratio };
+    }
+    return { tier: 'full', label: '滿載', bar: '[█████]', ratio };
+  }
+
+  public getEnemyResourceSnapshot(): {
+    warFunds: number;
+    warFundsCap: number;
+    warFundsRatePerHour: number;
+    powerOutput: number;
+    baseFunds: number;
+    stageLabel: string;
+    lastWaveSpent: number;
+    lastWaveDowngraded: boolean;
+  } {
+    const mirror = this.ensureMirrorBase();
+    this.recomputeMirrorDerivedStats(mirror);
+    const stage = this.getEnemyResourceStage();
+    return {
+      warFunds: Math.round(mirror.warFunds ?? 0),
+      warFundsCap: Math.round(mirror.warFundsCap ?? 2600),
+      warFundsRatePerHour: mirror.warFundsRatePerHour ?? 0,
+      powerOutput: mirror.powerOutput,
+      baseFunds: mirror.funds,
+      stageLabel: stage.label,
+      lastWaveSpent: Math.round(mirror.lastWaveSpent ?? 0),
+      lastWaveDowngraded: Boolean(mirror.lastWaveDowngraded),
+    };
+  }
+
+  public beginWaveResourceLedger(baseSpent: number, downgraded: boolean): void {
+    const mirror = this.ensureMirrorBase();
+    this.recomputeMirrorDerivedStats(mirror);
+    const actualSpent = Math.min(mirror.warFunds ?? 0, Math.max(0, Math.round(baseSpent)));
+    mirror.warFunds = Math.max(0, (mirror.warFunds ?? 0) - actualSpent);
+    mirror.lastWaveSpent = actualSpent;
+    mirror.lastWaveDowngraded = downgraded;
+  }
+
+  public trySpendWarFunds(cost: number): boolean {
+    const mirror = this.ensureMirrorBase();
+    this.recomputeMirrorDerivedStats(mirror);
+    const need = Math.max(0, Math.round(cost));
+    const current = mirror.warFunds ?? 0;
+    if (current < need) {
+      mirror.lastWaveDowngraded = true;
+      return false;
+    }
+    mirror.warFunds = current - need;
+    mirror.lastWaveSpent = (mirror.lastWaveSpent ?? 0) + need;
+    return true;
   }
 
   public getMirrorSummary(): EnemyMirrorSummary {
@@ -564,13 +709,18 @@ export class EnemyAISystem {
   }
 
   /**
-   * 建構當前中Boss 流程嘅敵方出擊部隊（先小隊、後中Boss 親自出馬；隨敵基地開發度擴張強化）
+   * 建構當前中Boss 流程嘅敵方出擊部隊（受敵方軍費資源池約束：步兵平、反派中、巨機貴；資源不足自動降級）
    */
-  public buildNextIncomingWave(turretBonusDamage = 0): {
+  public buildNextIncomingWave(
+    turretBonusDamage = 0,
+    options?: { wavesCleared?: number; day?: number }
+  ): {
     label: string;
     isMidBossDirect: boolean;
     enemies: Combatant[];
     announcement: string;
+    plannedWarFundsCost: number;
+    downgradedByBudget: boolean;
   } {
     const mb = this.getActiveMidBoss();
     const mission = this.getMission();
@@ -580,10 +730,30 @@ export class EnemyAISystem {
     const hpMult = scaling.hpMultiplier;
     const atkMult = scaling.atkMultiplier;
     const devTag = `[敵勢Lv.${scaling.devLevel}]`;
+    const wavesCleared = options?.wavesCleared ?? 0;
+    const day = options?.day ?? 1;
+    let budgetLeft = this.getWarFunds();
+    let plannedWarFundsCost = 0;
+    let downgradedByBudget = false;
+    const tryBudget = (cost: number): boolean => {
+      if (budgetLeft >= cost) {
+        budgetLeft -= cost;
+        plannedWarFundsCost += cost;
+        return true;
+      }
+      downgradedByBudget = true;
+      return false;
+    };
+    // 分階段門檻＋資源門檻：巨型單位昂貴（1100），只有進度達標且敵軍費充裕先會投入
+    const allowGiantEscort =
+      mission.id >= 2 || wavesCleared >= 2 || day >= 4 || scaling.devLevel >= 3;
 
     if (mb && mb.stage === 'boss_deployed') {
       const bossMaxHp = Math.round(mb.spec.maxHp * hpMult);
       const bossHp = Math.max(40, Math.round(bossMaxHp * turretFactor));
+      const bossCost = Math.min(budgetLeft, ENEMY_UNIT_COSTS.villain);
+      budgetLeft -= bossCost;
+      plannedWarFundsCost += bossCost;
       const enemies: Combatant[] = [
         {
           id: mb.spec.id,
@@ -600,7 +770,9 @@ export class EnemyAISystem {
           staggerRemaining: 0,
           canTriggerGiantHit: true,
         },
-        {
+      ];
+      if (allowGiantEscort && tryBudget(ENEMY_UNIT_COSTS.giant)) {
+        enemies.push({
           id: `${mb.spec.id}_escort`,
           name: '黑鐵試作機・護衛',
           side: 'enemy',
@@ -614,9 +786,29 @@ export class EnemyAISystem {
           special: Math.round(54 * scale * atkMult),
           staggerRemaining: 0,
           canTriggerGiantHit: true,
-        },
-      ];
+        });
+      } else {
+        const guardCost = Math.min(budgetLeft, ENEMY_UNIT_COSTS.infantry);
+        budgetLeft -= guardCost;
+        plannedWarFundsCost += guardCost;
+        enemies.push({
+          id: `${mb.spec.id}_guard`,
+          name: '暗影親衛隊長',
+          side: 'enemy',
+          size: 'small',
+          flying: false,
+          element: 'dark',
+          hp: Math.round(92 * scale * hpMult * turretFactor),
+          maxHp: Math.round(92 * scale * hpMult),
+          atk: Math.round(32 * scale * atkMult),
+          def: Math.round(15 * scale),
+          special: Math.round(46 * scale * atkMult),
+          staggerRemaining: 0,
+          canTriggerGiantHit: false,
+        });
+      }
       for (let i = 0; i < scaling.extraTroopers; i += 1) {
+        if (!tryBudget(ENEMY_UNIT_COSTS.infantry)) break;
         enemies.push({
           id: `${mb.spec.id}_reinforce_${i}`,
           name: `親衛突擊兵・${i + 1}號`,
@@ -638,10 +830,16 @@ export class EnemyAISystem {
         isMidBossDirect: true,
         announcement: `通訊員・小嵐：緊急警報！中Boss【${mb.spec.name}】率領 ${devTag} 強化軍團親自出動！`,
         enemies,
+        plannedWarFundsCost,
+        downgradedByBudget,
       };
     }
 
     const leaderName = mb ? mb.spec.name : mission.enemyCommanderName;
+    // 基礎步兵編組（確保波次唔會空場，最多扣現有軍費）
+    const baseTroopCost = Math.min(budgetLeft, ENEMY_UNIT_COSTS.infantry * 2);
+    budgetLeft -= baseTroopCost;
+    plannedWarFundsCost += baseTroopCost;
     const enemies: Combatant[] = [
       {
         id: `raid_shadow_${mission.id}`,
@@ -673,7 +871,10 @@ export class EnemyAISystem {
         staggerRemaining: 0,
         canTriggerGiantHit: false,
       },
-      {
+    ];
+
+    if (allowGiantEscort && tryBudget(ENEMY_UNIT_COSTS.giant)) {
+      enemies.push({
         id: `raid_giant_${mission.id}`,
         name: '黑鐵試作機・壹式',
         side: 'enemy',
@@ -687,10 +888,30 @@ export class EnemyAISystem {
         special: Math.round(58 * scale * atkMult),
         staggerRemaining: 0,
         canTriggerGiantHit: true,
-      },
-    ];
+      });
+    } else {
+      const rifleCost = Math.min(budgetLeft, ENEMY_UNIT_COSTS.infantry);
+      budgetLeft -= rifleCost;
+      plannedWarFundsCost += rifleCost;
+      enemies.push({
+        id: `raid_rifle_${mission.id}`,
+        name: '先鋒步槍兵・丙',
+        side: 'enemy',
+        size: 'small',
+        flying: false,
+        element: 'fire',
+        hp: Math.round(72 * scale * hpMult * turretFactor),
+        maxHp: Math.round(72 * scale * hpMult),
+        atk: Math.round(28 * scale * atkMult),
+        def: Math.round(12 * scale),
+        special: Math.round(40 * scale * atkMult),
+        staggerRemaining: 0,
+        canTriggerGiantHit: false,
+      });
+    }
 
     for (let i = 0; i < scaling.extraTroopers; i += 1) {
+      if (!tryBudget(ENEMY_UNIT_COSTS.infantry)) break;
       enemies.push({
         id: `raid_dev_trooper_${mission.id}_${i}`,
         name: i === 0 ? '重裝改造兵・丙' : '暗黑精銳兵・丁',
@@ -713,6 +934,8 @@ export class EnemyAISystem {
       isMidBossDirect: false,
       announcement: `通訊員・小嵐：${leaderName} 派出 ${devTag} 部隊襲擊基地！`,
       enemies,
+      plannedWarFundsCost,
+      downgradedByBudget,
     };
   }
 

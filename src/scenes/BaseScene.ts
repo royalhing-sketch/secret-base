@@ -204,7 +204,7 @@ import {
 } from '../systems/qualitySystem';
 import { isScreenShakeEnabled } from '../systems/screenShake';
 import { ECONOMY_LIMITS, EconomySystem } from '../systems/economy';
-import { EnemyAISystem, MissionClearScore } from '../systems/enemyAI';
+import { ENEMY_UNIT_COSTS, EnemyAISystem, MissionClearScore } from '../systems/enemyAI';
 import {
   FacilitySystem,
   MAX_SURFACE_FACILITIES,
@@ -539,10 +539,25 @@ export interface ComboCutinPayload {
   colors: readonly [number, number];
 }
 
+export interface GiantRepairCooldownState {
+  remainingHours: number;
+  totalHours: number;
+  baseRepairCost: number;
+  repairCost: number;
+  damageRatio: number;
+}
+
 export interface DeployGiantOption {
   id: string;
   name: string;
   subtitle: string;
+  fundsCost: number;
+  ammoCost: number;
+  locked: boolean;
+  lockReason?: string;
+  repairCooldownHours?: number;
+  repairCost?: number;
+  canInstantRepair?: boolean;
 }
 
 export interface DeployHeroOption {
@@ -551,12 +566,17 @@ export interface DeployHeroOption {
   subtitle: string;
   isCustom?: boolean;
   isGuestPair?: boolean;
+  hp?: number;
+  maxHp?: number;
+  hpPct?: number;
+  isCriticallyInjured?: boolean;
 }
 
 export interface DeploySelection {
   giantIds: string[];
   heroIds: string[];
   includeSentaiGroup: boolean;
+  includeSupportJet?: boolean;
 }
 
 export interface DeployPromptPayload {
@@ -564,6 +584,9 @@ export interface DeployPromptPayload {
   waveLabel: string;
   enemyCount: number;
   isMidBoss: boolean;
+  hangarReady: boolean;
+  availableFunds: number;
+  availableAmmo: number;
   giants: DeployGiantOption[];
   heroes: DeployHeroOption[];
   sentaiGroup: {
@@ -571,15 +594,39 @@ export interface DeployPromptPayload {
     teamName: string;
     mechName: string;
     memberCount: number;
+    fundsCost: number;
+    ammoCost: number;
+    locked: boolean;
+    lockReason?: string;
+  };
+  supportJet: {
+    available: boolean;
+    fundsCost: number;
+    ammoCost: number;
+    locked: boolean;
+    lockReason?: string;
   };
   initialSelection: DeploySelection;
+  difficulty?: DifficultyId;
+  medicalRecoverySummary?: string;
 }
+
+const GIANT_SORTIE_FUNDS_COST = 800;
+const GIANT_SORTIE_AMMO_COST = 8;
+const SENTAI_SORTIE_FUNDS_COST = 500;
+const SENTAI_SORTIE_AMMO_COST = 5;
+const SUPPORT_JET_FUNDS_COST = 300;
+const SUPPORT_JET_AMMO_COST = 4;
+const HANGAR_LOCK_REASON = '需要格納庫＋發射井';
+
+export type ProjectileKind = 'missile' | 'scatter' | 'homing' | 'beam' | 'orb' | 'tracer';
 
 const DEPLOY_SELECTION_STORAGE_KEY = 'secret_base_deploy_selection_v1';
 
 type SaveDataV1WithLoadout = SaveDataV1Extended & {
   heroTechTree?: HeroTechTreeSaveState;
   giantMechLoadout?: GiantMechLoadoutId;
+  giantRepairCooldowns?: Record<string, GiantRepairCooldownState>;
 };
 
 const ROOM_SHORT_LABEL: Record<RoomId, string> = {
@@ -827,12 +874,64 @@ interface QaStateSnapshot {
   commandRoom: QaCommandRoomSnapshot | null;
   surfaceFacilityTotalHp: number;
   undergroundInvaderCount: number;
+  hangarReady: boolean;
+  giantLocked: boolean;
+  giantLockReason: string | null;
+  jetSelected: boolean;
+  jetActive: boolean;
+  currentFunds: number;
+  currentAmmo: number;
+  projectileKindsFired: Record<ProjectileKind, number>;
+  difficulty: DifficultyId;
+  giantCooldown: {
+    enabled: boolean;
+    activeCount: number;
+    units: Record<
+      string,
+      {
+        remainingHours: number;
+        totalHours: number;
+        repairCost: number;
+        damageRatio: number;
+      }
+    >;
+  };
+  heroMedical: {
+    operationalMedicalRooms: number;
+    medicalEfficiency: number;
+    hpPerHour: number;
+    injuredCount: number;
+    criticalCount: number;
+    heroes: Array<{
+      id: string;
+      name: string;
+      hp: number;
+      maxHp: number;
+      hpPct: number;
+      critical: boolean;
+    }>;
+  };
+  enemyResources: {
+    warFunds: number;
+    warFundsCap: number;
+    warFundsRatePerHour: number;
+    powerOutput: number;
+    baseFunds: number;
+    stageLabel: string;
+    lastWaveSpent: number;
+    lastWaveDowngraded: boolean;
+  };
 }
 
 interface BaseSceneQaHook {
   state: () => QaStateSnapshot;
   startBattle: () => QaStateSnapshot;
   confirmDeploy: () => QaStateSnapshot;
+  forceBattleBypassGates: (options?: {
+    withGiant?: boolean;
+    withJet?: boolean;
+    withSentai?: boolean;
+  }) => QaStateSnapshot;
   bringUnitsToCombat: () => QaStateSnapshot;
   ensureCommandRoom: () => QaStateSnapshot;
   forceExplosion: () => QaStateSnapshot;
@@ -846,7 +945,7 @@ interface BaseSceneQaHook {
 }
 /** 效能上限與物件池常數（目標穩定 60fps、熱迴圈零配置） */
 const MAX_POOLED_FX = 40;
-const MAX_LIVE_PROJECTILES = 36;
+const MAX_LIVE_PROJECTILES = 48;
 const MAX_SCORCH_DECALS = 10;
 const MAX_ACTIVE_EXPLOSIONS = 8;
 const MAX_ACTIVE_LASERS = 8;
@@ -1076,11 +1175,25 @@ export class BaseScene extends Phaser.Scene {
     damage: number;
     explosive: boolean;
     lifeMs: number;
-    kind?: 'missile' | 'orb' | 'tracer';
+    kind: ProjectileKind;
+    gravity?: number;
+    aoeRadiusPx?: number;
+    turnRateRadPerSec?: number;
+    speedPx?: number;
     smokeAccumMs?: number;
     applyHeroTechEffects?: boolean;
     attackWeaknessTypes?: readonly BossWeaknessType[];
   }> = [];
+  private projectileKindsFired: Record<ProjectileKind, number> = {
+    missile: 0,
+    scatter: 0,
+    homing: 0,
+    beam: 0,
+    orb: 0,
+    tracer: 0,
+  };
+  private lastJetSelected = false;
+  private qaBypassDeployGatesOnce = false;
   private liveJet: {
     sprite: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
     dir: 1 | -1;
@@ -1130,6 +1243,12 @@ export class BaseScene extends Phaser.Scene {
   } | null = null;
   private giantMechLoadout: GiantMechLoadoutId = DEFAULT_GIANT_MECH_LOADOUT_ID;
   private giantLoadoutSwitchCooldownMs = 0;
+  private giantRepairCooldowns: Record<string, GiantRepairCooldownState> = {};
+  private activeBattleGiants = new Map<
+    string,
+    { name: string; hp: number; maxHp: number; destroyed: boolean }
+  >();
+  private activeBattleFallenHeroes = new Set<string>();
   private sentaiFusionActive = false;
   private sentaiFusingInProgress = false;
   private sentaiFusionRemainingMs = 0;
@@ -1163,6 +1282,8 @@ export class BaseScene extends Phaser.Scene {
     y1: number;
     x2: number;
     y2: number;
+    color: number;
+    width: number;
     lifeMs: number;
     maxLifeMs: number;
   }> = [];
@@ -1496,6 +1617,9 @@ export class BaseScene extends Phaser.Scene {
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
+    this.activeBattleGiants.clear();
+    this.activeBattleFallenHeroes.clear();
+    this.giantRepairCooldowns = {};
     this.undergroundInvaders = [];
     this.undergroundInvaderUnits = [];
     this.undergroundInvasionActive = false;
@@ -2393,6 +2517,20 @@ export class BaseScene extends Phaser.Scene {
     if (enemyTick.logMessage) {
       this.lastMessage = enemyTick.logMessage;
     }
+
+    // 英雄保健室隨時間連續回復（所有難度適用）
+    this.personnelSystem.advanceMedicalRecovery(
+      deltaGameHours,
+      this.roomSystem.rooms,
+      facEff.medical * facEff.powerGridFactor
+    );
+
+    // 巨機維修冷卻推進（僅限地獄難度）
+    const giantRepairCompletedLogs = this.advanceGiantRepairCooldowns(deltaGameHours);
+    if (giantRepairCompletedLogs.length > 0) {
+      const latestRepair = giantRepairCompletedLogs[giantRepairCompletedLogs.length - 1];
+      if (latestRepair) this.lastMessage = latestRepair;
+    }
     if (enemyTick.milestoneAlert) {
       audioSystem.playSfx('alarm');
       this.game.events.emit('cutscene:show', {
@@ -2621,6 +2759,7 @@ export class BaseScene extends Phaser.Scene {
       completedRooms.length > 0 ||
       completedResearch.length > 0 ||
       completedProd.length > 0 ||
+      giantRepairCompletedLogs.length > 0 ||
       enemyTick.levelChanged ||
       enemyTick.newlyBuiltFacility !== null ||
       enemyTick.researchLeveledUp
@@ -3000,6 +3139,10 @@ export class BaseScene extends Phaser.Scene {
       difficulty: this.difficulty,
       lastDynamicEventId: this.lastDynamicEventId,
       giantMechLoadout: this.giantMechLoadout,
+      giantRepairCooldowns:
+        this.isHellGiantCooldownActive() && Object.keys(this.giantRepairCooldowns).length > 0
+          ? JSON.parse(JSON.stringify(this.giantRepairCooldowns))
+          : undefined,
       map: {
         tiles: JSON.parse(JSON.stringify(this.mapSystem.tiles)),
         hasSpecialDevice: this.mapSystem.hasSpecialDevice,
@@ -3104,6 +3247,30 @@ export class BaseScene extends Phaser.Scene {
       ? loadoutData.giantMechLoadout
       : DEFAULT_GIANT_MECH_LOADOUT_ID;
     this.giantLoadoutSwitchCooldownMs = 0;
+    this.giantRepairCooldowns = {};
+    if (
+      this.isHellGiantCooldownActive() &&
+      loadoutData.giantRepairCooldowns &&
+      typeof loadoutData.giantRepairCooldowns === 'object'
+    ) {
+      for (const [gid, rawCd] of Object.entries(loadoutData.giantRepairCooldowns)) {
+        if (!rawCd || typeof rawCd !== 'object') continue;
+        const rem = Number(rawCd.remainingHours);
+        const tot = Number(rawCd.totalHours);
+        const baseCost = Number(rawCd.baseRepairCost ?? rawCd.repairCost);
+        const cost = Number(rawCd.repairCost);
+        const dmg = Number(rawCd.damageRatio);
+        if (Number.isFinite(rem) && rem > 0 && Number.isFinite(tot) && tot > 0) {
+          this.giantRepairCooldowns[gid] = {
+            remainingHours: Math.max(0.1, Math.min(72, rem)),
+            totalHours: Math.max(1, Math.min(72, tot)),
+            baseRepairCost: Number.isFinite(baseCost) ? Math.max(50, Math.round(baseCost)) : 500,
+            repairCost: Number.isFinite(cost) ? Math.max(50, Math.round(cost)) : 500,
+            damageRatio: Number.isFinite(dmg) ? Phaser.Math.Clamp(dmg, 0, 1) : 0.5,
+          };
+        }
+      }
+    }
     this.gameHours =
       typeof data.gameHours === 'number' && Number.isFinite(data.gameHours)
         ? Math.max(0, data.gameHours)
@@ -3346,6 +3513,10 @@ export class BaseScene extends Phaser.Scene {
   private readonly onSelectDifficulty = (difficulty: DifficultyId): void => {
     if (!isDifficultyId(difficulty) || this.difficulty === difficulty) return;
     this.difficulty = difficulty;
+    if (!this.isHellGiantCooldownActive()) {
+      // 輕鬆／正常難度完全唔加巨機冷卻同維修費
+      this.giantRepairCooldowns = {};
+    }
     this.persistDifficulty(difficulty);
     const cfg = getDifficultyConfig(difficulty);
     audioSystem.playSfx('click');
@@ -3725,6 +3896,7 @@ export class BaseScene extends Phaser.Scene {
         giantIds: [...fromReg.giantIds],
         heroIds: [...fromReg.heroIds],
         includeSentaiGroup: Boolean(fromReg.includeSentaiGroup),
+        includeSupportJet: Boolean(fromReg.includeSupportJet),
       };
     }
     try {
@@ -3739,6 +3911,7 @@ export class BaseScene extends Phaser.Scene {
         giantIds: entry.giantIds.filter((id): id is string => typeof id === 'string'),
         heroIds: entry.heroIds.filter((id): id is string => typeof id === 'string'),
         includeSentaiGroup: Boolean(entry.includeSentaiGroup),
+        includeSupportJet: Boolean(entry.includeSupportJet),
       };
     } catch {
       return null;
@@ -3750,6 +3923,7 @@ export class BaseScene extends Phaser.Scene {
       giantIds: [...selection.giantIds],
       heroIds: [...selection.heroIds],
       includeSentaiGroup: Boolean(selection.includeSentaiGroup),
+      includeSupportJet: Boolean(selection.includeSupportJet),
     };
     const prevReg =
       (this.registry.get('deploySelection') as Partial<Record<FactionId, DeploySelection>> | undefined) ??
@@ -3765,23 +3939,162 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private isHangarOperational(): boolean {
+    return this.roomSystem.rooms.some(
+      (r) => r.type === 'hangar' && r.status === 'operational' && r.hp > 0
+    );
+  }
+
+  private isHellGiantCooldownActive(): boolean {
+    return this.difficulty === 'hell';
+  }
+
+  private getGiantCooldown(giantId: string): GiantRepairCooldownState | null {
+    if (!this.isHellGiantCooldownActive()) return null;
+    const cd = this.giantRepairCooldowns[giantId];
+    if (!cd || cd.remainingHours <= 0) return null;
+    return cd;
+  }
+
+  private advanceGiantRepairCooldowns(deltaGameHours: number): string[] {
+    if (!this.isHellGiantCooldownActive() || deltaGameHours <= 0) return [];
+    const logs: string[] = [];
+    for (const gid of Object.keys(this.giantRepairCooldowns)) {
+      const cd = this.giantRepairCooldowns[gid];
+      if (!cd) continue;
+      cd.remainingHours = Math.max(0, cd.remainingHours - deltaGameHours);
+      if (cd.remainingHours <= 0.05) {
+        delete this.giantRepairCooldowns[gid];
+        const gName = GIANT_HERO_UNITS.find((g) => g.id === gid)?.name ?? gid;
+        logs.push(`🔧 【${gName}】維修冷卻完成，已可重新出擊！`);
+      } else {
+        const ratio = cd.totalHours > 0 ? cd.remainingHours / cd.totalHours : 1;
+        cd.repairCost = Math.max(50, Math.round((cd.baseRepairCost * ratio) / 10) * 10);
+      }
+    }
+    return logs;
+  }
+
+  private applyHellGiantCooldownsAfterBattle(): string | null {
+    if (!this.isHellGiantCooldownActive() || this.activeBattleGiants.size === 0) {
+      this.activeBattleGiants.clear();
+      return null;
+    }
+    const notes: string[] = [];
+    for (const [gid, info] of this.activeBattleGiants.entries()) {
+      if (!GIANT_HERO_UNITS.some((g) => g.id === gid)) continue;
+      const dmgRatio = info.destroyed
+        ? 1
+        : Phaser.Math.Clamp(1 - info.hp / Math.max(1, info.maxHp), 0, 1);
+      // 0% 損耗：6h / 250萬；50% 損耗：21h / 830萬；100% 大破：36h / 1400萬
+      const totalHours = Math.round((6 + dmgRatio * 30) * 10) / 10;
+      const baseRepairCost = Math.round((250 + dmgRatio * 1150) / 10) * 10;
+      this.giantRepairCooldowns[gid] = {
+        remainingHours: totalHours,
+        totalHours,
+        baseRepairCost,
+        repairCost: baseRepairCost,
+        damageRatio: Math.round(dmgRatio * 1000) / 1000,
+      };
+      notes.push(`${info.name} ${Math.ceil(totalHours)}h/${baseRepairCost}萬`);
+    }
+    this.activeBattleGiants.clear();
+    if (notes.length === 0) return null;
+    return `🔧 地獄整備：巨機進入維修冷卻（${notes.join('、')}）`;
+  }
+
+  private readonly onDeployRepairGiant = (giantId: string): void => {
+    if (!this.isHellGiantCooldownActive()) return;
+    const cd = this.getGiantCooldown(giantId);
+    if (!cd) return;
+    const gName = GIANT_HERO_UNITS.find((g) => g.id === giantId)?.name ?? giantId;
+    if (this.economySystem.state.funds < cd.repairCost) {
+      audioSystem.playSfx('alert');
+      this.lastMessage = `資金不足：即時維修【${gName}】需要 ${cd.repairCost.toLocaleString()} 萬元，請等待冷卻結束。`;
+      this.emitHudState();
+      return;
+    }
+    this.economySystem.spendFunds(cd.repairCost);
+    delete this.giantRepairCooldowns[giantId];
+    audioSystem.playSfx('build');
+    this.lastMessage = `🔧 已支付維修費 ${cd.repairCost.toLocaleString()} 萬，【${gName}】即時維修完成，可立即出擊！`;
+    if (this.pendingDeployWave && this.scene.isActive('UIScene')) {
+      const refreshed = this.buildDeployPromptPayload(
+        this.pendingDeployWave.wave,
+        this.pendingDeployWave.squad
+      );
+      this.game.events.emit('deploy:prompt', refreshed);
+    }
+    this.emitHudState();
+  };
+
+  private formatResourceDeficit(fundsCost: number, ammoCost: number): string | undefined {
+    const fundsDef = Math.max(0, fundsCost - this.economySystem.state.funds);
+    const ammoDef = Math.max(0, ammoCost - this.economySystem.state.ammo);
+    if (fundsDef === 0 && ammoDef === 0) return undefined;
+    const parts: string[] = [];
+    if (fundsDef > 0) parts.push(`資金差${fundsDef}萬`);
+    if (ammoDef > 0) parts.push(`彈藥差${ammoDef}`);
+    return `資源不足（${parts.join('・')}）`;
+  }
+
   private buildDeployPromptPayload(
     wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>,
     squad: ReturnType<PersonnelSystem['getSquadMembers']>
   ): DeployPromptPayload {
+    const hangarReady = this.isHangarOperational();
+    const availableFunds = Math.max(0, Math.floor(this.economySystem.state.funds));
+    const availableAmmo = Math.max(0, Math.floor(this.economySystem.state.ammo));
     const sentaiSpec = SENTAI_FUSION_CONFIG[this.faction];
     const sentaiSet = new Set<string>(sentaiSpec.memberIds);
     const ownedSentaiDefs = squad.filter((u) => sentaiSet.has(u.id));
     const sentaiAvailable = ownedSentaiDefs.length > 0;
+    const giantResourceLock = this.formatResourceDeficit(
+      GIANT_SORTIE_FUNDS_COST,
+      GIANT_SORTIE_AMMO_COST
+    );
+    const sentaiResourceLock = this.formatResourceDeficit(
+      SENTAI_SORTIE_FUNDS_COST,
+      SENTAI_SORTIE_AMMO_COST
+    );
+    const jetResourceLock = this.formatResourceDeficit(
+      SUPPORT_JET_FUNDS_COST,
+      SUPPORT_JET_AMMO_COST
+    );
 
-    // 1. 我方巨機（giant_g01-g04，顯示名跟 units.ts）
-    const giants: DeployGiantOption[] = GIANT_HERO_UNITS.map((g) => ({
-      id: g.id,
-      name: g.name,
-      subtitle: `HP${g.maxHp} 攻${g.atk}｜${g.specialName ?? (g.flying ? '空戰型' : '重裝型')}`,
-    }));
+    // 1. 我方巨機（須格納庫完工運作中＋足夠資源先可勾選出擊；地獄難度額外檢查維修冷卻）
+    const giants: DeployGiantOption[] = GIANT_HERO_UNITS.map((g) => {
+      const cd = this.getGiantCooldown(g.id);
+      const lockReason = !hangarReady
+        ? HANGAR_LOCK_REASON
+        : cd
+          ? `維修中・剩餘 ${Math.ceil(cd.remainingHours)}h・維修費 ${cd.repairCost}萬`
+          : giantResourceLock;
+      return {
+        id: g.id,
+        name: g.name,
+        subtitle: `HP${g.maxHp} 攻${g.atk}｜${g.specialName ?? (g.flying ? '空戰型' : '重裝型')}`,
+        fundsCost: GIANT_SORTIE_FUNDS_COST,
+        ammoCost: GIANT_SORTIE_AMMO_COST,
+        locked: lockReason !== undefined,
+        lockReason,
+        repairCooldownHours: cd ? Math.round(cd.remainingHours * 10) / 10 : undefined,
+        repairCost: cd ? cd.repairCost : undefined,
+        canInstantRepair: cd ? availableFunds >= cd.repairCost : undefined,
+      };
+    });
 
-    // 2. R1/R2 英雄（跟現有 squad / 出擊池邏輯一致）
+    const sentaiLockReason = !hangarReady ? HANGAR_LOCK_REASON : sentaiResourceLock;
+    const sentaiLocked = sentaiLockReason !== undefined;
+    const jetAvailable = this.textures.exists('hero-jet-sheet') || this.textures.exists('hero-jet');
+    const jetLocked = !jetAvailable || jetResourceLock !== undefined;
+
+    // 2. R1/R2 英雄（跟現有 squad / 出擊池邏輯一致，並顯示目前血量%與重傷提示）
+    const facEffForMedical = this.getFacilityEfficiencies();
+    const medicalStatus = this.personnelSystem.getHeroMedicalStatus(
+      this.roomSystem.rooms,
+      facEffForMedical.medical * facEffForMedical.powerGridFactor
+    );
     const heroes: DeployHeroOption[] = [];
     const pushedHeroIds = new Set<string>();
     const pushHero = (opt: DeployHeroOption): void => {
@@ -3789,14 +4102,37 @@ export class BaseScene extends Phaser.Scene {
       pushedHeroIds.add(opt.id);
       heroes.push(opt);
     };
+    const buildHeroHpMeta = (hp: number, maxHp: number): {
+      hp: number;
+      maxHp: number;
+      hpPct: number;
+      isCriticallyInjured: boolean;
+      hpTag: string;
+    } => {
+      const safeMax = Math.max(1, Math.round(maxHp));
+      const safeHp = Math.max(1, Math.min(safeMax, Math.round(hp)));
+      const hpPct = Math.round((safeHp / safeMax) * 100);
+      const isCriticallyInjured = hpPct <= 35;
+      const hpTag = isCriticallyInjured
+        ? `⚠重傷 HP ${hpPct}%`
+        : hpPct < 100
+          ? `HP ${hpPct}%`
+          : `HP 100%`;
+      return { hp: safeHp, maxHp: safeMax, hpPct, isCriticallyInjured, hpTag };
+    };
 
     const customSquadDef = squad.find((u) => u.id === CUSTOM_HERO_ID);
     if (customSquadDef) {
+      const hm = buildHeroHpMeta(customSquadDef.hp, customSquadDef.maxHp);
       pushHero({
         id: customSquadDef.id,
         name: customSquadDef.name,
-        subtitle: `自訂英雄｜HP${customSquadDef.maxHp} 攻${customSquadDef.atk}`,
+        subtitle: `自訂｜${hm.hpTag} 攻${customSquadDef.atk}`,
         isCustom: true,
+        hp: hm.hp,
+        maxHp: hm.maxHp,
+        hpPct: hm.hpPct,
+        isCriticallyInjured: hm.isCriticallyInjured,
       });
     }
 
@@ -3804,10 +4140,15 @@ export class BaseScene extends Phaser.Scene {
       (u) => isExpandedHeroId(u.id) || ALL_EXPANDED_VILLAIN_UNITS.some((v) => v.id === u.id)
     );
     for (const u of ownedExpandedDefs) {
+      const hm = buildHeroHpMeta(u.hp, u.maxHp);
       pushHero({
         id: u.id,
         name: u.name,
-        subtitle: `HP${u.maxHp} 攻${u.atk}${u.flying ? '｜空戰' : ''}`,
+        subtitle: `${hm.hpTag} 攻${u.atk}${u.flying ? '｜空戰' : ''}`,
+        hp: hm.hp,
+        maxHp: hm.maxHp,
+        hpPct: hm.hpPct,
+        isCriticallyInjured: hm.isCriticallyInjured,
       });
     }
 
@@ -3823,11 +4164,16 @@ export class BaseScene extends Phaser.Scene {
         for (const mid of guestPair.memberIds) {
           const def = pool.find((u) => u.id === mid);
           if (def) {
+            const hm = buildHeroHpMeta(def.maxHp, def.maxHp);
             pushHero({
               id: def.id,
               name: def.name,
-              subtitle: `特遣援軍｜HP${def.maxHp} 攻${def.atk}`,
+              subtitle: `特遣援軍｜${hm.hpTag} 攻${def.atk}`,
               isGuestPair: true,
+              hp: hm.hp,
+              maxHp: hm.maxHp,
+              hpPct: hm.hpPct,
+              isCriticallyInjured: false,
             });
           }
         }
@@ -3841,33 +4187,75 @@ export class BaseScene extends Phaser.Scene {
         !ownedExpandedDefs.some((e) => e.id === u.id)
     );
     for (const u of otherSquadDefs) {
+      const hm = buildHeroHpMeta(u.hp, u.maxHp);
       pushHero({
         id: u.id,
         name: u.name,
-        subtitle: `小隊成員｜HP${u.maxHp} 攻${u.atk}`,
+        subtitle: `小隊｜${hm.hpTag} 攻${u.atk}`,
+        hp: hm.hp,
+        maxHp: hm.maxHp,
+        hpPct: hm.hpPct,
+        isCriticallyInjured: hm.isCriticallyInjured,
       });
     }
 
-    // 3. 讀取上次編成；若無紀錄則採用建議編成（1 巨機 + 最多 2–3 名英雄，唔好全選）
-    const validGiantSet = new Set(giants.map((g) => g.id));
+    // 3. 讀取上次編成；若未建格納庫或資源不足自動排除鎖定項；支援戰機預設唔勾
+    const unlockedGiantSet = new Set(giants.filter((g) => !g.locked).map((g) => g.id));
     const validHeroSet = new Set(heroes.map((h) => h.id));
     const saved = this.loadSavedDeploySelection(this.faction);
     let initialSelection: DeploySelection;
     if (saved) {
-      const filteredGiants = saved.giantIds.filter((id) => validGiantSet.has(id));
+      let remFunds = availableFunds;
+      let remAmmo = availableAmmo;
+      const filteredGiants: string[] = [];
+      for (const id of saved.giantIds) {
+        if (
+          unlockedGiantSet.has(id) &&
+          remFunds >= GIANT_SORTIE_FUNDS_COST &&
+          remAmmo >= GIANT_SORTIE_AMMO_COST
+        ) {
+          filteredGiants.push(id);
+          remFunds -= GIANT_SORTIE_FUNDS_COST;
+          remAmmo -= GIANT_SORTIE_AMMO_COST;
+        }
+      }
       const filteredHeroes = saved.heroIds.filter((id) => validHeroSet.has(id));
-      const filteredSentai = sentaiAvailable && saved.includeSentaiGroup;
-      if (filteredGiants.length > 0 || filteredHeroes.length > 0 || filteredSentai) {
+      let filteredSentai =
+        sentaiAvailable &&
+        !sentaiLocked &&
+        saved.includeSentaiGroup &&
+        remFunds >= SENTAI_SORTIE_FUNDS_COST &&
+        remAmmo >= SENTAI_SORTIE_AMMO_COST;
+      if (filteredSentai) {
+        remFunds -= SENTAI_SORTIE_FUNDS_COST;
+        remAmmo -= SENTAI_SORTIE_AMMO_COST;
+      }
+      const filteredJet =
+        jetAvailable &&
+        !jetLocked &&
+        Boolean(saved.includeSupportJet) &&
+        remFunds >= SUPPORT_JET_FUNDS_COST &&
+        remAmmo >= SUPPORT_JET_AMMO_COST;
+      if (filteredGiants.length > 0 || filteredHeroes.length > 0 || filteredSentai || filteredJet) {
         initialSelection = {
           giantIds: filteredGiants,
           heroIds: filteredHeroes,
           includeSentaiGroup: filteredSentai,
+          includeSupportJet: filteredJet,
         };
       } else {
-        initialSelection = this.buildRecommendedDeploySelection(giants, heroes, sentaiAvailable);
+        initialSelection = this.buildRecommendedDeploySelection(
+          giants,
+          heroes,
+          sentaiAvailable && !sentaiLocked
+        );
       }
     } else {
-      initialSelection = this.buildRecommendedDeploySelection(giants, heroes, sentaiAvailable);
+      initialSelection = this.buildRecommendedDeploySelection(
+        giants,
+        heroes,
+        sentaiAvailable && !sentaiLocked
+      );
     }
 
     return {
@@ -3875,6 +4263,9 @@ export class BaseScene extends Phaser.Scene {
       waveLabel: wave.label,
       enemyCount: wave.enemies.length,
       isMidBoss: wave.isMidBossDirect,
+      hangarReady,
+      availableFunds,
+      availableAmmo,
       giants,
       heroes,
       sentaiGroup: {
@@ -3882,22 +4273,37 @@ export class BaseScene extends Phaser.Scene {
         teamName: sentaiSpec.teamName,
         mechName: sentaiSpec.mechName,
         memberCount: ownedSentaiDefs.length,
+        fundsCost: SENTAI_SORTIE_FUNDS_COST,
+        ammoCost: SENTAI_SORTIE_AMMO_COST,
+        locked: sentaiLocked,
+        lockReason: sentaiLockReason,
+      },
+      supportJet: {
+        available: jetAvailable,
+        fundsCost: SUPPORT_JET_FUNDS_COST,
+        ammoCost: SUPPORT_JET_AMMO_COST,
+        locked: jetLocked,
+        lockReason: !jetAvailable ? '戰機未整備' : jetResourceLock,
       },
       initialSelection,
+      difficulty: this.difficulty,
+      medicalRecoverySummary: medicalStatus.summaryText,
     };
   }
 
   private buildRecommendedDeploySelection(
     giants: DeployGiantOption[],
     heroes: DeployHeroOption[],
-    sentaiAvailable: boolean
+    sentaiUnlocked: boolean
   ): DeploySelection {
-    const defaultGiants = giants.length > 0 ? [giants[0]!.id] : [];
+    const firstUnlockedGiant = giants.find((g) => !g.locked);
+    const defaultGiants = firstUnlockedGiant ? [firstUnlockedGiant.id] : [];
     const defaultHeroes = heroes.slice(0, Math.min(3, heroes.length)).map((h) => h.id);
     return {
       giantIds: defaultGiants,
       heroIds: defaultHeroes,
-      includeSentaiGroup: defaultHeroes.length === 0 && sentaiAvailable,
+      includeSentaiGroup: defaultHeroes.length === 0 && defaultGiants.length === 0 && sentaiUnlocked,
+      includeSupportJet: false,
     };
   }
 
@@ -3905,10 +4311,66 @@ export class BaseScene extends Phaser.Scene {
     if (!this.pendingDeployWave || this.inBattle || this.liveBattleActive) return;
     const { wave, squad } = this.pendingDeployWave;
     this.pendingDeployWave = null;
+    const hangarReady = this.isHangarOperational();
+    const requestedGiants = Array.isArray(selection.giantIds) ? [...selection.giantIds] : [];
+    const requestedHeroes = Array.isArray(selection.heroIds) ? [...selection.heroIds] : [];
+    let remFunds = Math.max(0, Math.floor(this.economySystem.state.funds));
+    let remAmmo = Math.max(0, Math.floor(this.economySystem.state.ammo));
+    let spentFunds = 0;
+    let spentAmmo = 0;
+
+    // 嚴格驗證格納庫、資源與地獄巨機冷卻門檻（避免繞過 UI 強行派巨機/載具）
+    const validGiantIds: string[] = [];
+    if (hangarReady) {
+      for (const gid of requestedGiants) {
+        if (this.getGiantCooldown(gid) !== null) continue;
+        if (remFunds >= GIANT_SORTIE_FUNDS_COST && remAmmo >= GIANT_SORTIE_AMMO_COST) {
+          validGiantIds.push(gid);
+          remFunds -= GIANT_SORTIE_FUNDS_COST;
+          remAmmo -= GIANT_SORTIE_AMMO_COST;
+          spentFunds += GIANT_SORTIE_FUNDS_COST;
+          spentAmmo += GIANT_SORTIE_AMMO_COST;
+        }
+      }
+    }
+    let validSentai = false;
+    if (
+      hangarReady &&
+      Boolean(selection.includeSentaiGroup) &&
+      remFunds >= SENTAI_SORTIE_FUNDS_COST &&
+      remAmmo >= SENTAI_SORTIE_AMMO_COST
+    ) {
+      validSentai = true;
+      remFunds -= SENTAI_SORTIE_FUNDS_COST;
+      remAmmo -= SENTAI_SORTIE_AMMO_COST;
+      spentFunds += SENTAI_SORTIE_FUNDS_COST;
+      spentAmmo += SENTAI_SORTIE_AMMO_COST;
+    }
+    let validJet = false;
+    if (
+      Boolean(selection.includeSupportJet) &&
+      remFunds >= SUPPORT_JET_FUNDS_COST &&
+      remAmmo >= SUPPORT_JET_AMMO_COST
+    ) {
+      validJet = true;
+      remFunds -= SUPPORT_JET_FUNDS_COST;
+      remAmmo -= SUPPORT_JET_AMMO_COST;
+      spentFunds += SUPPORT_JET_FUNDS_COST;
+      spentAmmo += SUPPORT_JET_AMMO_COST;
+    }
+
+    if (spentFunds > 0) {
+      this.economySystem.addFunds(-spentFunds);
+    }
+    if (spentAmmo > 0) {
+      this.economySystem.state.ammo = Math.max(0, this.economySystem.state.ammo - spentAmmo);
+    }
+
     const clean: DeploySelection = {
-      giantIds: Array.isArray(selection.giantIds) ? [...selection.giantIds] : [],
-      heroIds: Array.isArray(selection.heroIds) ? [...selection.heroIds] : [],
-      includeSentaiGroup: Boolean(selection.includeSentaiGroup),
+      giantIds: validGiantIds,
+      heroIds: requestedHeroes,
+      includeSentaiGroup: validSentai,
+      includeSupportJet: validJet,
     };
     this.saveDeploySelection(this.faction, clean);
     this.startLiveSurfaceWave(wave, squad, clean);
@@ -3949,7 +4411,10 @@ export class BaseScene extends Phaser.Scene {
     }
 
     const turretPower = this.facilitySystem.getTotalTurretPower();
-    const wave = this.enemyAISystem.buildNextIncomingWave(turretPower);
+    const wave = this.enemyAISystem.buildNextIncomingWave(turretPower, {
+      wavesCleared: this.wavesCleared,
+      day: Math.floor(this.gameHours / 24) + 1,
+    });
     const promptPayload = this.buildDeployPromptPayload(wave, squad);
 
     if (!this.scene.isActive('UIScene')) {
@@ -4859,6 +5324,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('battle:startWave', this.onStartWaveBattle);
     this.game.events.on('deploy:confirm', this.onDeployConfirm);
     this.game.events.on('deploy:cancel', this.onDeployCancel);
+    this.game.events.on('deploy:repairGiant', this.onDeployRepairGiant);
     this.game.events.on('battle:raidEnemyBase', this.onRaidEnemyBase);
     this.game.events.on('battle:assaultBase', this.onAssaultEnemyBase);
     this.game.events.on('battle:finished', this.onBattleFinished);
@@ -4929,6 +5395,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('battle:startWave', this.onStartWaveBattle);
     this.game.events.off('deploy:confirm', this.onDeployConfirm);
     this.game.events.off('deploy:cancel', this.onDeployCancel);
+    this.game.events.off('deploy:repairGiant', this.onDeployRepairGiant);
     this.game.events.off('battle:raidEnemyBase', this.onRaidEnemyBase);
     this.game.events.off('battle:assaultBase', this.onAssaultEnemyBase);
     this.game.events.off('battle:finished', this.onBattleFinished);
@@ -9309,6 +9776,9 @@ export class BaseScene extends Phaser.Scene {
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
+    this.activeBattleGiants.clear();
+    this.activeBattleFallenHeroes.clear();
+    this.resetProjectileKindStats();
     this.cleanupUndergroundInvasion();
     this.liveJet = null;
     this.liveHeroMech = null;
@@ -9393,95 +9863,58 @@ export class BaseScene extends Phaser.Scene {
       freezeMs: 0,
     });
 
-    // 2. 小型早期怪獸：小型斥候怪獸・牙獸（可擊敗數值）
+    // 2. 教學早期斥候分隊（保留教學斥候遭遇戰，但開局唔出巨型怪獸/巨機，等玩家先用英雄/士兵迎擊）
     const spec = EARLY_ONBOARDING_MONSTER;
-    const monsterX = ox + (centerTx + 10.2) * tw;
-    const monsterShadow = this.add
-      .image(monsterX, groundY + 1, 'unit-shadow')
+    const scout2X = ox + (centerTx + 9.8) * tw;
+    const scout2Shadow = this.add
+      .image(scout2X, groundY + 1, 'unit-shadow')
       .setOrigin(0.5, 0.5)
-      .setScale(2.1);
-    const mFrame = getGiantMonsterSheetFrame('monster_m01') ?? 0;
-    const giantMonstersTexKey = resolveGiantMonstersSheetKey(this.textures);
-    const hasGiantMonstersSheet = this.textures.exists(giantMonstersTexKey);
-    const earlyMonsterWalkSpec = getGiantWalkAnimSpec('monster_m01');
-    const hasEarlyMonsterWalkSheet = Boolean(
-      earlyMonsterWalkSpec && this.textures.exists(earlyMonsterWalkSpec.sheetKey)
-    );
-    const earlyMonsterActionSpec = getGiantActionAnimSpec('monster_m01');
-    const hasEarlyMonsterActionSheet = Boolean(
-      earlyMonsterActionSpec && this.textures.exists(earlyMonsterActionSpec.sheetKey)
-    );
-    const useEarlyGiantMonsterArt =
-      hasEarlyMonsterWalkSheet || hasEarlyMonsterActionSheet || hasGiantMonstersSheet;
-    const earlyMonsterIdleTex = hasEarlyMonsterWalkSheet
-      ? earlyMonsterWalkSpec!.sheetKey
-      : hasEarlyMonsterActionSheet
-        ? earlyMonsterActionSpec!.sheetKey
-        : hasGiantMonstersSheet
-          ? giantMonstersTexKey
-          : undefined;
-    const earlyMonsterIdleFrame = hasEarlyMonsterWalkSheet
-      ? 0
-      : hasEarlyMonsterActionSheet
-        ? earlyMonsterActionSpec!.idleFrame
-        : hasGiantMonstersSheet
-          ? mFrame
-          : undefined;
-    const hasEnemyMechSheet = this.textures.exists('enemy-mech-sheet');
-    let monsterSpr: Phaser.GameObjects.Sprite;
-    if (useEarlyGiantMonsterArt && earlyMonsterIdleTex !== undefined) {
-      monsterSpr = this.add
-        .sprite(monsterX, groundY, earlyMonsterIdleTex, earlyMonsterIdleFrame)
+      .setScale(1.05);
+    let scout2Spr: Phaser.GameObjects.Sprite;
+    if (hasTrooperSheet) {
+      scout2Spr = this.add
+        .sprite(scout2X, groundY, 'enemy-trooper-sheet', 0)
         .setOrigin(0.5, 1)
-        .setDisplaySize(104, 104);
-    } else if (hasEnemyMechSheet) {
-      monsterSpr = this.add
-        .sprite(monsterX, groundY, 'enemy-mech-sheet', 0)
-        .setOrigin(0.5, 1)
-        .setDisplaySize(88, 96);
-      monsterSpr.play('enemy-mech-ai-walk');
+        .setDisplaySize(Math.round(trooperDisplayW * 1.1), Math.round(trooperDisplayH * 1.1))
+        .setTint(0xffcfa8);
+      scout2Spr.play('enemy-trooper-ai-walk');
     } else {
-      monsterSpr = this.add
-        .sprite(monsterX, groundY, 'enemy-mech-0')
+      scout2Spr = this.add
+        .sprite(scout2X, groundY, 'enemy-trooper-0')
         .setOrigin(0.5, 1)
-        .setScale(1.65);
-      monsterSpr.play('enemy-mech-walk');
+        .setScale(1.55)
+        .setTint(0xffcfa8);
+      scout2Spr.play('enemy-trooper-walk');
     }
-    const earlyMonsterWalkAnimKey =
-      hasEarlyMonsterWalkSheet &&
-      earlyMonsterWalkSpec &&
-      this.anims.exists(earlyMonsterWalkSpec.animKey)
-        ? earlyMonsterWalkSpec.animKey
-        : undefined;
-    this.surfaceBattleLayer.add([monsterShadow, monsterSpr]);
+    this.surfaceBattleLayer.add([scout2Shadow, scout2Spr]);
     this.liveEnemies.push({
-      sprite: monsterSpr,
-      shadow: monsterShadow,
-      name: spec.name,
-      isGiant: true,
-      isGiantMonster: useEarlyGiantMonsterArt,
+      sprite: scout2Spr,
+      shadow: scout2Shadow,
+      name: `斥候隊長・${spec.name}`,
+      isGiant: false,
+      isGiantMonster: false,
       isR1Villain: false,
-      idleTextureKey: earlyMonsterIdleTex,
-      idleFrame: earlyMonsterIdleFrame,
-      walkAnimKey: earlyMonsterWalkAnimKey,
-      actionSpec: hasEarlyMonsterActionSheet ? earlyMonsterActionSpec : undefined,
+      idleTextureKey: hasTrooperSheet ? 'enemy-trooper-sheet' : 'enemy-trooper-0',
+      idleFrame: 0,
+      walkAnimKey: hasTrooperSheet ? 'enemy-trooper-ai-walk' : 'enemy-trooper-walk',
       attackCount: 0,
       flying: false,
-      hp: spec.hp,
-      maxHp: spec.hp,
+      hp: Math.min(72, spec.hp),
+      maxHp: Math.min(72, spec.hp),
       shield: 0,
       maxShield: 0,
-      atk: spec.atk,
-      speed: 34,
-      fireCooldownMs: 1250,
-      rangePx: 205,
-      motion: createProceduralMotionState(monsterSpr, monsterShadow, {
-        isGiant: true,
+      atk: Math.min(16, spec.atk),
+      speed: 38,
+      fireCooldownMs: 1200,
+      rangePx: 155,
+      motion: createProceduralMotionState(scout2Spr, scout2Shadow, {
+        isGiant: false,
         isFlying: false,
-        hasWalkFrames: earlyMonsterWalkAnimKey !== undefined,
-        hasActionFrames: hasEarlyMonsterActionSheet,
+        hasWalkFrames: true,
+        hasActionFrames: hasTrooperSheet,
         phaseOffset: 0.7,
-        heightOffsetY: useEarlyGiantMonsterArt ? 80 : 66,
+        heightOffsetY: 24,
+        baseTint: 0xffcfa8,
         defaultFacesLeft: true,
       }),
       burnMs: 0,
@@ -9492,8 +9925,14 @@ export class BaseScene extends Phaser.Scene {
       freezeMs: 0,
     });
 
-    // 3. 派出我方英雄小隊與支援部隊迎擊
-    this.spawnSurfacePlayerForces(squad, entranceX, groundY);
+    // 3. 派出我方英雄小隊迎擊（教學階段唔強出巨機／戰機）
+    const tutorialHeroIds = squad.slice(0, 3).map((u) => u.id);
+    this.spawnSurfacePlayerForces(squad, entranceX, groundY, {
+      giantIds: [],
+      heroIds: tutorialHeroIds,
+      includeSentaiGroup: false,
+      includeSupportJet: false,
+    });
 
     audioSystem.playSfx('alarm');
     this.completeOnboardingStep('sortie');
@@ -9650,7 +10089,8 @@ export class BaseScene extends Phaser.Scene {
   private updateEnemyMirrorHud(): void {
     if (!this.enemyMirrorHud || !this.enemyAISystem) return;
     const s = this.enemyAISystem.getMirrorSummary();
-    const sig = `${s.devLevel}|${s.devPercent}|${s.digDepth}|${s.intactRooms}|${s.researchLevel}|${s.powerOutput}|${Math.floor(s.funds / 100)}`;
+    const resStage = this.enemyAISystem.getEnemyResourceStage();
+    const sig = `${s.devLevel}|${s.devPercent}|${s.digDepth}|${s.intactRooms}|${s.researchLevel}|${s.powerOutput}|${resStage.tier}`;
     if (sig === this.lastEnemyMirrorSig) return;
     this.lastEnemyMirrorSig = sig;
 
@@ -9697,7 +10137,7 @@ export class BaseScene extends Phaser.Scene {
           : PALETTE.GOLD_BRIGHT
     );
     this.enemyMirrorDetailText.setText(
-      `掘B${s.digDepth} │ 房${s.intactRooms}/${s.totalSlots} │ 研Lv${s.researchLevel} │ 電${s.powerOutput} │ 資${s.funds.toLocaleString()}萬`
+      `掘B${s.digDepth} │ 房${s.intactRooms}/${s.totalSlots} │ 研Lv${s.researchLevel} │ 軍資:${resStage.label}${resStage.bar}`
     );
 
     if (!this.enemyVignetteTween && this.enemyVignetteGraphics) {
@@ -9727,6 +10167,13 @@ export class BaseScene extends Phaser.Scene {
     this.liveEnemies = [];
     this.liveDefenders = [];
     this.liveProjectiles = [];
+    this.activeBattleGiants.clear();
+    this.activeBattleFallenHeroes.clear();
+    this.enemyAISystem.beginWaveResourceLedger(
+      wave.plannedWarFundsCost,
+      wave.downgradedByBudget
+    );
+    this.resetProjectileKindStats();
     this.cleanupUndergroundInvasion();
     this.liveJet = null;
     this.liveHeroMech = null;
@@ -10011,11 +10458,17 @@ export class BaseScene extends Phaser.Scene {
 
     const enemyScaling = this.enemyAISystem.getWaveScalingProfile();
     const chapterComp = getMissionById(this.missionId).waveComposition;
-    // 1.1 ROSTER R1/R2 邪派原創反派輪換增援（結合章節編組、敵基地開發度與無盡波次，後期以多兵種協同提升難度）
-    if (
-      ALL_EXPANDED_VILLAIN_UNITS.length > 0 &&
-      (!isFirstWaveRamp || enemyScaling.unlockVillainEarly)
-    ) {
+    const currentWaveNumber = this.wavesCleared + 1;
+    const currentDay = Math.floor(this.gameHours / 24) + 1;
+    // 1.1 分階段波次編成：首波（Mission 1 / Day 1 / Dev Lv1）以步兵為主，之後逐步加入 R1/R2 反派英雄
+    const allowVillainsThisWave =
+      this.missionId >= 2 ||
+      currentWaveNumber >= 2 ||
+      currentDay >= 2 ||
+      enemyScaling.unlockVillainEarly ||
+      wave.isMidBossDirect ||
+      Boolean(endlessSpec);
+    if (ALL_EXPANDED_VILLAIN_UNITS.length > 0 && allowVillainsThisWave) {
       const baseCompVillains = chapterComp ? chapterComp.baseVillainCount : 1;
       const villainCount = Math.min(
         5,
@@ -10023,13 +10476,73 @@ export class BaseScene extends Phaser.Scene {
         baseCompVillains + enemyScaling.extraVillains + (endlessSpec ? endlessSpec.extraVillains : 0)
       );
       for (let vi = 0; vi < villainCount; vi += 1) {
+        const vIdx = wave.enemies.length + vi;
+        const spawnX = ox + (centerTx + 9.5 + vIdx * 0.85) * tw;
+        if (!this.enemyAISystem.trySpendWarFunds(ENEMY_UNIT_COSTS.villain)) {
+          // 敵方軍費不足以派出反派：降級改出步兵（若連步兵軍費都唔夠則省略）
+          if (this.enemyAISystem.trySpendWarFunds(ENEMY_UNIT_COSTS.infantry)) {
+            const dgShadow = this.add
+              .image(spawnX, groundY + 1, 'unit-shadow')
+              .setOrigin(0.5, 0.5)
+              .setScale(0.95);
+            const dgSpr = hasTrooperSheet
+              ? this.add
+                  .sprite(spawnX, groundY, 'enemy-trooper-sheet', 0)
+                  .setOrigin(0.5, 1)
+                  .setDisplaySize(trooperDisplayW, trooperDisplayH)
+              : this.add
+                  .sprite(spawnX, groundY, 'enemy-trooper-0')
+                  .setOrigin(0.5, 1)
+                  .setScale(1.45);
+            if (hasTrooperSheet) dgSpr.play('enemy-trooper-ai-walk');
+            else dgSpr.play('enemy-trooper-walk');
+            this.applyFactionOutlineGlow(dgSpr, 'enemy', false);
+            this.surfaceBattleLayer.add([dgShadow, dgSpr]);
+            const dgHp = Math.max(45, Math.round(72 * hpScale));
+            this.liveEnemies.push({
+              sprite: dgSpr,
+              shadow: dgShadow,
+              name: `補位突擊兵・${vi + 1}`,
+              isGiant: false,
+              isGiantMonster: false,
+              isR1Villain: false,
+              idleTextureKey: hasTrooperSheet ? 'enemy-trooper-sheet' : 'enemy-trooper-0',
+              idleFrame: 0,
+              walkAnimKey: hasTrooperSheet ? 'enemy-trooper-ai-walk' : 'enemy-trooper-walk',
+              flying: false,
+              hp: dgHp,
+              maxHp: dgHp,
+              shield: 0,
+              maxShield: 0,
+              atk: Math.max(12, Math.round(28 * atkScale)) + eHeroTech.atkFlat,
+              speed: Math.round(42 * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)),
+              fireCooldownMs: Math.round((960 + vi * 240) * effectiveFireCdMult),
+              rangePx: 150,
+              motion: createProceduralMotionState(dgSpr, dgShadow, {
+                isGiant: false,
+                isFlying: false,
+                hasWalkFrames: true,
+                hasActionFrames: hasTrooperSheet,
+                weightClass: 'light',
+                phaseOffset: vIdx * 1.17,
+                heightOffsetY: 24,
+                defaultFacesLeft: true,
+              }),
+              burnMs: 0,
+              burnDps: 0,
+              burnTickAccumMs: 0,
+              slowMs: 0,
+              slowPct: 0,
+              freezeMs: 0,
+            });
+          }
+          continue;
+        }
         const villainDef =
           ALL_EXPANDED_VILLAIN_UNITS[
             (this.wavesCleared + vi) % ALL_EXPANDED_VILLAIN_UNITS.length
           ];
         if (!villainDef) continue;
-        const vIdx = wave.enemies.length + vi;
-        const spawnX = ox + (centerTx + 9.5 + vIdx * 0.85) * tw;
         this.spawnExpandedVillainEnemy(villainDef, spawnX, groundY, vIdx, hpScale, atkScale);
       }
     }
@@ -10161,16 +10674,29 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 1.2 巨大怪獸 Boss 登場（wave >= 2 或敵基地開發達門檻或無盡 Boss 波次；無盡每 5 波升級雙領主）
-    const currentWaveNumber = this.wavesCleared + 1;
+    // 1.2 巨大怪獸 Boss 登場（分階段：第 3 波以上／Mission 2+／Day 4+／敵基地 Dev Lv3+／中Boss 戰或無盡模式先登場）
     let spawnedMonsterBossName: string | null = null;
+    const allowGiantMonsterBoss =
+      this.missionId >= 2 ||
+      currentWaveNumber >= 3 ||
+      currentDay >= 4 ||
+      enemyScaling.unlockGiantMonsterEarly ||
+      wave.isMidBossDirect;
     const bossSpawnCount = endlessSpec
       ? endlessSpec.bossCount
-      : currentWaveNumber >= 2 || enemyScaling.unlockGiantMonsterEarly
+      : allowGiantMonsterBoss
         ? 1
         : 0;
     if (bossSpawnCount > 0 && GIANT_MONSTER_UNITS.length > 0) {
       for (let bIdx = 0; bIdx < bossSpawnCount; bIdx += 1) {
+        // 巨型怪獸／巨獸昂貴：除無盡里程碑波外，須敵方儲夠軍費先會出動（非每波必出）
+        const isMandatoryMilestone = Boolean(endlessSpec?.isMilestoneBossWave && bIdx === 0);
+        if (
+          !isMandatoryMilestone &&
+          !this.enemyAISystem.trySpendWarFunds(ENEMY_UNIT_COSTS.giant)
+        ) {
+          break;
+        }
         const monsterDef =
           GIANT_MONSTER_UNITS[
             Math.max(0, currentWaveNumber - 1 + bIdx) % GIANT_MONSTER_UNITS.length
@@ -10631,8 +11157,11 @@ export class BaseScene extends Phaser.Scene {
       activeDefs.push(seed);
     };
 
+    const qaBypass = this.qaBypassDeployGatesOnce;
+    const hangarOperational = this.isHangarOperational();
+    const allowGiantDeployment = qaBypass || hangarOperational;
     const selectedHeroSet = selection ? new Set<string>(selection.heroIds) : null;
-    const allowSentaiGroup = selection ? selection.includeSentaiGroup : true;
+    const allowSentaiGroup = allowGiantDeployment && (selection ? selection.includeSentaiGroup : false);
 
     // 0. 自訂英雄優先出戰（玩家親手設計，若編成有勾選即登場）
     if (customSquadDef && (!selectedHeroSet || selectedHeroSet.has(customSquadDef.id))) {
@@ -11088,12 +11617,12 @@ export class BaseScene extends Phaser.Scene {
 
     // 高空特攝支援戰機進場（僅於我方有派駐地面部隊／巨機時提供空中支援）
     const hasHeroJetSheet = this.textures.exists('hero-jet-sheet');
-    const willDeployGiant = selection
-      ? selection.giantIds.some((gid) => GIANT_HERO_UNITS.some((g) => g.id === gid))
-      : true;
+    this.qaBypassDeployGatesOnce = false;
+    const jetRequested = Boolean(selection?.includeSupportJet);
+    this.lastJetSelected = jetRequested;
     if (
       !this.liveJet &&
-      (activeDefs.length > 0 || willDeployGiant) &&
+      jetRequested &&
       (hasHeroJetSheet || this.textures.exists('hero-jet'))
     ) {
       let jetSpr: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
@@ -11120,22 +11649,24 @@ export class BaseScene extends Phaser.Scene {
       };
     }
 
-    // 我方巨大機器人由格納庫／入口區域發進參戰（若有編成選擇則嚴格依勾選派出；未指定時保留原本輪換邏輯）
+    // 我方巨大機器人須格納庫完工運作中（或 QA 繞過）先可由發射井出擊
     const hangarRoom = this.roomSystem.rooms.find(
-      (r) => r.type === 'hangar' && r.status !== 'constructing'
+      (r) => r.type === 'hangar' && r.status === 'operational' && r.hp > 0
     );
     const deployedGiants = this.giantWeaponSystem.getDeployedCombatants();
     const standaloneGiants = GIANT_HERO_UNITS.filter((g) => g.id !== 'giant_g03');
-    const selectedGiantDefs = selection
-      ? selection.giantIds
-          .map((gid) => GIANT_HERO_UNITS.find((g) => g.id === gid))
-          .filter((g): g is (typeof GIANT_HERO_UNITS)[number] => g !== undefined)
-      : [
-          standaloneGiants.length > 0
-            ? standaloneGiants[this.wavesCleared % standaloneGiants.length]!
-            : GIANT_HERO_UNITS[0]!,
-        ];
-    const shouldSpawnPrimaryGiant = selection ? selectedGiantDefs.length > 0 : true;
+    const selectedGiantDefs = !allowGiantDeployment
+      ? []
+      : selection
+        ? selection.giantIds
+            .map((gid) => GIANT_HERO_UNITS.find((g) => g.id === gid))
+            .filter((g): g is (typeof GIANT_HERO_UNITS)[number] => g !== undefined)
+        : [
+            standaloneGiants.length > 0
+              ? standaloneGiants[this.wavesCleared % standaloneGiants.length]!
+              : GIANT_HERO_UNITS[0]!,
+          ];
+    const shouldSpawnPrimaryGiant = allowGiantDeployment && selectedGiantDefs.length > 0;
     const giantHeroDef = selectedGiantDefs[0];
     const giantHeroFrame = giantHeroDef ? getGiantRobotSheetFrame(giantHeroDef.id) : undefined;
     const hasGiantRobotsSheet =
@@ -11281,6 +11812,14 @@ export class BaseScene extends Phaser.Scene {
         freezeMs: 0,
       };
       this.liveHeroMech = mechObj;
+      if (giantHeroDef) {
+        this.activeBattleGiants.set(giantHeroDef.id, {
+          name: giantHeroDef.name,
+          hp: giantMaxHp,
+          maxHp: giantMaxHp,
+          destroyed: false,
+        });
+      }
       this.applyMechLoadoutVisual(mechObj, loadout);
       this.recordAchievementProgress('giant_deploy', 1, 'add');
       this.playHangarLaunchPresentation(launchX, groundY, mechSpr);
@@ -11395,6 +11934,12 @@ export class BaseScene extends Phaser.Scene {
           slowPct: 0,
           freezeMs: 0,
           weaknessTypes: mappedElem ? [mappedElem, 'artillery'] : ['artillery'],
+        });
+        this.activeBattleGiants.set(extraDef.id, {
+          name: extraDef.name,
+          hp: extraMaxHp,
+          maxHp: extraMaxHp,
+          destroyed: false,
         });
       }
     }
@@ -11904,6 +12449,8 @@ export class BaseScene extends Phaser.Scene {
         y1: 0,
         x2: 0,
         y2: 0,
+        color: PALETTE_HEX.CYBER_CYAN,
+        width: 3,
         lifeMs: 0,
         maxLifeMs: 180,
       });
@@ -11980,18 +12527,20 @@ export class BaseScene extends Phaser.Scene {
       const b = this.activeBeams[i]!;
       if (!b.active) continue;
       const alpha = Phaser.Math.Clamp(b.lifeMs / b.maxLifeMs, 0, 1);
-      g.lineStyle(6, PALETTE_HEX.CYBER_CYAN, 0.35 * alpha);
+      const beamCol = b.color;
+      const beamW = b.width;
+      g.lineStyle(beamW * 2.2, beamCol, 0.32 * alpha);
       g.lineBetween(b.x1, b.y1, b.x2, b.y2);
-      g.lineStyle(3, PALETTE_HEX.CYBER_CYAN, 0.95 * alpha);
+      g.lineStyle(beamW, beamCol, 0.95 * alpha);
       g.lineBetween(b.x1, b.y1, b.x2, b.y2);
-      g.lineStyle(1.5, PALETTE_HEX.PURE_WHITE, alpha);
+      g.lineStyle(Math.max(1.2, beamW * 0.45), PALETTE_HEX.PURE_WHITE, alpha);
       g.lineBetween(b.x1, b.y1, b.x2, b.y2);
-      g.fillStyle(PALETTE_HEX.CYBER_CYAN, 0.8 * alpha);
-      g.fillCircle(b.x1, b.y1, 5);
-      g.fillCircle(b.x2, b.y2, 7);
+      g.fillStyle(beamCol, 0.85 * alpha);
+      g.fillCircle(b.x1, b.y1, beamW * 1.6);
+      g.fillCircle(b.x2, b.y2, beamW * 2.5);
       g.fillStyle(PALETTE_HEX.PURE_WHITE, alpha);
-      g.fillCircle(b.x1, b.y1, 2.5);
-      g.fillCircle(b.x2, b.y2, 3.5);
+      g.fillCircle(b.x1, b.y1, beamW * 0.8);
+      g.fillCircle(b.x2, b.y2, beamW * 1.25);
     }
     for (let i = 0; i < this.activeLightningArcs.length; i += 1) {
       const a = this.activeLightningArcs[i]!;
@@ -13998,7 +14547,28 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
-  private spawnLaserBeam(x1: number, y1: number, x2: number, y2: number): void {
+  private resetProjectileKindStats(): void {
+    this.projectileKindsFired.missile = 0;
+    this.projectileKindsFired.scatter = 0;
+    this.projectileKindsFired.homing = 0;
+    this.projectileKindsFired.beam = 0;
+    this.projectileKindsFired.orb = 0;
+    this.projectileKindsFired.tracer = 0;
+  }
+
+  private recordProjectileFired(kind: ProjectileKind): void {
+    this.projectileKindsFired[kind] += 1;
+  }
+
+  private spawnLaserBeam(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: number = PALETTE_HEX.CYBER_CYAN,
+    width = 3
+  ): void {
+    this.recordProjectileFired('beam');
     audioSystem.playSfx('laser');
     for (let i = 0; i < this.activeBeams.length; i += 1) {
       const b = this.activeBeams[i]!;
@@ -14008,11 +14578,279 @@ export class BaseScene extends Phaser.Scene {
         b.y1 = y1;
         b.x2 = x2;
         b.y2 = y2;
+        b.color = color;
+        b.width = width;
         b.lifeMs = 180;
         b.maxLifeMs = 180;
         return;
       }
     }
+  }
+
+  private resolveDefenderProjectileKind(
+    def: BaseScene['liveDefenders'][number]
+  ): Exclude<ProjectileKind, 'homing'> | 'homing' {
+    if (def.vehicleSpec) {
+      const vk = def.vehicleSpec.vehicleKind;
+      if (vk === 'jet' || vk === 'tank' || vk === 'submarine_train') return 'missile';
+      if (vk === 'helicopter') return 'homing';
+      return 'tracer';
+    }
+    const wt = def.weaknessTypes;
+    if (wt?.includes('lightning') || def.id === 'hero_h01' || def.id === 'hero_h04' || def.id === 'hero_zero') {
+      return 'beam';
+    }
+    if (wt?.includes('artillery')) {
+      return 'scatter';
+    }
+    if (wt?.includes('firearms') || wt?.includes('wind') || def.id === 'hero_h02' || def.id === 'hero_h07' || def.id === 'hero_hayabusa') {
+      return 'tracer';
+    }
+    return 'orb';
+  }
+
+  private resolveEnemyProjectileKind(
+    enemy: BaseScene['liveEnemies'][number]
+  ): ProjectileKind {
+    if (enemy.isGiantMonster) {
+      return (enemy.attackCount ?? 0) % 2 === 1 ? 'scatter' : 'missile';
+    }
+    if (enemy.isOutpost) {
+      return 'missile';
+    }
+    if (enemy.isTurretDefender) {
+      return 'tracer';
+    }
+    if (enemy.isGiant) {
+      return (enemy.attackCount ?? 0) % 2 === 0 ? 'beam' : 'missile';
+    }
+    if (enemy.isR1Villain) {
+      const uid = enemy.unitId ?? '';
+      if (uid === 'villain_v01' || uid === 'villain_v04' || uid === 'villain_v07' || uid === 'villain_v10') {
+        return 'beam';
+      }
+      if (uid === 'villain_v02' || uid === 'villain_v05' || uid === 'villain_v08') {
+        return 'tracer';
+      }
+      return 'orb';
+    }
+    return 'tracer';
+  }
+
+  private spawnStyledProjectile(params: {
+    kind: Exclude<ProjectileKind, 'beam'>;
+    fromSide: 'player' | 'enemy';
+    x: number;
+    y: number;
+    targetX: number;
+    targetY: number;
+    damage: number;
+    tint?: number;
+    scaleMult?: number;
+    applyHeroTechEffects?: boolean;
+    attackWeaknessTypes?: readonly BossWeaknessType[];
+    pelletCount?: number;
+  }): void {
+    const {
+      kind,
+      fromSide,
+      x,
+      y,
+      targetX,
+      targetY,
+      damage,
+      tint,
+      scaleMult = 1,
+      applyHeroTechEffects,
+      attackWeaknessTypes,
+    } = params;
+    const dx = targetX - x;
+    const dy = targetY - y;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const dir = dx >= 0 ? 1 : -1;
+    const hasCombatSheet = this.textures.exists('fx-combat-sheet');
+
+    if (kind === 'scatter') {
+      const count = Phaser.Math.Clamp(params.pelletCount ?? 3, 3, 5);
+      // 總傷害分攤，避免散射令 DPS 爆表
+      const pelletDmg = Math.max(4, Math.round(damage / count));
+      const baseAngle = Math.atan2(dy, dx);
+      const spreadHalf = 0.24;
+      const speed = fromSide === 'player' ? 350 : 285;
+      const pelletTint =
+        tint ?? (fromSide === 'player' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.AMBER_ORANGE);
+      let firedAny = false;
+      for (let i = 0; i < count; i += 1) {
+        const frac = count === 1 ? 0 : i / (count - 1) - 0.5;
+        const ang = baseAngle + frac * spreadHalf * 2;
+        const proj = this.acquirePooledProjectile(
+          hasCombatSheet ? 'fx-combat-sheet' : 'fx-energy-orb',
+          hasCombatSheet ? FX_COMBAT_FRAME.ENERGY_ORB : undefined
+        );
+        if (!proj) break;
+        const sx = (hasCombatSheet ? 0.14 : 0.9) * scaleMult;
+        const sy = (hasCombatSheet ? 0.08 : 0.55) * scaleMult;
+        proj
+          .setPosition(x, y)
+          .setDepth(9510)
+          .setScale(sx, sy)
+          .setRotation(ang)
+          .setTint(pelletTint)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        this.liveProjectiles.push({
+          sprite: proj,
+          vx: Math.cos(ang) * speed,
+          vy: Math.sin(ang) * speed,
+          fromSide,
+          damage: pelletDmg,
+          explosive: false,
+          lifeMs: 1450,
+          kind: 'scatter',
+          applyHeroTechEffects,
+          attackWeaknessTypes,
+        });
+        firedAny = true;
+      }
+      if (firedAny) {
+        this.recordProjectileFired('scatter');
+      }
+      return;
+    }
+
+    if (kind === 'missile') {
+      const proj = this.acquirePooledProjectile(
+        hasCombatSheet ? 'fx-combat-sheet' : 'fx-missile',
+        hasCombatSheet ? FX_COMBAT_FRAME.MISSILE : undefined
+      );
+      if (!proj) return;
+      // 弧線彈道：計算拋物線初速，令飛彈呈明顯拱形飛向目標並帶小範圍爆炸
+      const gravity = 320;
+      const flightSec = Phaser.Math.Clamp(dist / 300, 0.42, 1.35);
+      const vx = dx / flightSec;
+      const vy = (dy - 0.5 * gravity * flightSec * flightSec) / flightSec;
+      proj
+        .setPosition(x, y)
+        .setDepth(9512)
+        .setScale((hasCombatSheet ? 0.24 : 1.0) * scaleMult)
+        .setRotation(Math.atan2(vy, vx));
+      if (tint !== undefined) {
+        proj.setTint(tint);
+      }
+      this.liveProjectiles.push({
+        sprite: proj,
+        vx,
+        vy,
+        fromSide,
+        damage,
+        explosive: true,
+        lifeMs: 2600,
+        kind: 'missile',
+        gravity,
+        aoeRadiusPx: 68,
+        smokeAccumMs: 0,
+        applyHeroTechEffects,
+        attackWeaknessTypes,
+      });
+      this.recordProjectileFired('missile');
+      return;
+    }
+
+    if (kind === 'homing') {
+      const proj = this.acquirePooledProjectile(
+        hasCombatSheet ? 'fx-combat-sheet' : 'fx-missile',
+        hasCombatSheet ? FX_COMBAT_FRAME.MISSILE : undefined
+      );
+      if (!proj) return;
+      const speed = 290;
+      const launchAngle = Math.atan2(dy - 55, dx);
+      const vx = Math.cos(launchAngle) * speed;
+      const vy = Math.sin(launchAngle) * speed;
+      proj
+        .setPosition(x, y)
+        .setDepth(9512)
+        .setScale((hasCombatSheet ? 0.22 : 0.95) * scaleMult)
+        .setRotation(launchAngle)
+        .setTint(tint ?? (fromSide === 'player' ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.ROYAL_PURPLE));
+      this.liveProjectiles.push({
+        sprite: proj,
+        vx,
+        vy,
+        fromSide,
+        damage,
+        explosive: true,
+        lifeMs: 2800,
+        kind: 'homing',
+        speedPx: speed,
+        turnRateRadPerSec: 3.1,
+        smokeAccumMs: 0,
+        applyHeroTechEffects,
+        attackWeaknessTypes,
+      });
+      this.recordProjectileFired('homing');
+      return;
+    }
+
+    if (kind === 'tracer') {
+      const hasTracerTex = this.textures.exists('fx-tracer');
+      const proj = this.acquirePooledProjectile(
+        hasTracerTex ? 'fx-tracer' : hasCombatSheet ? 'fx-combat-sheet' : 'fx-energy-orb',
+        !hasTracerTex && hasCombatSheet ? FX_COMBAT_FRAME.ENERGY_ORB : undefined
+      );
+      if (!proj) return;
+      const speed = fromSide === 'player' ? 430 : 350;
+      const ang = Math.atan2(dy, dx);
+      proj
+        .setPosition(x, y)
+        .setDepth(9506)
+        .setRotation(ang)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setTint(tint ?? (fromSide === 'player' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.CRIMSON_RED));
+      if (hasTracerTex) {
+        proj.setScale(1.15 * scaleMult, 0.9 * scaleMult);
+      } else {
+        proj.setScale(0.22 * scaleMult, 0.055 * scaleMult);
+      }
+      this.liveProjectiles.push({
+        sprite: proj,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed,
+        fromSide,
+        damage,
+        explosive: false,
+        lifeMs: 1600,
+        kind: 'tracer',
+        applyHeroTechEffects,
+        attackWeaknessTypes,
+      });
+      this.recordProjectileFired('tracer');
+      return;
+    }
+
+    // orb（魔法／神秘能量球）
+    const orb = this.createEnergyOrbSprite(
+      x,
+      y,
+      dir,
+      scaleMult,
+      tint ?? (fromSide === 'player' ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.ROYAL_PURPLE)
+    );
+    if (!orb) return;
+    const orbSpeed = fromSide === 'player' ? 280 : 245;
+    const ang = Math.atan2(dy, dx);
+    orb.setFlipX(false).setRotation(ang);
+    this.liveProjectiles.push({
+      sprite: orb,
+      vx: Math.cos(ang) * orbSpeed,
+      vy: Math.sin(ang) * orbSpeed,
+      fromSide,
+      damage,
+      explosive: false,
+      lifeMs: 2000,
+      kind: 'orb',
+      applyHeroTechEffects,
+      attackWeaknessTypes,
+    });
+    this.recordProjectileFired('orb');
   }
 
   private spawnChainLightningArc(
@@ -15270,41 +16108,49 @@ export class BaseScene extends Phaser.Scene {
         this.spawnSparkBurst(target.sprite.x, targetY, target.isGiant);
         this.spawnSurfaceExplosion(target.sprite.x, targetY, false);
       } else {
-        const isMissile = turret.type === 'missile' || turret.type === 'drill_bomb';
-        const projSpeed = turret.type === 'machine_gun' ? 380 : 280;
         const aimY = target.isEnemyFacility
           ? target.sprite.y - 24
           : target.flying
             ? target.sprite.y - 26
-            : groundY - 22;
-        const aimDy = aimY - turretY;
-        const aimLen = Math.max(1, Math.hypot(dx, aimDy));
-        const useCombatMissile = isMissile && this.textures.exists('fx-combat-sheet');
-        const proj = this.acquirePooledProjectile(
-          useCombatMissile ? 'fx-combat-sheet' : isMissile ? 'fx-missile' : 'fx-tracer',
-          useCombatMissile ? FX_COMBAT_FRAME.MISSILE : undefined
-        );
-        if (proj) {
-          proj
-            .setPosition(turretX, turretY)
-            .setDepth(useCombatMissile ? 9505 : 9500)
-            .setScale(useCombatMissile ? 0.24 : 1)
-            .setFlipX(dir < 0);
-          this.liveProjectiles.push({
-            sprite: proj,
-            vx: target.isEnemyFacility ? (dx / aimLen) * projSpeed : dir * projSpeed,
-            vy: target.isEnemyFacility
-              ? (aimDy / aimLen) * projSpeed
-              : turret.type === 'missile'
-                ? -18
-                : 10,
+            : groundY - (target.isGiant ? 52 : 22);
+        if (turret.type === 'missile') {
+          this.spawnStyledProjectile({
+            kind: 'homing',
             fromSide: 'player',
+            x: turretX,
+            y: turretY,
+            targetX: target.sprite.x,
+            targetY: aimY,
             damage: dmg,
-            explosive: isMissile,
-            lifeMs: 2600,
-            kind: isMissile ? 'missile' : 'tracer',
-            smokeAccumMs: 0,
-            attackWeaknessTypes: isMissile ? ['artillery'] : ['firearms'],
+            tint: PALETTE_HEX.CYBER_CYAN,
+            attackWeaknessTypes: ['artillery'],
+          });
+        } else if (turret.type === 'drill_bomb') {
+          this.spawnStyledProjectile({
+            kind: 'missile',
+            fromSide: 'player',
+            x: turretX,
+            y: turretY,
+            targetX: target.sprite.x,
+            targetY: aimY,
+            damage: dmg,
+            tint: PALETTE_HEX.AMBER_ORANGE,
+            scaleMult: 1.15,
+            attackWeaknessTypes: ['artillery'],
+          });
+        } else {
+          // 機槍砲台：直射曳光彈為主，每第 3 輪改以 3 發散射壓制（傷害分攤）
+          const useScatter = Math.floor(this.simTimeMs / 480 + slot) % 3 === 0;
+          this.spawnStyledProjectile({
+            kind: useScatter ? 'scatter' : 'tracer',
+            fromSide: 'player',
+            x: turretX,
+            y: turretY,
+            targetX: target.sprite.x,
+            targetY: aimY,
+            damage: dmg,
+            pelletCount: 3,
+            attackWeaknessTypes: ['firearms'],
           });
         }
         audioSystem.playSfx('click');
@@ -15352,24 +16198,25 @@ export class BaseScene extends Phaser.Scene {
         }
       }
       if (target && j.fireCooldownMs <= 0 && Math.abs(target.sprite.x - j.sprite.x) < 380) {
-        const dx = target.sprite.x - j.sprite.x;
-        const dy = (target.isEnemyFacility ? target.sprite.y - 24 : groundY - 22) - j.sprite.y;
-        const len = Math.max(1, Math.hypot(dx, dy));
-        const orb = this.createEnergyOrbSprite(j.sprite.x, j.sprite.y + 10, 1, 1.0);
-        if (orb) {
-          orb.setFlipX(false).setRotation(Math.atan2(dy, dx));
-          this.liveProjectiles.push({
-            sprite: orb,
-            vx: (dx / len) * 340,
-            vy: (dy / len) * 340,
-            fromSide: 'player',
-            damage: Math.round(22 * (1 + this.playerHeroTechStats.turretDamagePct * 0.5)),
-            explosive: true,
-            lifeMs: 1800,
-            kind: 'orb',
-            applyHeroTechEffects: true,
-          });
-        }
+        // 支援戰機必定發射弧線空對地飛彈（missile，唔准用能量球）
+        const aimY = target.isEnemyFacility
+          ? target.sprite.y - 24
+          : target.flying
+            ? target.sprite.y - 26
+            : groundY - (target.isGiant ? 56 : 22);
+        this.spawnStyledProjectile({
+          kind: 'missile',
+          fromSide: 'player',
+          x: j.sprite.x + j.dir * 16,
+          y: j.sprite.y + 10,
+          targetX: target.sprite.x,
+          targetY: aimY,
+          damage: Math.round(22 * (1 + this.playerHeroTechStats.turretDamagePct * 0.5)),
+          tint: PALETTE_HEX.GOLD_BRIGHT,
+          scaleMult: 0.95,
+          applyHeroTechEffects: true,
+          attackWeaknessTypes: ['artillery'],
+        });
         this.spawnMuzzleFlash(j.sprite.x + j.dir * 26, j.sprite.y + 8, j.dir, 0.18);
         if (j.sprite instanceof Phaser.GameObjects.Sprite && this.textures.exists('hero-jet-sheet')) {
           this.playOneShotAnim(j.sprite, 'hero-jet-ai-fire', 'hero-jet-ai-fly');
@@ -15618,41 +16465,28 @@ export class BaseScene extends Phaser.Scene {
             }
             const fireX = m.sprite.x + dir * 48;
             triggerProceduralRecoil(m.motion, dir, true);
-            const useRocketPunch = this.textures.exists('fx-combat-sheet');
-            if (useRocketPunch) {
-              triggerProceduralSpecialBurst(
-                m.motion,
-                m.sprite.x + dir * 48,
-                fireY,
-                PALETTE_HEX.AMBER_ORANGE,
-                PALETTE_HEX.GOLD_BRIGHT,
-                this.battleParticlePool
-              );
-            }
+            triggerProceduralSpecialBurst(
+              m.motion,
+              m.sprite.x + dir * 48,
+              fireY,
+              PALETTE_HEX.AMBER_ORANGE,
+              PALETTE_HEX.GOLD_BRIGHT,
+              this.battleParticlePool
+            );
             this.spawnMuzzleFlash(m.sprite.x + dir * 50, fireY, dir, 0.32);
-            const projSpr = useRocketPunch
-              ? this.acquirePooledProjectile('fx-combat-sheet', FX_COMBAT_FRAME.MISSILE)
-              : this.createEnergyOrbSprite(fireX, fireY, dir, 1.45);
-            if (projSpr) {
-              if (useRocketPunch) {
-                projSpr.setPosition(fireX, fireY).setDepth(9510).setScale(0.32).setFlipX(dir < 0);
-              }
-              const mdx = target.sprite.x - fireX;
-              const mdy = target.isEnemyFacility ? targetY - fireY : 0;
-              const mLen = Math.max(1, Math.hypot(mdx, mdy));
-              this.liveProjectiles.push({
-                sprite: projSpr,
-                vx: target.isEnemyFacility ? (mdx / mLen) * 320 : dir * 320,
-                vy: target.isEnemyFacility ? (mdy / mLen) * 320 : 0,
-                fromSide: 'player',
-                damage: Math.max(26, Math.round(m.atk * 0.6)),
-                explosive: true,
-                lifeMs: 2200,
-                kind: useRocketPunch ? 'missile' : 'orb',
-                smokeAccumMs: 0,
-                applyHeroTechEffects: true,
-              });
-            }
+            this.spawnStyledProjectile({
+              kind: 'missile',
+              fromSide: 'player',
+              x: fireX,
+              y: fireY,
+              targetX: target.sprite.x,
+              targetY: targetY,
+              damage: Math.max(26, Math.round(m.atk * 0.6)),
+              tint: PALETTE_HEX.AMBER_ORANGE,
+              scaleMult: 1.25,
+              applyHeroTechEffects: true,
+              attackWeaknessTypes: ['artillery'],
+            });
             m.fireCooldownMs = Math.round(loadout.fireCooldownMs / pAtkSpeedDiv);
           } else if (loadout.attackMode === 'artillery_salvo') {
             // 遠程炮擊「重砲殲滅」：雙肩導彈齊射＋每第 2 發追加貫穿鐳射！
@@ -15699,28 +16533,16 @@ export class BaseScene extends Phaser.Scene {
             } else {
               for (let sal = 0; sal < 2; sal += 1) {
                 const sy = fireY - 12 + sal * 20;
-                const hasCombatSheet = this.textures.exists('fx-combat-sheet');
-                const projSpr = hasCombatSheet
-                  ? this.acquirePooledProjectile('fx-combat-sheet', FX_COMBAT_FRAME.MISSILE)
-                  : this.createEnergyOrbSprite(m.sprite.x + dir * 48, sy, dir, 1.3, loadout.accentColor);
-                if (!projSpr) continue;
-                if (hasCombatSheet) {
-                  projSpr
-                    .setPosition(m.sprite.x + dir * 48, sy)
-                    .setDepth(9510)
-                    .setScale(0.28)
-                    .setFlipX(dir < 0);
-                }
-                this.liveProjectiles.push({
-                  sprite: projSpr,
-                  vx: dir * 350,
-                  vy: sal === 0 ? -10 : 8,
-                  fromSide: 'player',
-                  damage: Math.max(22, Math.round(m.atk * 0.42)),
-                  explosive: true,
-                  lifeMs: 2400,
+                this.spawnStyledProjectile({
                   kind: 'missile',
-                  smokeAccumMs: 0,
+                  fromSide: 'player',
+                  x: m.sprite.x + dir * 48,
+                  y: sy,
+                  targetX: target.sprite.x + (sal === 0 ? -12 : 12),
+                  targetY: targetY,
+                  damage: Math.max(22, Math.round(m.atk * 0.42)),
+                  tint: loadout.accentColor,
+                  scaleMult: 1.15,
                   applyHeroTechEffects: true,
                   attackWeaknessTypes: ['artillery'],
                 });
@@ -15729,7 +16551,7 @@ export class BaseScene extends Phaser.Scene {
             }
             m.fireCooldownMs = Math.round(loadout.fireCooldownMs / pAtkSpeedDiv);
           } else {
-            // 飛行高速「蒼穹疾翼」：高速雙聯電漿光彈連射
+            // 飛行高速「蒼穹疾翼」：4 發散射重砲／追蹤彈（總傷害分攤，唔用單調能量球）
             triggerProceduralRecoil(m.motion, dir, false);
             if (m.actionSpec) {
               const rapidAnimKey =
@@ -15739,28 +16561,20 @@ export class BaseScene extends Phaser.Scene {
               this.playGiantActionAnim(m.sprite, rapidAnimKey, 'normal');
             }
             this.spawnMuzzleFlash(m.sprite.x + dir * 46, fireY, dir, 0.28);
-            for (let b = 0; b < 2; b += 1) {
-              const orb = this.createEnergyOrbSprite(
-                m.sprite.x + dir * (42 + b * 14),
-                fireY - 8 + b * 16,
-                dir,
-                1.2,
-                loadout.accentColor
-              );
-              if (!orb) continue;
-              this.liveProjectiles.push({
-                sprite: orb,
-                vx: dir * 400,
-                vy: (b === 0 ? 12 : -8),
-                fromSide: 'player',
-                damage: Math.max(18, Math.round(m.atk * 0.38)),
-                explosive: b === 0,
-                lifeMs: 1800,
-                kind: 'orb',
-                applyHeroTechEffects: true,
-                attackWeaknessTypes: ['wind', 'firearms'],
-              });
-            }
+            this.spawnStyledProjectile({
+              kind: 'scatter',
+              fromSide: 'player',
+              x: m.sprite.x + dir * 44,
+              y: fireY,
+              targetX: target.sprite.x,
+              targetY: targetY,
+              damage: Math.max(36, Math.round(m.atk * 0.76)),
+              tint: loadout.accentColor,
+              scaleMult: 1.15,
+              pelletCount: 4,
+              applyHeroTechEffects: true,
+              attackWeaknessTypes: ['wind', 'firearms'],
+            });
             audioSystem.playSfx('special');
             m.fireCooldownMs = Math.round(loadout.fireCooldownMs / pAtkSpeedDiv);
           }
@@ -16017,41 +16831,50 @@ export class BaseScene extends Phaser.Scene {
                 defDir
               );
             }
-            const orb = this.createEnergyOrbSprite(
-              muzzleX,
-              muzzleY,
-              defDir,
-              def.vehicleSpec ? 0.95 : 0.85,
-              def.vehicleSpec?.color
-            );
-            if (orb) {
-              let vx = defDir * (def.vehicleSpec ? 285 : 270);
-              let vy = 0;
-              const aimY = target.isEnemyFacility
-                ? target.sprite.y - 24
-                : def.vehicleSpec?.flying
-                  ? groundY - (target.isGiant ? 56 : 24)
-                  : null;
-              if (aimY !== null) {
-                const speed = def.vehicleSpec?.flying ? 310 : 270;
-                const ddx = target.sprite.x - muzzleX;
-                const ddy = aimY - muzzleY;
-                const dlen = Math.max(1, Math.hypot(ddx, ddy));
-                vx = (ddx / dlen) * speed;
-                vy = (ddy / dlen) * speed;
-                orb.setFlipX(false).setRotation(Math.atan2(ddy, ddx));
-              }
-              this.liveProjectiles.push({
-                sprite: orb,
-                vx,
-                vy,
+            const aimY = target.isEnemyFacility
+              ? target.sprite.y - 24
+              : target.flying
+                ? target.sprite.y - 26
+                : groundY - (target.isGiant ? 56 : 24);
+            const defDmg = Math.max(10, Math.round(def.atk * (def.vehicleSpec ? 0.5 : 0.45)));
+            const projKind = this.resolveDefenderProjectileKind(def);
+            if (projKind === 'beam') {
+              const beamCol = def.vehicleSpec?.color ?? def.customColorHex ?? PALETTE_HEX.CYBER_CYAN;
+              this.spawnLaserBeam(muzzleX, muzzleY, target.sprite.x, aimY, beamCol, 2.8);
+              const dealt = this.applyHeroTechHitToEnemy(
+                target,
+                defDmg,
+                true,
+                def,
+                def.weaknessTypes
+              );
+              this.spawnDamageNumber(target.sprite.x, aimY - 12, dealt, 'player');
+              const isStationary = Boolean(
+                target.isOutpost || target.isTurretDefender || target.isEnemyFacility
+              );
+              this.applyUnitHitFeedback(
+                target.sprite,
+                target.shadow,
+                isStationary ? 0 : defDir,
+                target.isGiant,
+                undefined,
+                undefined,
+                target.motion
+              );
+              this.triggerGiantHitOrBlockAction(target);
+              this.spawnSparkBurst(target.sprite.x, aimY, target.isGiant);
+            } else {
+              this.spawnStyledProjectile({
+                kind: projKind,
                 fromSide: 'player',
-                damage: Math.max(10, Math.round(def.atk * (def.vehicleSpec ? 0.5 : 0.45))),
-                explosive:
-                  def.vehicleSpec?.vehicleKind === 'tank' ||
-                  def.vehicleSpec?.vehicleKind === 'submarine_train',
-                lifeMs: 1800,
-                kind: 'orb',
+                x: muzzleX,
+                y: muzzleY,
+                targetX: target.sprite.x,
+                targetY: aimY,
+                damage: defDmg,
+                tint: def.vehicleSpec?.color ?? def.customColorHex,
+                scaleMult: def.vehicleSpec ? 0.95 : 0.85,
+                pelletCount: 3,
                 applyHeroTechEffects: true,
                 attackWeaknessTypes: def.weaknessTypes,
               });
@@ -16385,42 +17208,77 @@ export class BaseScene extends Phaser.Scene {
                     ? enemy.sprite.y - 26
                     : groundY - (enemy.isR1Villain ? 28 : 22);
         const orbX = enemy.sprite.x + enemyDir * (enemy.isOutpost ? 44 : enemy.isGiant ? 46 : 18);
-        const orb = this.createEnergyOrbSprite(
-          orbX,
-          orbY,
-          enemyDir,
-          enemy.isOutpost
-            ? 1.35
-            : enemy.isGiantMonster
-              ? 1.55
-              : enemy.isGiant
-                ? 1.35
-                : enemy.isR1Villain
-                  ? 1.0
-                  : 0.85,
+        const enemyProjKind = this.resolveEnemyProjectileKind(enemy);
+        const enemyDmg = Math.max(
+          enemy.isGiantMonster ? 12 : 6,
+          Math.round(enemy.atk * (enemy.isGiantMonster ? 0.42 : 0.35))
+        );
+        const enemyTargetY =
+          activeHeroMech && Math.abs(targetX - activeHeroMech.sprite.x) < 28
+            ? groundY - 56
+            : groundY - 26;
+        const enemyTint =
           enemy.isOutpost || enemy.isGiantMonster || enemy.isEnemyFacility
             ? PALETTE_HEX.AMBER_ORANGE
             : enemy.isR1Villain
               ? PALETTE_HEX.ROYAL_PURPLE
-              : PALETTE_HEX.CRIMSON_RED
-        );
-        const eProjSpeed = enemy.isGiantMonster ? 260 : 240;
-        const edx = targetX - orbX;
-        const edy = enemy.isEnemyFacility ? groundY - 26 - orbY : 0;
-        const eLen = Math.max(1, Math.hypot(edx, edy));
-        if (orb) {
-          this.liveProjectiles.push({
-            sprite: orb,
-            vx: enemy.isEnemyFacility ? (edx / eLen) * eProjSpeed : enemyDir * eProjSpeed,
-            vy: enemy.isEnemyFacility ? (edy / eLen) * eProjSpeed : 0,
+              : PALETTE_HEX.CRIMSON_RED;
+        if (enemyProjKind === 'beam') {
+          this.spawnLaserBeam(
+            orbX,
+            orbY,
+            targetX,
+            enemyTargetY,
+            enemyTint,
+            enemy.isGiant ? 3.5 : 2.4
+          );
+          if (activeHeroMech && Math.abs(targetX - activeHeroMech.sprite.x) < 42) {
+            const mitigated = Math.max(3, Math.round(enemyDmg * (hasShieldTurret ? 0.45 : 0.75)));
+            const dealt = this.applyHeroTechHitToPlayerTarget(activeHeroMech, mitigated, true);
+            this.spawnDamageNumber(activeHeroMech.sprite.x, activeHeroMech.sprite.y - 96, dealt, 'enemy');
+            this.applyUnitHitFeedback(
+              activeHeroMech.sprite,
+              activeHeroMech.shadow,
+              enemyDir,
+              true,
+              undefined,
+              undefined,
+              activeHeroMech.motion
+            );
+            this.spawnSparkBurst(activeHeroMech.sprite.x, enemyTargetY, true);
+          } else if (nearestDef) {
+            const mitigated = Math.max(
+              2,
+              Math.round((enemyDmg - nearestDef.def * 0.15) * (hasShieldTurret ? 0.5 : 1))
+            );
+            const dealt = this.applyHeroTechHitToPlayerTarget(nearestDef, mitigated, false);
+            if (dealt > 0) {
+              this.spawnDamageNumber(nearestDef.sprite.x, nearestDef.sprite.y - 42, dealt, 'enemy');
+            }
+            this.applyUnitHitFeedback(
+              nearestDef.sprite,
+              nearestDef.shadow,
+              enemyDir,
+              false,
+              undefined,
+              undefined,
+              nearestDef.motion,
+              nearestDef.customColorHex
+            );
+            this.spawnSparkBurst(nearestDef.sprite.x, enemyTargetY, false);
+          }
+        } else {
+          this.spawnStyledProjectile({
+            kind: enemyProjKind,
             fromSide: 'enemy',
-            damage: Math.max(
-              enemy.isGiantMonster ? 12 : 6,
-              Math.round(enemy.atk * (enemy.isGiantMonster ? 0.42 : 0.35))
-            ),
-            explosive: enemy.isGiant || Boolean(enemy.isOutpost),
-            lifeMs: 2200,
-            kind: 'orb',
+            x: orbX,
+            y: orbY,
+            targetX,
+            targetY: enemyTargetY,
+            damage: enemyDmg,
+            tint: enemyTint,
+            scaleMult: enemy.isGiantMonster ? 1.25 : enemy.isGiant ? 1.15 : 0.9,
+            pelletCount: enemy.isGiantMonster ? 4 : 3,
           });
         }
         enemy.fireCooldownMs = Math.round(
@@ -16479,25 +17337,90 @@ export class BaseScene extends Phaser.Scene {
     // 3.5 Boss 階段轉換、技能預警繪製與大招結算
     this.updateBossAIInLiveBattle(delta, groundY, entranceX);
 
-    // 4. 更新飛行子彈／光彈碰撞與爆炸
+    // 4. 更新飛行子彈／飛彈／追蹤彈／散射彈／光彈碰撞與爆炸（零配置熱迴圈）
     for (let i = this.liveProjectiles.length - 1; i >= 0; i -= 1) {
       const p = this.liveProjectiles[i]!;
       p.lifeMs -= delta;
+      if (p.gravity) {
+        p.vy += p.gravity * dt;
+      }
+      if (p.kind === 'homing') {
+        // 有限轉向率追蹤最近敵對目標
+        let hTargetX = 0;
+        let hTargetY = 0;
+        let hasHTarget = false;
+        let bestDist = Infinity;
+        if (p.fromSide === 'player') {
+          for (let ei = 0; ei < this.liveEnemies.length; ei += 1) {
+            const cand = this.liveEnemies[ei]!;
+            if (cand.hp <= 0 || !cand.sprite.active) continue;
+            const d = Math.abs(cand.sprite.x - p.sprite.x);
+            if (d < bestDist) {
+              bestDist = d;
+              hTargetX = cand.sprite.x;
+              hTargetY = cand.isEnemyFacility
+                ? cand.sprite.y - 24
+                : cand.flying
+                  ? cand.sprite.y - 26
+                  : groundY - (cand.isGiant ? 52 : 24);
+              hasHTarget = true;
+            }
+          }
+        } else {
+          for (let di = 0; di < this.liveDefenders.length; di += 1) {
+            const cand = this.liveDefenders[di]!;
+            if (cand.fusedHidden || cand.hp <= 0 || !cand.sprite.active) continue;
+            const d = Math.abs(cand.sprite.x - p.sprite.x);
+            if (d < bestDist) {
+              bestDist = d;
+              hTargetX = cand.sprite.x;
+              hTargetY = cand.sprite.y - 24;
+              hasHTarget = true;
+            }
+          }
+          if (
+            this.liveHeroMech &&
+            this.liveHeroMech.hp > 0 &&
+            this.liveHeroMech.sprite.active &&
+            Math.abs(this.liveHeroMech.sprite.x - p.sprite.x) < bestDist
+          ) {
+            hTargetX = this.liveHeroMech.sprite.x;
+            hTargetY = this.liveHeroMech.sprite.y - 54;
+            hasHTarget = true;
+          }
+        }
+        if (hasHTarget) {
+          const desiredAng = Math.atan2(hTargetY - p.sprite.y, hTargetX - p.sprite.x);
+          const curAng = Math.atan2(p.vy, p.vx);
+          let diffAng = desiredAng - curAng;
+          while (diffAng > Math.PI) diffAng -= Math.PI * 2;
+          while (diffAng < -Math.PI) diffAng += Math.PI * 2;
+          const maxTurn = (p.turnRateRadPerSec ?? 3.1) * dt;
+          const nextAng = curAng + Phaser.Math.Clamp(diffAng, -maxTurn, maxTurn);
+          const spd = p.speedPx ?? 290;
+          p.vx = Math.cos(nextAng) * spd;
+          p.vy = Math.sin(nextAng) * spd;
+        }
+      }
       p.sprite.x += p.vx * dt;
       p.sprite.y += p.vy * dt;
-      if (p.kind === 'missile') {
+      if (p.gravity || p.kind === 'homing') {
+        p.sprite.setRotation(Math.atan2(p.vy, p.vx));
+      }
+      if (p.kind === 'missile' || p.kind === 'homing') {
         p.smokeAccumMs = (p.smokeAccumMs ?? 0) + delta;
-        if (p.smokeAccumMs >= 90) {
+        if (p.smokeAccumMs >= 80) {
           p.smokeAccumMs = 0;
-          const tailDir = p.vx >= 0 ? 1 : -1;
+          const spdLen = Math.max(1, Math.hypot(p.vx, p.vy));
           this.spawnMissileSmokeParticle(
-            p.sprite.x - tailDir * 14,
-            p.sprite.y + (this.rng() - 0.5) * 4
+            p.sprite.x - (p.vx / spdLen) * 14,
+            p.sprite.y - (p.vy / spdLen) * 14 + (this.rng() - 0.5) * 4
           );
         }
       }
 
       let hit = false;
+      const groundImpact = p.gravity !== undefined && p.sprite.y >= groundY - 4;
       if (p.fromSide === 'player') {
         for (const e of this.liveEnemies) {
           const hitRadius = e.isOutpost
@@ -16557,11 +17480,64 @@ export class BaseScene extends Phaser.Scene {
               );
               this.triggerGiantHitOrBlockAction(e, false);
             }
-            this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive || e.isGiant);
-            this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
+            // 飛彈小範圍濺射爆炸（missile AoE）
+            if (p.kind === 'missile' && p.aoeRadiusPx) {
+              const splashDmg = Math.max(4, Math.round(p.damage * 0.55));
+              for (let si = 0; si < this.liveEnemies.length; si += 1) {
+                const other = this.liveEnemies[si]!;
+                if (other === e || other.hp <= 0 || !other.sprite.active) continue;
+                if (Math.abs(other.sprite.x - p.sprite.x) <= p.aoeRadiusPx) {
+                  const sDealt = this.applyHeroTechHitToEnemy(
+                    other,
+                    splashDmg,
+                    false,
+                    null,
+                    p.attackWeaknessTypes
+                  );
+                  this.spawnDamageNumber(other.sprite.x, p.sprite.y - 16, sDealt, 'player');
+                }
+              }
+            }
+            // 依彈道類型區分命中特效
+            if (p.kind === 'missile' || p.kind === 'homing') {
+              this.spawnSparkBurst(p.sprite.x, p.sprite.y, true);
+              this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.kind === 'missile');
+            } else if (p.kind === 'orb') {
+              this.battleParticlePool.spawnSpecialBurst(
+                p.sprite.x,
+                p.sprite.y,
+                PALETTE_HEX.CYBER_CYAN,
+                PALETTE_HEX.ROYAL_PURPLE,
+                false
+              );
+              this.spawnSparkBurst(p.sprite.x, p.sprite.y, false);
+            } else {
+              this.spawnSparkBurst(p.sprite.x, p.sprite.y, false);
+            }
             hit = true;
             break;
           }
+        }
+        if (!hit && groundImpact) {
+          if (p.kind === 'missile' && p.aoeRadiusPx) {
+            const splashDmg = Math.max(4, Math.round(p.damage * 0.55));
+            for (let si = 0; si < this.liveEnemies.length; si += 1) {
+              const other = this.liveEnemies[si]!;
+              if (other.hp <= 0 || !other.sprite.active) continue;
+              if (Math.abs(other.sprite.x - p.sprite.x) <= p.aoeRadiusPx) {
+                const sDealt = this.applyHeroTechHitToEnemy(
+                  other,
+                  splashDmg,
+                  false,
+                  null,
+                  p.attackWeaknessTypes
+                );
+                this.spawnDamageNumber(other.sprite.x, groundY - 22, sDealt, 'player');
+              }
+            }
+            this.spawnSurfaceExplosion(p.sprite.x, groundY - 6, true);
+          }
+          hit = true;
         }
       } else {
         for (const d of this.liveDefenders) {
@@ -16622,8 +17598,12 @@ export class BaseScene extends Phaser.Scene {
                 this.playOneShotAnim(d.sprite, 'wolv-guard', 'wolv-run');
               }
             }
-            this.spawnSparkBurst(p.sprite.x, p.sprite.y, p.explosive);
-            this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
+            if (p.kind === 'missile' || p.kind === 'homing') {
+              this.spawnSparkBurst(p.sprite.x, p.sprite.y, true);
+              this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.kind === 'missile');
+            } else {
+              this.spawnSparkBurst(p.sprite.x, p.sprite.y, false);
+            }
             if (!this.lowHpAlertShown && d.hp > 0 && d.hp < d.maxHp * 0.3) {
               this.lowHpAlertShown = true;
               audioSystem.playSfx('alarm');
@@ -16674,7 +17654,9 @@ export class BaseScene extends Phaser.Scene {
             }
           }
           this.spawnSparkBurst(p.sprite.x, p.sprite.y, true);
-          this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, p.explosive);
+          if (p.kind === 'missile' || p.kind === 'homing') {
+            this.spawnSurfaceExplosion(p.sprite.x, p.sprite.y, true);
+          }
           if (m.hp <= 0) {
             this.syncGiantWalkAnimation(
               m.sprite,
@@ -16694,7 +17676,18 @@ export class BaseScene extends Phaser.Scene {
               m.sprite.flipX ? -1 : 1,
               p.vx >= 0 ? 1 : -1
             );
+            const trackedMech = this.activeBattleGiants.get(m.id);
+            if (trackedMech) {
+              trackedMech.hp = 0;
+              trackedMech.destroyed = true;
+            }
             this.liveHeroMech = null;
+          }
+          hit = true;
+        }
+        if (!hit && groundImpact) {
+          if (p.kind === 'missile') {
+            this.spawnSurfaceExplosion(p.sprite.x, groundY - 6, false);
           }
           hit = true;
         }
@@ -16827,6 +17820,15 @@ export class BaseScene extends Phaser.Scene {
           -1,
           d.vehicleLabel
         );
+        if (this.activeBattleGiants.has(d.id)) {
+          const trackedExtra = this.activeBattleGiants.get(d.id);
+          if (trackedExtra) {
+            trackedExtra.hp = 0;
+            trackedExtra.destroyed = true;
+          }
+        } else {
+          this.activeBattleFallenHeroes.add(d.id);
+        }
         this.liveDefenders.splice(i, 1);
       }
     }
@@ -16851,6 +17853,11 @@ export class BaseScene extends Phaser.Scene {
         m.sprite.flipX ? -1 : 1,
         -1
       );
+      const trackedMech = this.activeBattleGiants.get(m.id);
+      if (trackedMech) {
+        trackedMech.hp = 0;
+        trackedMech.destroyed = true;
+      }
       this.liveHeroMech = null;
     }
 
@@ -17076,19 +18083,64 @@ export class BaseScene extends Phaser.Scene {
     this.battleHpGraphics.clear();
     this.bossTelegraphGraphics.clear();
     this.bossTelegraphText.setVisible(false);
+    // 結算巨機損傷（地獄難度進入維修冷卻）與英雄跨戰鬥血量保留
+    if (this.liveHeroMech) {
+      const tracked = this.activeBattleGiants.get(this.liveHeroMech.id);
+      if (tracked) {
+        tracked.hp = Math.max(0, this.liveHeroMech.hp);
+        tracked.maxHp = Math.max(1, this.liveHeroMech.maxHp);
+        tracked.destroyed = this.liveHeroMech.hp <= 0;
+      }
+    }
+    for (const d of this.liveDefenders) {
+      const tracked = this.activeBattleGiants.get(d.id);
+      if (tracked) {
+        tracked.hp = Math.max(0, d.hp);
+        tracked.maxHp = Math.max(1, d.maxHp);
+        tracked.destroyed = d.hp <= 0;
+      }
+    }
+    const giantCdNote = this.applyHellGiantCooldownsAfterBattle();
+
     this.liveJet = null;
     this.liveHeroMech = null;
     this.liveProjectiles = [];
     this.surfaceBattleLayer.removeAll(true);
     this.liveEnemies = [];
 
-    const survivors = this.liveDefenders.map((d) => ({
-      id: d.id,
-      hp: Math.max(1, d.hp),
-      survived: d.hp > 0,
-    }));
+    const survivors: Array<{ id: string; hp: number; survived: boolean }> = [];
+    for (const d of this.liveDefenders) {
+      if (GIANT_HERO_UNITS.some((g) => g.id === d.id)) continue;
+      const rosterUnit = this.personnelSystem.roster.find((u) => u.id === d.id);
+      const hpRatio = Phaser.Math.Clamp(d.hp / Math.max(1, d.maxHp), 0, 1);
+      const mappedHp = rosterUnit
+        ? Math.max(1, Math.round(rosterUnit.maxHp * hpRatio))
+        : Math.max(1, Math.round(d.hp));
+      survivors.push({
+        id: d.id,
+        hp: mappedHp,
+        survived: d.hp > 0,
+      });
+    }
+    for (const fallenId of this.activeBattleFallenHeroes) {
+      if (!survivors.some((s) => s.id === fallenId)) {
+        survivors.push({ id: fallenId, hp: 1, survived: false });
+      }
+    }
+    this.activeBattleFallenHeroes.clear();
     this.liveDefenders = [];
     this.personnelSystem.applyBattleResults(survivors, victory);
+
+    const postMedEff = this.getFacilityEfficiencies();
+    const postMedStatus = this.personnelSystem.getHeroMedicalStatus(
+      this.roomSystem.rooms,
+      postMedEff.medical * postMedEff.powerGridFactor
+    );
+    const medWarnNote =
+      postMedStatus.injuredCount > 0 && postMedStatus.operationalMedicalRooms === 0
+        ? '｜⚠ 無保健室，傷兵回復極慢！'
+        : '';
+    const postBattleExtraNote = `${giantCdNote ? `｜${giantCdNote}` : ''}${medWarnNote}`;
 
     // 戰鬥結束：金剛狼同警衛返入地底基地，恢復顯示
     if (this.testUnit) this.testUnit.setVisible(true);
@@ -17241,7 +18293,7 @@ export class BaseScene extends Phaser.Scene {
           subtitle: `獲得 +${waveFunds.toLocaleString()} 萬、+${pts} 天賦點、士氣 +6`,
         });
         const aiMsg = this.enemyAISystem.recordWaveVictory(this.liveWaveIsMidBoss);
-        this.lastMessage = `🎉 地面防衛勝利！（+${waveFunds.toLocaleString()} 萬${diffRewardNote}，+${pts} 天賦點，士氣 +6，英雄返入基地）${aiMsg}`;
+        this.lastMessage = `🎉 地面防衛勝利！（+${waveFunds.toLocaleString()} 萬${diffRewardNote}，+${pts} 天賦點，士氣 +6，英雄返入基地）${aiMsg}${postBattleExtraNote}`;
         this.game.events.emit('cutscene:show', `🏆 地面敵軍全數殲滅！秘密基地守住咗！（+${pts} 天賦點）`);
         if (
           this.gameMode === 'daily' &&
@@ -17260,7 +18312,7 @@ export class BaseScene extends Phaser.Scene {
       this.moraleBattleMod = Math.max(-20, this.moraleBattleMod - 6);
       this.adjustMorale(-6);
       audioSystem.playSfx('alarm');
-      this.lastMessage = '🚨 秘密基地入口遭敵軍攻破！敵軍正入侵地底，務必守住司令室！';
+      this.lastMessage = `🚨 秘密基地入口遭敵軍攻破！敵軍正入侵地底，務必守住司令室！${postBattleExtraNote}`;
       this.game.events.emit(
         'cutscene:show',
         '🚨 基地入口失守！敵軍展開地下入侵——守住司令室就仲有機會反敗為勝！'
@@ -17990,6 +19042,7 @@ export class BaseScene extends Phaser.Scene {
     const mission = this.enemyAISystem.getMission();
     const activeMb = this.enemyAISystem.getActiveMidBoss();
     const mirrorSummary = this.enemyAISystem.getMirrorSummary();
+    const enemyResStage = this.enemyAISystem.getEnemyResourceStage();
     const econProj = this.calculateGoodsEconomyDailyProjection();
     const aliveGiants = this.giantWeaponSystem.getAliveUnits();
     const moraleFx = this.getMoraleEffect();
@@ -18217,8 +19270,8 @@ export class BaseScene extends Phaser.Scene {
         commanderName: mission.enemyCommanderName,
         commanderLevel: mission.enemyCommanderLevel,
         activeMidBossLabel: activeMb
-          ? `${activeMb.spec.name} (${activeMb.stage === 'boss_deployed' ? '即將親征' : '先遣中'})｜敵勢Lv.${mirrorSummary.devLevel}(${mirrorSummary.devPercent}%)`
-          : `全數中Boss 已擊破｜敵勢Lv.${mirrorSummary.devLevel}(${mirrorSummary.devPercent}%)`,
+          ? `${activeMb.spec.name} (${activeMb.stage === 'boss_deployed' ? '即將親征' : '先遣中'})｜敵勢Lv.${mirrorSummary.devLevel}(${mirrorSummary.devPercent}%)｜軍資:${enemyResStage.label}${enemyResStage.bar}`
+          : `全數中Boss 已擊破｜敵勢Lv.${mirrorSummary.devLevel}(${mirrorSummary.devPercent}%)｜軍資:${enemyResStage.label}${enemyResStage.bar}`,
         defeatedMidBosses: this.enemyAISystem.getDefeatedMidBossCount(),
         totalMidBosses: mission.midBosses.length,
       },
@@ -18499,6 +19552,46 @@ export class BaseScene extends Phaser.Scene {
     const undergroundInvaderCount = this.undergroundInvaderUnits.filter(
       (u) => !u.surrendered && u.hp > 0
     ).length;
+    const hangarReady = this.isHangarOperational();
+    const giantLockReason = !hangarReady
+      ? HANGAR_LOCK_REASON
+      : (this.formatResourceDeficit(GIANT_SORTIE_FUNDS_COST, GIANT_SORTIE_AMMO_COST) ?? null);
+
+    const hellCdEnabled = this.isHellGiantCooldownActive();
+    const giantCooldownUnits: QaStateSnapshot['giantCooldown']['units'] = {};
+    if (hellCdEnabled) {
+      for (const [gid, cd] of Object.entries(this.giantRepairCooldowns)) {
+        if (cd.remainingHours > 0) {
+          giantCooldownUnits[gid] = {
+            remainingHours: Math.round(cd.remainingHours * 10) / 10,
+            totalHours: Math.round(cd.totalHours * 10) / 10,
+            repairCost: cd.repairCost,
+            damageRatio: cd.damageRatio,
+          };
+        }
+      }
+    }
+
+    const qaFacEff = this.getFacilityEfficiencies();
+    const qaMedStatus = this.personnelSystem.getHeroMedicalStatus(
+      this.roomSystem.rooms,
+      qaFacEff.medical * qaFacEff.powerGridFactor
+    );
+    const qaHeroes = this.personnelSystem
+      .getActiveRoster()
+      .filter((u) => u.category === 'hero')
+      .map((h) => {
+        const hpPct = Math.round((Math.max(0, h.hp) / Math.max(1, h.maxHp)) * 100);
+        return {
+          id: h.id,
+          name: h.name,
+          hp: Math.round(h.hp),
+          maxHp: Math.round(h.maxHp),
+          hpPct,
+          critical: hpPct <= 35,
+        };
+      });
+    const qaEnemyRes = this.enemyAISystem.getEnemyResourceSnapshot();
 
     return {
       liveBattleActive: this.liveBattleActive,
@@ -18525,6 +19618,36 @@ export class BaseScene extends Phaser.Scene {
       commandRoom,
       surfaceFacilityTotalHp,
       undergroundInvaderCount,
+      hangarReady,
+      giantLocked: giantLockReason !== null,
+      giantLockReason,
+      jetSelected: this.lastJetSelected,
+      jetActive: Boolean(this.liveJet && this.liveJet.sprite.active),
+      currentFunds: Math.floor(this.economySystem.state.funds),
+      currentAmmo: Math.floor(this.economySystem.state.ammo),
+      projectileKindsFired: {
+        missile: this.projectileKindsFired.missile,
+        scatter: this.projectileKindsFired.scatter,
+        homing: this.projectileKindsFired.homing,
+        beam: this.projectileKindsFired.beam,
+        orb: this.projectileKindsFired.orb,
+        tracer: this.projectileKindsFired.tracer,
+      },
+      difficulty: this.difficulty,
+      giantCooldown: {
+        enabled: hellCdEnabled,
+        activeCount: Object.keys(giantCooldownUnits).length,
+        units: giantCooldownUnits,
+      },
+      heroMedical: {
+        operationalMedicalRooms: qaMedStatus.operationalMedicalRooms,
+        medicalEfficiency: qaMedStatus.medicalEfficiency,
+        hpPerHour: qaMedStatus.hpPerHour,
+        injuredCount: qaMedStatus.injuredCount,
+        criticalCount: qaMedStatus.criticalCount,
+        heroes: qaHeroes,
+      },
+      enemyResources: qaEnemyRes,
     };
   }
 
@@ -18829,6 +19952,35 @@ export class BaseScene extends Phaser.Scene {
           );
           this.game.events.emit('deploy:confirm', promptPayload.initialSelection);
         }
+        return this.getQaStateSnapshot();
+      },
+      forceBattleBypassGates: (options?: {
+        withGiant?: boolean;
+        withJet?: boolean;
+        withSentai?: boolean;
+      }): QaStateSnapshot => {
+        if (this.inBattle) return this.getQaStateSnapshot();
+        this.bossIntroPaused = false;
+        this.pendingDeployWave = null;
+        this.onboardingActive = false;
+        const turretPower = this.facilitySystem.getTotalTurretPower();
+        const wave = this.enemyAISystem.buildNextIncomingWave(turretPower, {
+          wavesCleared: this.wavesCleared,
+          day: Math.floor(this.gameHours / 24) + 1,
+        });
+        const squad = this.personnelSystem.getSquadMembers();
+        const withGiant = options?.withGiant !== false;
+        const withJet = options?.withJet !== false;
+        const withSentai = Boolean(options?.withSentai);
+        const heroIds = squad.slice(0, 3).map((u) => u.id);
+        this.qaBypassDeployGatesOnce = true;
+        this.startLiveSurfaceWave(wave, squad, {
+          giantIds: withGiant && GIANT_HERO_UNITS[0] ? [GIANT_HERO_UNITS[0].id] : [],
+          heroIds,
+          includeSentaiGroup: withSentai,
+          includeSupportJet: withJet,
+        });
+        this.bringQaUnitsToCombat();
         return this.getQaStateSnapshot();
       },
       bringUnitsToCombat: (): QaStateSnapshot => {

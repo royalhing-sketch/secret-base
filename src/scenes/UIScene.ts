@@ -799,6 +799,7 @@ export class UIScene extends Phaser.Scene {
   private deploySelectedGiants = new Set<string>();
   private deploySelectedHeroes = new Set<string>();
   private deployIncludeSentai = false;
+  private deployIncludeSupportJet = false;
 
   // 過場演出：敵襲警示橫幅／勝利敗北 Stinger（章節過場與 Boss 登場由 storyPresentation 統一管理）
   private waveWarningContainer!: Phaser.GameObjects.Container;
@@ -10276,7 +10277,7 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0, 0.5);
 
     const sec2Title = this.add
-      .text(x + 28, y + 238, '■ 五合一戰隊載具組（成組出擊，戰中按 [C] 合體）', {
+      .text(x + 28, y + 232, '■ 五合一戰隊載具組 ＆ 支援戰機（選配出擊，預設唔出動）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
         fontSize: '14.5px',
@@ -10285,7 +10286,7 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0, 0.5);
 
     const sec3Title = this.add
-      .text(x + 28, y + 330, '■ 英雄小隊（R1 / R2 英雄・自訂英雄・特遣援軍）', {
+      .text(x + 28, y + 324, '■ 英雄小隊（免費出擊）', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
         fontSize: '14.5px',
@@ -10316,9 +10317,41 @@ export class UIScene extends Phaser.Scene {
     selectAllBtn.on('pointerdown', () => {
       const p = this.activeDeployPrompt;
       if (!p) return;
-      this.deploySelectedGiants = new Set(p.giants.map((g) => g.id));
+      this.deploySelectedGiants.clear();
       this.deploySelectedHeroes = new Set(p.heroes.slice(0, 8).map((hero) => hero.id));
-      this.deployIncludeSentai = p.sentaiGroup.available;
+      let remFunds = p.availableFunds;
+      let remAmmo = p.availableAmmo;
+      if (p.hangarReady) {
+        for (const g of p.giants) {
+          if (!g.locked && remFunds >= g.fundsCost && remAmmo >= g.ammoCost) {
+            this.deploySelectedGiants.add(g.id);
+            remFunds -= g.fundsCost;
+            remAmmo -= g.ammoCost;
+          }
+        }
+      }
+      if (
+        p.sentaiGroup.available &&
+        !p.sentaiGroup.locked &&
+        remFunds >= p.sentaiGroup.fundsCost &&
+        remAmmo >= p.sentaiGroup.ammoCost
+      ) {
+        this.deployIncludeSentai = true;
+        remFunds -= p.sentaiGroup.fundsCost;
+        remAmmo -= p.sentaiGroup.ammoCost;
+      } else {
+        this.deployIncludeSentai = false;
+      }
+      if (
+        p.supportJet.available &&
+        !p.supportJet.locked &&
+        remFunds >= p.supportJet.fundsCost &&
+        remAmmo >= p.supportJet.ammoCost
+      ) {
+        this.deployIncludeSupportJet = true;
+      } else {
+        this.deployIncludeSupportJet = false;
+      }
       audioSystem.playSfx('click');
       this.rebuildDeployOverlayContent();
     });
@@ -10341,6 +10374,7 @@ export class UIScene extends Phaser.Scene {
       this.deploySelectedGiants.clear();
       this.deploySelectedHeroes.clear();
       this.deployIncludeSentai = false;
+      this.deployIncludeSupportJet = false;
       audioSystem.playSfx('click');
       this.rebuildDeployOverlayContent();
     });
@@ -10421,15 +10455,27 @@ export class UIScene extends Phaser.Scene {
 
   private openDeployOverlay(payload: DeployPromptPayload): void {
     this.activeDeployPrompt = payload;
-    this.deploySelectedGiants = new Set(payload.initialSelection.giantIds);
+    this.deploySelectedGiants = new Set(
+      payload.initialSelection.giantIds.filter((id) => {
+        const g = payload.giants.find((item) => item.id === id);
+        return Boolean(g && !g.locked);
+      })
+    );
     this.deploySelectedHeroes = new Set(payload.initialSelection.heroIds);
     this.deployIncludeSentai =
-      payload.sentaiGroup.available && payload.initialSelection.includeSentaiGroup;
+      payload.sentaiGroup.available &&
+      !payload.sentaiGroup.locked &&
+      payload.initialSelection.includeSentaiGroup;
+    this.deployIncludeSupportJet =
+      payload.supportJet.available &&
+      !payload.supportJet.locked &&
+      Boolean(payload.initialSelection.includeSupportJet);
 
     const bossTag = payload.isMidBoss ? '【中 Boss 警戒】' : '';
+    const hangarTag = payload.hangarReady ? '格納庫就緒' : '未建格納庫（巨機/載具鎖定）';
     this.setCrispText(
       this.deployHeaderSubText,
-      `來襲目標：${bossTag}${payload.waveLabel}（先遣編制 ${payload.enemyCount} 體）｜編成會自動記住供下次使用`
+      `來襲：${bossTag}${payload.waveLabel}（${payload.enemyCount}體）｜${hangarTag}｜資金 ${payload.availableFunds.toLocaleString()}萬・彈藥 ${payload.availableAmmo}`
     );
 
     this.rebuildDeployOverlayContent();
@@ -10467,7 +10513,11 @@ export class UIScene extends Phaser.Scene {
       title: string,
       subtitle: string,
       accentHex: number,
-      onToggle: () => void
+      onToggle: () => void,
+      options?: {
+        titleColor?: string;
+        subtitleColor?: string;
+      }
     ): void => {
       const fillCol = !enabled
         ? PALETTE_HEX.DEEP_NAVY
@@ -10512,11 +10562,13 @@ export class UIScene extends Phaser.Scene {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
           fontSize: '14.5px',
-          color: !enabled
-            ? PALETTE.STEEL_GRAY
-            : checked
-              ? PALETTE.GOLD_BRIGHT
-              : PALETTE.PURE_WHITE,
+          color:
+            options?.titleColor ??
+            (!enabled
+              ? PALETTE.STEEL_GRAY
+              : checked
+                ? PALETTE.GOLD_BRIGHT
+                : PALETTE.PURE_WHITE),
         })
         .setOrigin(0, 0)
         .setResolution(dpr);
@@ -10527,7 +10579,9 @@ export class UIScene extends Phaser.Scene {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
           fontSize: '12.5px',
-          color: !enabled ? PALETTE.STEEL_GRAY : PALETTE.SILVER_MIST,
+          color:
+            options?.subtitleColor ??
+            (!enabled ? PALETTE.STEEL_GRAY : PALETTE.SILVER_MIST),
         })
         .setOrigin(0, 0)
         .setResolution(dpr);
@@ -10536,40 +10590,144 @@ export class UIScene extends Phaser.Scene {
       this.deployContentContainer.add([rect, checkTxt, titleTxt, subTxt]);
     };
 
-    // 1. 我方巨機（2×2 網格）
+    // 1. 我方巨機（2×2 網格，須格納庫運作中＋足夠出擊資源先可勾選；地獄難度顯示維修冷卻與即時維修按鈕）
     const cardW = 382;
     const giantH = 48;
+    const selectedCost = this.computeSelectedDeployCost(payload);
     payload.giants.slice(0, 4).forEach((g, idx) => {
       const col = idx % 2;
       const row = Math.floor(idx / 2);
       const gx = x + 28 + col * (cardW + 18);
       const gy = y + 102 + row * 54;
       const checked = this.deploySelectedGiants.has(g.id);
-      makeToggleCard(gx, gy, cardW, giantH, checked, true, g.name, g.subtitle, PALETTE_HEX.GOLD_BRIGHT, () => {
-        if (this.deploySelectedGiants.has(g.id)) {
-          this.deploySelectedGiants.delete(g.id);
-        } else {
-          this.deploySelectedGiants.add(g.id);
+      const inRepairCooldown =
+        typeof g.repairCooldownHours === 'number' &&
+        g.repairCooldownHours > 0 &&
+        typeof g.repairCost === 'number';
+      const extraFundsNeeded = checked ? 0 : Math.max(0, selectedCost.funds + g.fundsCost - payload.availableFunds);
+      const extraAmmoNeeded = checked ? 0 : Math.max(0, selectedCost.ammo + g.ammoCost - payload.availableAmmo);
+      const insufficientNow = !checked && (extraFundsNeeded > 0 || extraAmmoNeeded > 0);
+      const enabled = !g.locked && !insufficientNow;
+      let subtitle = g.subtitle;
+      if (inRepairCooldown) {
+        subtitle = `維修中・剩 ${Math.ceil(g.repairCooldownHours!)}h・費 ${g.repairCost}萬`;
+      } else if (g.locked && g.lockReason) {
+        subtitle = `🔒 ${g.lockReason}`;
+      } else if (insufficientNow) {
+        const parts: string[] = [];
+        if (extraFundsNeeded > 0) parts.push(`資金差${extraFundsNeeded}萬`);
+        if (extraAmmoNeeded > 0) parts.push(`彈藥差${extraAmmoNeeded}`);
+        subtitle = `🔒 資源不足（${parts.join('・')}）`;
+      } else {
+        subtitle = `${g.subtitle}｜耗${g.fundsCost}萬・彈${g.ammoCost}`;
+      }
+      makeToggleCard(
+        gx,
+        gy,
+        cardW,
+        giantH,
+        checked,
+        enabled,
+        inRepairCooldown ? `🔧 ${g.name}` : g.locked ? `🔒 ${g.name}` : g.name,
+        subtitle,
+        PALETTE_HEX.GOLD_BRIGHT,
+        () => {
+          if (this.deploySelectedGiants.has(g.id)) {
+            this.deploySelectedGiants.delete(g.id);
+          } else {
+            this.deploySelectedGiants.add(g.id);
+          }
+          this.rebuildDeployOverlayContent();
+        },
+        inRepairCooldown
+          ? { titleColor: PALETTE.AMBER_ORANGE, subtitleColor: PALETTE.GOLD_BRIGHT }
+          : undefined
+      );
+
+      // 地獄難度維修冷卻中：右側顯示手動即時維修按鈕（點擊即時扣費修好，唔夠錢就等冷卻）
+      if (inRepairCooldown) {
+        const canRepair = Boolean(g.canInstantRepair);
+        const repBtnW = 112;
+        const repBtnH = 30;
+        const repBtnX = gx + cardW - repBtnW - 6;
+        const repBtnY = gy + 9;
+        const repBtn = this.add
+          .rectangle(
+            repBtnX,
+            repBtnY,
+            repBtnW,
+            repBtnH,
+            canRepair ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.ROCK_DARK,
+            canRepair ? 1 : 0.85
+          )
+          .setOrigin(0, 0)
+          .setStrokeStyle(
+            1,
+            canRepair ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.STEEL_GRAY,
+            0.95
+          );
+        if (canRepair) {
+          repBtn.setInteractive({ useHandCursor: true });
+          this.bindUiHover(repBtn);
+          repBtn.on('pointerdown', () => {
+            audioSystem.playSfx('click');
+            this.game.events.emit('deploy:repairGiant', g.id);
+          });
         }
-        this.rebuildDeployOverlayContent();
-      });
+        const repTxt = this.add
+          .text(
+            repBtnX + repBtnW / 2,
+            repBtnY + repBtnH / 2,
+            canRepair ? `即時修 ${g.repairCost}萬` : '資金不足等冷卻',
+            {
+              fontFamily: UI_FONT_FAMILY,
+              fontStyle: UI_FONT_WEIGHT,
+              fontSize: '11.5px',
+              color: canRepair ? PALETTE.VOID_BLACK : PALETTE.SILVER_MIST,
+            }
+          )
+          .setOrigin(0.5, 0.5)
+          .setResolution(dpr);
+        repTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+        this.deployContentContainer.add([repBtn, repTxt]);
+      }
     });
 
-    // 2. 五合一戰隊載具組（成組單一選項）
+    // 2. 五合一戰隊載具組（左）＋ 支援戰機（右，可選預設唔勾）
     const sg = payload.sentaiGroup;
-    const sentaiTitle = sg.available
-      ? `${sg.teamName} — 五機載具組（${sg.memberCount}/5 機就緒）`
-      : `${sg.teamName} — 目前無可用戰隊成員`;
-    const sentaiSub = sg.available
-      ? `戰機＋戰車＋跑車＋直升機＋列車成組出擊｜集齊 5 機可合體【${sg.mechName}】`
-      : '請確保戰隊成員處於健康狀態並編入出擊小隊';
+    const sentaiExtraFunds = this.deployIncludeSentai
+      ? 0
+      : Math.max(0, selectedCost.funds + sg.fundsCost - payload.availableFunds);
+    const sentaiExtraAmmo = this.deployIncludeSentai
+      ? 0
+      : Math.max(0, selectedCost.ammo + sg.ammoCost - payload.availableAmmo);
+    const sentaiInsufficient = !this.deployIncludeSentai && (sentaiExtraFunds > 0 || sentaiExtraAmmo > 0);
+    const sentaiEnabled = sg.available && !sg.locked && !sentaiInsufficient;
+    const sentaiTitle = sg.locked
+      ? `🔒 ${sg.teamName}（五機載具組）`
+      : sg.available
+        ? `${sg.teamName}（${sg.memberCount}/5 機就緒）`
+        : `${sg.teamName}（無可用成員）`;
+    let sentaiSub: string;
+    if (sg.locked && sg.lockReason) {
+      sentaiSub = `🔒 ${sg.lockReason}`;
+    } else if (!sg.available) {
+      sentaiSub = '請確保戰隊成員處於健康狀態並編入小隊';
+    } else if (sentaiInsufficient) {
+      const parts: string[] = [];
+      if (sentaiExtraFunds > 0) parts.push(`資金差${sentaiExtraFunds}萬`);
+      if (sentaiExtraAmmo > 0) parts.push(`彈藥差${sentaiExtraAmmo}`);
+      sentaiSub = `🔒 資源不足（${parts.join('・')}）`;
+    } else {
+      sentaiSub = `合體【${sg.mechName}】｜耗${sg.fundsCost}萬・彈${sg.ammoCost}`;
+    }
     makeToggleCard(
       x + 28,
-      y + 252,
-      782,
-      46,
+      y + 246,
+      cardW,
+      50,
       this.deployIncludeSentai,
-      sg.available,
+      sentaiEnabled,
       sentaiTitle,
       sentaiSub,
       PALETTE_HEX.CYBER_CYAN,
@@ -10579,11 +10737,61 @@ export class UIScene extends Phaser.Scene {
       }
     );
 
-    // 3. 英雄小隊（R1 / R2 英雄，最多 8 名 2×4 網格）
+    const jet = payload.supportJet;
+    const jetExtraFunds = this.deployIncludeSupportJet
+      ? 0
+      : Math.max(0, selectedCost.funds + jet.fundsCost - payload.availableFunds);
+    const jetExtraAmmo = this.deployIncludeSupportJet
+      ? 0
+      : Math.max(0, selectedCost.ammo + jet.ammoCost - payload.availableAmmo);
+    const jetInsufficient = !this.deployIncludeSupportJet && (jetExtraFunds > 0 || jetExtraAmmo > 0);
+    const jetEnabled = jet.available && !jet.locked && !jetInsufficient;
+    let jetSub: string;
+    if (jet.locked && jet.lockReason) {
+      jetSub = `🔒 ${jet.lockReason}`;
+    } else if (jetInsufficient) {
+      const parts: string[] = [];
+      if (jetExtraFunds > 0) parts.push(`資金差${jetExtraFunds}萬`);
+      if (jetExtraAmmo > 0) parts.push(`彈藥差${jetExtraAmmo}`);
+      jetSub = `🔒 資源不足（${parts.join('・')}）`;
+    } else {
+      jetSub = `高空飛彈掠襲（可選）｜耗${jet.fundsCost}萬・彈${jet.ammoCost}`;
+    }
+    makeToggleCard(
+      x + 28 + cardW + 18,
+      y + 246,
+      cardW,
+      50,
+      this.deployIncludeSupportJet,
+      jetEnabled,
+      jet.locked ? '🔒 支援戰機' : '支援戰機（可選）',
+      jetSub,
+      PALETTE_HEX.AMBER_ORANGE,
+      () => {
+        this.deployIncludeSupportJet = !this.deployIncludeSupportJet;
+        this.rebuildDeployOverlayContent();
+      }
+    );
+
+    // 3. 英雄小隊（R1 / R2 英雄，最多 8 名 2×4 網格；顯示血量%、重傷提示與保健室回復狀態）
+    if (payload.medicalRecoverySummary) {
+      const hasMed = payload.medicalRecoverySummary.includes('保健室') && !payload.medicalRecoverySummary.includes('無運作中');
+      const medTxt = this.add
+        .text(x + w - 28, y + 324, payload.medicalRecoverySummary, {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '11.5px',
+          color: hasMed ? PALETTE.EMERALD_GREEN : PALETTE.AMBER_ORANGE,
+        })
+        .setOrigin(1, 0.5)
+        .setResolution(dpr);
+      medTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+      this.deployContentContainer.add(medTxt);
+    }
     const visibleHeroes = payload.heroes.slice(0, 8);
     if (visibleHeroes.length === 0) {
       const emptyTxt = this.add
-        .text(0, y + 430, '目前小隊中無額外 R1 / R2 英雄（可勾選巨機或戰隊載具組出擊）', {
+        .text(0, y + 430, '目前小隊中無額外 R1 / R2 英雄（可勾選巨機、戰隊或支援戰機出擊）', {
           fontFamily: UI_FONT_FAMILY,
           fontStyle: UI_FONT_WEIGHT,
           fontSize: '14px',
@@ -10598,8 +10806,11 @@ export class UIScene extends Phaser.Scene {
         const col = idx % 2;
         const row = Math.floor(idx / 2);
         const hx = x + 28 + col * (cardW + 18);
-        const hy = y + 346 + row * 46;
+        const hy = y + 340 + row * 46;
         const checked = this.deploySelectedHeroes.has(hero.id);
+        const isCritical = Boolean(hero.isCriticallyInjured);
+        const isInjured = typeof hero.hpPct === 'number' && hero.hpPct < 100;
+        const heroTitle = isCritical ? `⚠ ${hero.name} [重傷]` : hero.name;
         makeToggleCard(
           hx,
           hy,
@@ -10607,9 +10818,9 @@ export class UIScene extends Phaser.Scene {
           42,
           checked,
           true,
-          hero.name,
+          heroTitle,
           hero.subtitle,
-          PALETTE_HEX.EMERALD_GREEN,
+          isCritical ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.EMERALD_GREEN,
           () => {
             if (this.deploySelectedHeroes.has(hero.id)) {
               this.deploySelectedHeroes.delete(hero.id);
@@ -10617,7 +10828,17 @@ export class UIScene extends Phaser.Scene {
               this.deploySelectedHeroes.add(hero.id);
             }
             this.rebuildDeployOverlayContent();
-          }
+          },
+          isCritical
+            ? {
+                titleColor: PALETTE.CRIMSON_RED,
+                subtitleColor: PALETTE.AMBER_ORANGE,
+              }
+            : isInjured
+              ? {
+                  subtitleColor: PALETTE.GOLD_BRIGHT,
+                }
+              : undefined
         );
       });
     }
@@ -10625,24 +10846,66 @@ export class UIScene extends Phaser.Scene {
     this.refreshDeploySummary();
   }
 
+  private computeSelectedDeployCost(payload: DeployPromptPayload): { funds: number; ammo: number } {
+    let funds = 0;
+    let ammo = 0;
+    for (const g of payload.giants) {
+      if (this.deploySelectedGiants.has(g.id)) {
+        funds += g.fundsCost;
+        ammo += g.ammoCost;
+      }
+    }
+    if (this.deployIncludeSentai && payload.sentaiGroup.available && !payload.sentaiGroup.locked) {
+      funds += payload.sentaiGroup.fundsCost;
+      ammo += payload.sentaiGroup.ammoCost;
+    }
+    if (this.deployIncludeSupportJet && payload.supportJet.available && !payload.supportJet.locked) {
+      funds += payload.supportJet.fundsCost;
+      ammo += payload.supportJet.ammoCost;
+    }
+    return { funds, ammo };
+  }
+
   private refreshDeploySummary(): void {
+    const payload = this.activeDeployPrompt;
     const giantCount = this.deploySelectedGiants.size;
     const heroCount = this.deploySelectedHeroes.size;
     const sentaiCount = this.deployIncludeSentai
-      ? Math.max(1, this.activeDeployPrompt?.sentaiGroup.memberCount ?? 5)
+      ? Math.max(1, payload?.sentaiGroup.memberCount ?? 5)
       : 0;
-    const totalUnits = giantCount + heroCount + sentaiCount;
+    const jetCount = this.deployIncludeSupportJet ? 1 : 0;
+    const totalUnits = giantCount + heroCount + sentaiCount + jetCount;
+    const cost = payload ? this.computeSelectedDeployCost(payload) : { funds: 0, ammo: 0 };
+    const fundsDeficit = payload ? Math.max(0, cost.funds - payload.availableFunds) : 0;
+    const ammoDeficit = payload ? Math.max(0, cost.ammo - payload.availableAmmo) : 0;
+    const canAfford = fundsDeficit === 0 && ammoDeficit === 0;
 
     if (totalUnits <= 0) {
       this.setCrispText(this.deploySummaryText, '⚠ 請至少勾選 1 項出戰單位先可以確認出擊！');
       this.setCrispTextColor(this.deploySummaryText, PALETTE.CRIMSON_RED);
       this.deployConfirmBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.8);
       this.setCrispTextColor(this.deployConfirmBtnText, PALETTE.STEEL_GRAY);
-    } else {
-      const sentaiLabel = this.deployIncludeSentai ? `是（${sentaiCount}機）` : '否';
+    } else if (!canAfford) {
+      const parts: string[] = [];
+      if (fundsDeficit > 0) parts.push(`資金差 ${fundsDeficit}萬`);
+      if (ammoDeficit > 0) parts.push(`彈藥差 ${ammoDeficit}`);
       this.setCrispText(
         this.deploySummaryText,
-        `已選編成：巨機 ${giantCount} 部 ｜ 戰隊載具組：${sentaiLabel} ｜ 英雄 ${heroCount} 名（合共 ${totalUnits} 單位出擊）`
+        `⚠ 出擊資源不足（${parts.join('・')}）！請取消部分重裝單位或改派英雄出擊`
+      );
+      this.setCrispTextColor(this.deploySummaryText, PALETTE.CRIMSON_RED);
+      this.deployConfirmBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.8);
+      this.setCrispTextColor(this.deployConfirmBtnText, PALETTE.STEEL_GRAY);
+    } else {
+      const sentaiLabel = this.deployIncludeSentai ? `是(${sentaiCount}機)` : '否';
+      const jetLabel = this.deployIncludeSupportJet ? '出動' : '待機';
+      const costTag =
+        cost.funds > 0 || cost.ammo > 0
+          ? `｜消耗：${cost.funds}萬・彈藥${cost.ammo}`
+          : '｜免費出擊';
+      this.setCrispText(
+        this.deploySummaryText,
+        `巨機 ${giantCount}｜戰隊 ${sentaiLabel}｜戰機 ${jetLabel}｜英雄 ${heroCount}${costTag}`
       );
       this.setCrispTextColor(this.deploySummaryText, PALETTE.GOLD_BRIGHT);
       this.deployConfirmBtnRect.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
@@ -10654,14 +10917,24 @@ export class UIScene extends Phaser.Scene {
     const payload = this.activeDeployPrompt;
     if (!payload) return;
     const giantIds = payload.giants
-      .map((g) => g.id)
-      .filter((id) => this.deploySelectedGiants.has(id));
+      .filter((g) => !g.locked && this.deploySelectedGiants.has(g.id))
+      .map((g) => g.id);
     const heroIds = payload.heroes
       .map((h) => h.id)
       .filter((id) => this.deploySelectedHeroes.has(id));
-    const includeSentaiGroup = payload.sentaiGroup.available && this.deployIncludeSentai;
+    const includeSentaiGroup =
+      payload.sentaiGroup.available && !payload.sentaiGroup.locked && this.deployIncludeSentai;
+    const includeSupportJet =
+      payload.supportJet.available && !payload.supportJet.locked && this.deployIncludeSupportJet;
 
-    if (giantIds.length === 0 && heroIds.length === 0 && !includeSentaiGroup) {
+    const cost = this.computeSelectedDeployCost(payload);
+    const canAfford =
+      cost.funds <= payload.availableFunds && cost.ammo <= payload.availableAmmo;
+
+    if (
+      (giantIds.length === 0 && heroIds.length === 0 && !includeSentaiGroup && !includeSupportJet) ||
+      !canAfford
+    ) {
       audioSystem.playSfx('alert');
       this.refreshDeploySummary();
       return;
@@ -10671,6 +10944,7 @@ export class UIScene extends Phaser.Scene {
       giantIds,
       heroIds,
       includeSentaiGroup,
+      includeSupportJet,
     };
     this.activeDeployPrompt = null;
     this.deployOverlay.setVisible(false);
