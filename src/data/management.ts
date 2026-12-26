@@ -242,6 +242,7 @@ export function createDefaultFacilityLevels(): Record<SurfaceFacilityId, number>
     hospital: 1,
     broadcast: 1,
     onsen: 1,
+    hotel: 1,
   };
 }
 

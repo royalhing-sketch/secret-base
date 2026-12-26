@@ -141,6 +141,8 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 96,
     });
+    // 支援戰機半寫實靜態圖（729x222 面向右，優先取代舊動畫表；缺圖時 fallback hero-jet-sheet）
+    this.load.image('support-jet-art', './assets/sprites/support-jet-art.png');
     // Segment 5：多幀像素爆炸與綜合戰鬥特效精靈表（1152x192, 6x 192x192）
     this.load.spritesheet('fx-explosion-sheet', './assets/fx/fx-explosion-sheet.png', {
       frameWidth: 192,
@@ -172,8 +174,18 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 192,
       frameHeight: 192,
     });
+    // hero_h03（蛛影遊俠）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h03-action-sheet', './assets/sprites/hero-h03-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
     // hero_h04（翠嶽巨人）6×6 動作精靈表（1152x1152, 192x192，面向右）
     this.load.spritesheet('hero-h04-action-sheet', './assets/sprites/hero-h04-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h05（星盾隊長）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h05-action-sheet', './assets/sprites/hero-h05-action-sheet.png', {
       frameWidth: 192,
       frameHeight: 192,
     });
@@ -187,8 +199,18 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 192,
       frameHeight: 192,
     });
+    // hero_h08（黑豹戰士）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h08-action-sheet', './assets/sprites/hero-h08-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
     // hero_h09（星輝戰姬）6×6 動作精靈表（1152x1152, 192x192，面向右）
     this.load.spritesheet('hero-h09-action-sheet', './assets/sprites/hero-h09-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // hero_h10（緋紅魔女）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('hero-h10-action-sheet', './assets/sprites/hero-h10-action-sheet.png', {
       frameWidth: 192,
       frameHeight: 192,
     });
@@ -367,6 +389,7 @@ export class BootScene extends Phaser.Scene {
       'enemy-mech-sheet',
       'hero-mech-sheet',
       'hero-jet-sheet',
+      'support-jet-art',
       'fx-explosion-sheet',
       'fx-explosion-big-sheet',
       'fx-combat-sheet',
@@ -375,10 +398,14 @@ export class BootScene extends Phaser.Scene {
       'roster-r1-heroes-sheet',
       'hero-h01-action-sheet',
       'hero-h02-action-sheet',
+      'hero-h03-action-sheet',
       'hero-h04-action-sheet',
+      'hero-h05-action-sheet',
       'hero-h06-action-sheet',
       'hero-h07-action-sheet',
+      'hero-h08-action-sheet',
       'hero-h09-action-sheet',
+      'hero-h10-action-sheet',
       'villain-v01-action-sheet',
       'villain-v03-action-sheet',
       'villain-v04-action-sheet',
@@ -539,14 +566,18 @@ export class BootScene extends Phaser.Scene {
       }
     }
 
-    // 註冊 hero_h01 / hero_h02 / hero_h04 / hero_h06 / hero_h07 / hero_h09 / villain_v01 / villain_v03 / villain_v04 / villain_v05 / villain_v06 / villain_v07 6×6 動作精靈表動畫（192x192）
+    // 註冊 hero_h01–hero_h10 / villain_v01 / villain_v03–villain_v07 6×6 動作精靈表動畫（192x192）
     for (const prefix of [
       'hero-h01',
       'hero-h02',
+      'hero-h03',
       'hero-h04',
+      'hero-h05',
       'hero-h06',
       'hero-h07',
+      'hero-h08',
       'hero-h09',
+      'hero-h10',
       'villain-v01',
       'villain-v03',
       'villain-v04',

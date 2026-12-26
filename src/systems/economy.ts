@@ -27,6 +27,8 @@ export interface FarmQueueItem {
   id: number;
   remainingHours: number;
   totalHours: number;
+  /** 地上農田所屬槽位索引（0..9，additive optional 兼容舊存檔） */
+  slot?: number;
 }
 
 export interface EconomyState {
@@ -39,6 +41,8 @@ export interface EconomyState {
   dailyMaintenance: number;
   dailyFoodConsumption: number;
   farmCount: number;
+  /** 已完工農田各自對應嘅地上槽位索引（additive optional 兼容舊存檔） */
+  farmSlots?: number[];
   farmQueue: FarmQueueItem[];
   activeFoodRecipeId: string | null;
   factoryFoodProgressHours: number;
@@ -123,7 +127,7 @@ export class EconomySystem {
     return total;
   }
 
-  public buildFarm(): { ok: boolean; message: string } {
+  public buildFarm(slot?: number): { ok: boolean; message: string } {
     if (this.state.bankrupt) {
       return { ok: false, message: '基地已破產，無法再建造設施。' };
     }
@@ -142,17 +146,47 @@ export class EconomySystem {
     }
 
     this.state.funds -= ECONOMY_LIMITS.FARM_COST;
-    this.state.farmQueue.push({
+    const item: FarmQueueItem = {
       id: this.nextFarmId,
       remainingHours: ECONOMY_LIMITS.FARM_BUILD_HOURS,
       totalHours: ECONOMY_LIMITS.FARM_BUILD_HOURS,
-    });
+      ...(slot !== undefined ? { slot } : {}),
+    };
+    this.state.farmQueue.push(item);
     this.nextFarmId += 1;
 
     return {
       ok: true,
       message: `開始於地上建造【農田】（-${ECONOMY_LIMITS.FARM_COST} 萬元，需時 ${ECONOMY_LIMITS.FARM_BUILD_HOURS}h，每 5 日供糧 500t）。`,
     };
+  }
+
+  public demolishFarmAtSlot(slot: number): { ok: boolean; message: string } {
+    // 優先拆除該槽位嘅建造中農田
+    const qIdx = this.state.farmQueue.findIndex((q) => q.slot === slot);
+    if (qIdx >= 0) {
+      this.state.farmQueue.splice(qIdx, 1);
+      return { ok: true, message: '已拆除施工中嘅地上【農田】。' };
+    }
+    // 再檢查已完工農田槽位清單
+    if (Array.isArray(this.state.farmSlots)) {
+      const fIdx = this.state.farmSlots.indexOf(slot);
+      if (fIdx >= 0) {
+        this.state.farmSlots.splice(fIdx, 1);
+        this.state.farmCount = Math.max(0, this.state.farmCount - 1);
+        return { ok: true, message: '已拆除指定地上【農田】。' };
+      }
+    }
+    // 兼容舊存檔（未記錄 farmSlots 時安全減去一塊）
+    if (this.state.farmCount > 0) {
+      this.state.farmCount -= 1;
+      return { ok: true, message: '已拆除地上【農田】。' };
+    }
+    if (this.state.farmQueue.length > 0) {
+      this.state.farmQueue.pop();
+      return { ok: true, message: '已拆除施工中嘅地上【農田】。' };
+    }
+    return { ok: false, message: '該位置沒有農田可以拆除。' };
   }
 
   public cycleFoodRecipe(): { recipe: GoodsDefinition | null; message: string } {
@@ -227,6 +261,12 @@ export class EconomySystem {
         item.remainingHours = Math.max(0, item.remainingHours - deltaGameHours);
         if (item.remainingHours <= 0) {
           this.state.farmCount += 1;
+          if (item.slot !== undefined) {
+            if (!Array.isArray(this.state.farmSlots)) {
+              this.state.farmSlots = [];
+            }
+            this.state.farmSlots.push(item.slot);
+          }
           events.push(
             `地上【農田】完工！目前 ${this.state.farmCount} 塊（每 5 日供糧 ${this.state.farmCount * ECONOMY_LIMITS.FARM_SUPPLY_FOOD}t）。`
           );

@@ -85,6 +85,20 @@ export const HERO_H02_ANIMS = {
 } as const;
 
 /**
+ * hero_h03（蛛影遊俠）6×6 動作精靈表（public/assets/sprites/hero-h03-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H03_ACTION_SHEET_KEY = 'hero-h03-action-sheet';
+
+export const HERO_H03_ANIMS = {
+  walk: 'hero-h03-walk',
+  attackPunch: 'hero-h03-attack-punch',
+  attackClaw: 'hero-h03-attack-claw',
+  block: 'hero-h03-block',
+  hurt: 'hero-h03-hurt',
+  special: 'hero-h03-special',
+} as const;
+
+/**
  * hero_h04（翠嶽巨人）6×6 動作精靈表（public/assets/sprites/hero-h04-action-sheet.png, 1152x1152, 192x192 面向右）
  */
 export const HERO_H04_ACTION_SHEET_KEY = 'hero-h04-action-sheet';
@@ -96,6 +110,20 @@ export const HERO_H04_ANIMS = {
   block: 'hero-h04-block',
   hurt: 'hero-h04-hurt',
   special: 'hero-h04-special',
+} as const;
+
+/**
+ * hero_h05（星盾隊長）6×6 動作精靈表（public/assets/sprites/hero-h05-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H05_ACTION_SHEET_KEY = 'hero-h05-action-sheet';
+
+export const HERO_H05_ANIMS = {
+  walk: 'hero-h05-walk',
+  attackPunch: 'hero-h05-attack-punch',
+  attackClaw: 'hero-h05-attack-claw',
+  block: 'hero-h05-block',
+  hurt: 'hero-h05-hurt',
+  special: 'hero-h05-special',
 } as const;
 
 /**
@@ -127,6 +155,20 @@ export const HERO_H07_ANIMS = {
 } as const;
 
 /**
+ * hero_h08（黑豹戰士）6×6 動作精靈表（public/assets/sprites/hero-h08-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H08_ACTION_SHEET_KEY = 'hero-h08-action-sheet';
+
+export const HERO_H08_ANIMS = {
+  walk: 'hero-h08-walk',
+  attackPunch: 'hero-h08-attack-punch',
+  attackClaw: 'hero-h08-attack-claw',
+  block: 'hero-h08-block',
+  hurt: 'hero-h08-hurt',
+  special: 'hero-h08-special',
+} as const;
+
+/**
  * hero_h09（星輝戰姬）6×6 動作精靈表（public/assets/sprites/hero-h09-action-sheet.png, 1152x1152, 192x192 面向右）
  */
 export const HERO_H09_ACTION_SHEET_KEY = 'hero-h09-action-sheet';
@@ -138,6 +180,20 @@ export const HERO_H09_ANIMS = {
   block: 'hero-h09-block',
   hurt: 'hero-h09-hurt',
   special: 'hero-h09-special',
+} as const;
+
+/**
+ * hero_h10（緋紅魔女）6×6 動作精靈表（public/assets/sprites/hero-h10-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const HERO_H10_ACTION_SHEET_KEY = 'hero-h10-action-sheet';
+
+export const HERO_H10_ANIMS = {
+  walk: 'hero-h10-walk',
+  attackPunch: 'hero-h10-attack-punch',
+  attackClaw: 'hero-h10-attack-claw',
+  block: 'hero-h10-block',
+  hurt: 'hero-h10-hurt',
+  special: 'hero-h10-special',
 } as const;
 
 /**
@@ -242,11 +298,17 @@ export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>
   hero_wolverine: { sheetKey: HERO_H01_ACTION_SHEET_KEY, anims: HERO_H01_ANIMS },
   hero_h02: { sheetKey: HERO_H02_ACTION_SHEET_KEY, anims: HERO_H02_ANIMS },
   hero_iron_man: { sheetKey: HERO_H02_ACTION_SHEET_KEY, anims: HERO_H02_ANIMS },
+  hero_h03: { sheetKey: HERO_H03_ACTION_SHEET_KEY, anims: HERO_H03_ANIMS },
+  hero_spider_man: { sheetKey: HERO_H03_ACTION_SHEET_KEY, anims: HERO_H03_ANIMS },
   hero_h04: { sheetKey: HERO_H04_ACTION_SHEET_KEY, anims: HERO_H04_ANIMS },
   hero_hulk: { sheetKey: HERO_H04_ACTION_SHEET_KEY, anims: HERO_H04_ANIMS },
+  hero_h05: { sheetKey: HERO_H05_ACTION_SHEET_KEY, anims: HERO_H05_ANIMS },
+  hero_captain_america: { sheetKey: HERO_H05_ACTION_SHEET_KEY, anims: HERO_H05_ANIMS },
   hero_h06: { sheetKey: HERO_H06_ACTION_SHEET_KEY, anims: HERO_H06_ANIMS },
   hero_h07: { sheetKey: HERO_H07_ACTION_SHEET_KEY, anims: HERO_H07_ANIMS },
+  hero_h08: { sheetKey: HERO_H08_ACTION_SHEET_KEY, anims: HERO_H08_ANIMS },
   hero_h09: { sheetKey: HERO_H09_ACTION_SHEET_KEY, anims: HERO_H09_ANIMS },
+  hero_h10: { sheetKey: HERO_H10_ACTION_SHEET_KEY, anims: HERO_H10_ANIMS },
   villain_v01: { sheetKey: VILLAIN_V01_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V01_ANIMS },
   villain_thanos: { sheetKey: VILLAIN_V01_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V01_ANIMS },
   villain_v03: { sheetKey: VILLAIN_V03_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V03_ANIMS },

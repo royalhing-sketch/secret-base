@@ -3356,22 +3356,23 @@ export class UIScene extends Phaser.Scene {
     c.add(this.surfaceSummaryText);
 
     const surfaceBtns: Array<{ id: SurfaceFacilityId; label: string }> = [
-      { id: 'dept_store', label: '建 百貨店 (500萬｜日賺450萬)' },
-      { id: 'farm', label: '建 農田   (1000萬｜每5日+500t)' },
-      { id: 'hospital', label: '建 醫院   (2.5萬萬｜日賺1200萬)' },
-      { id: 'broadcast', label: '建 放送局 (2.5萬萬｜百貨+50%)' },
-      { id: 'onsen', label: '建 溫泉   (10萬萬｜第3關解鎖)' },
+      { id: 'farm', label: '建 農田   (1000萬｜左區・每5日+500t)' },
+      { id: 'dept_store', label: '建 百貨店 (500萬｜中區・日賺450萬)' },
+      { id: 'broadcast', label: '建 放送局 (2.5萬萬｜中區・百貨+50%)' },
+      { id: 'hotel', label: '建 旅館   (600萬｜右區・日賺500萬)' },
+      { id: 'hospital', label: '建 醫院   (2.5萬萬｜右區・日賺1200萬)' },
+      { id: 'onsen', label: '建 溫泉   (10萬萬｜右區・第3關解鎖)' },
     ];
     surfaceBtns.forEach((b, idx) => {
-      const y = 86 + idx * 48;
-      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = 84 + idx * 42;
+      const r = this.add.rectangle(12, y, 412, 36, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('facility:buildSurface', b.id));
-      const txt = this.add.text(24, y + 21, b.label, {
+      const txt = this.add.text(24, y + 18, b.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
         letterSpacing: 0.4,
       }).setOrigin(0, 0.5);
@@ -3380,14 +3381,14 @@ export class UIScene extends Phaser.Scene {
       c.add(txt);
     });
 
-    const delSurf = this.add.rectangle(12, 330, 412, 42, PALETTE_HEX.ROCK_DARK, 1);
+    const delSurf = this.add.rectangle(12, 340, 412, 38, PALETTE_HEX.ROCK_DARK, 1);
     delSurf.setOrigin(0, 0);
     delSurf.setInteractive({ useHandCursor: true });
     this.bindUiHover(delSurf);
     delSurf.on('pointerdown', () => this.game.events.emit('facility:demolishSurface'));
-    const delSurfTxt = this.add.text(24, 351, '拆除最後一座地上偽裝設施', {
+    const delSurfTxt = this.add.text(24, 359, '拆除指定地上偽裝設施（點地面選擇）', {
       fontFamily: UI_FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '14.5px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.4,
     }).setOrigin(0, 0.5);
@@ -3396,7 +3397,7 @@ export class UIScene extends Phaser.Scene {
     c.add(delSurfTxt);
 
     c.add(
-      this.add.text(14, 384, '防禦砲台（上限 10 座）', {
+      this.add.text(14, 388, '防禦砲台（上限 10 座）', {
         fontFamily: UI_FONT_FAMILY,
         fontSize: '15.5px',
         color: PALETTE.GOLD_BRIGHT,
@@ -4290,8 +4291,9 @@ export class UIScene extends Phaser.Scene {
       onsen: '溫泉',
       farm: '農田',
       broadcast: '廣播',
+      hotel: '旅館',
     };
-    (['dept_store', 'hospital', 'onsen', 'farm', 'broadcast'] as SurfaceFacilityId[]).forEach((id) => {
+    (['dept_store', 'hospital', 'onsen', 'farm', 'broadcast', 'hotel'] as SurfaceFacilityId[]).forEach((id) => {
       const txt = this.surfaceUpgradeTexts.get(id);
       if (!txt) return;
       const lvl = ge.facilityLevels[id] ?? 1;
