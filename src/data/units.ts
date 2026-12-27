@@ -1,3 +1,4 @@
+import { BALANCE_CONFIG } from './balance';
 import type { FactionId } from './goods';
 import type { PersonalityTier } from '../systems/loyalty';
 
@@ -1467,10 +1468,10 @@ export const GIANT_HERO_UNITS: UnitDefinition[] = [
     element: 'light',
     speed: 'fast',
     level: 9,
-    maxHp: 510,
-    atk: 108,
-    def: 60,
-    special: 180,
+    maxHp: 485, // 批13 平衡：510→485、防 60→58，令飛行高爆發巨神同重裝型霸／高速型翔各有定位
+    atk: 106,
+    def: 58,
+    special: 174,
     specialName: '光線必殺',
     acquireMethod: 'event',
     unlockMission: 2,
@@ -1549,6 +1550,42 @@ export const GIANT_MONSTER_UNITS: UnitDefinition[] = [
     def: 54,
     special: 140,
     specialName: '深淵高壓水砲',
+    hireCost: 0,
+    personality: 'worst',
+  },
+  {
+    id: 'monster_m05',
+    name: '震地結晶獸・晶',
+    faction: 'enemy',
+    category: 'enemy_giant',
+    size: 'giant',
+    flying: false,
+    element: 'earth',
+    speed: 'slow',
+    level: 10,
+    maxHp: 680,
+    atk: 92,
+    def: 64,
+    special: 148,
+    specialName: '結晶地裂震波',
+    hireCost: 0,
+    personality: 'worst',
+  },
+  {
+    id: 'monster_m06',
+    name: '噬核母巢獸・巢',
+    faction: 'enemy',
+    category: 'enemy_giant',
+    size: 'giant',
+    flying: false,
+    element: 'dark',
+    speed: 'normal',
+    level: 11,
+    maxHp: 660,
+    atk: 94,
+    def: 52,
+    special: 152,
+    specialName: '母巢狂暴湧出',
     hireCost: 0,
     personality: 'worst',
   },
@@ -1718,12 +1755,12 @@ export const SENTAI_FUSION_CONFIG: Readonly<Record<FactionId, SentaiFusionSpec>>
         rangePx: 190,
       },
     ],
-    durationMs: 22000,
-    cooldownMs: 32000,
-    finisherCooldownMs: 9000,
+    durationMs: BALANCE_CONFIG.sentaiFusion.durationMs,
+    cooldownMs: BALANCE_CONFIG.sentaiFusion.cooldownMs,
+    finisherCooldownMs: BALANCE_CONFIG.sentaiFusion.finisherCooldownMs,
     hpBonusMultiplier: 1.45,
     atkBonusMultiplier: 1.55,
-    finisherDamage: 260,
+    finisherDamage: BALANCE_CONFIG.sentaiFusion.justiceFinisherDamage,
     giantBonusMultiplier: 1.25,
     defuseHpThresholdRatio: 0.2,
   },
@@ -1832,12 +1869,12 @@ export const SENTAI_FUSION_CONFIG: Readonly<Record<FactionId, SentaiFusionSpec>>
         rangePx: 190,
       },
     ],
-    durationMs: 22000,
-    cooldownMs: 32000,
-    finisherCooldownMs: 9000,
+    durationMs: BALANCE_CONFIG.sentaiFusion.durationMs,
+    cooldownMs: BALANCE_CONFIG.sentaiFusion.cooldownMs,
+    finisherCooldownMs: BALANCE_CONFIG.sentaiFusion.finisherCooldownMs,
     hpBonusMultiplier: 1.45,
     atkBonusMultiplier: 1.55,
-    finisherDamage: 265,
+    finisherDamage: BALANCE_CONFIG.sentaiFusion.evilFinisherDamage,
     giantBonusMultiplier: 1.25,
     defuseHpThresholdRatio: 0.2,
   },
@@ -2004,15 +2041,15 @@ export const GIANT_MECH_LOADOUTS: readonly GiantMechLoadoutDef[] = [
     id: 'melee_heavy',
     name: '近戰重裝「破甲巨刃」',
     shortLabel: '近戰重裝',
-    description: 'HP+25% 攻+20%｜重裝推進＋廣域破甲巨刃順劈',
+    description: 'HP+25% 攻+22%｜重裝推進＋廣域破甲巨刃順劈',
     attackMode: 'melee_cleave',
     flying: false,
     hpMultiplier: 1.25,
-    atkMultiplier: 1.2,
+    atkMultiplier: 1.22,
     speedPx: 34,
     rangePx: 165,
     stopDistPx: 108,
-    fireCooldownMs: 820,
+    fireCooldownMs: 880, // 批13 平衡：820→880（DPS 係數 1.39，近戰最高爆發＋高耐打）
     accentColor: 0xffa84c,
     scaleMultiplier: 1.05,
     hoverOffsetY: 0,
@@ -2021,15 +2058,15 @@ export const GIANT_MECH_LOADOUTS: readonly GiantMechLoadoutDef[] = [
     id: 'ranged_artillery',
     name: '遠程炮擊「重砲殲滅」',
     shortLabel: '遠程炮擊',
-    description: '攻+15% 射程480｜雙肩導彈齊射＋遠距貫穿鐳射',
+    description: '攻+20% 射程480｜雙肩導彈齊射＋遠距貫穿鐳射',
     attackMode: 'artillery_salvo',
     flying: false,
     hpMultiplier: 1.0,
-    atkMultiplier: 1.15,
+    atkMultiplier: 1.2, // 批13 平衡：1.15→1.20、射速 1180→1020ms（DPS 係數 1.18，唔再明顯弱過其餘兩態）
     speedPx: 26,
     rangePx: 480,
     stopDistPx: 265,
-    fireCooldownMs: 1180,
+    fireCooldownMs: 1020,
     accentColor: 0x36e2f8,
     scaleMultiplier: 1.01,
     hoverOffsetY: 0,
@@ -2041,12 +2078,12 @@ export const GIANT_MECH_LOADOUTS: readonly GiantMechLoadoutDef[] = [
     description: '移速64 浮空高速｜連射雙聯電漿光彈＋高速機動',
     attackMode: 'aerial_burst',
     flying: true,
-    hpMultiplier: 0.9,
-    atkMultiplier: 1.05,
+    hpMultiplier: 0.88, // 批13 平衡：修正舊版同時最高 DPS＋浮空＋最快移速碾壓，改為高機動中火力（DPS 係數 1.25）
+    atkMultiplier: 0.95,
     speedPx: 64,
     rangePx: 340,
     stopDistPx: 195,
-    fireCooldownMs: 680,
+    fireCooldownMs: 760,
     accentColor: 0xb8f4ff,
     scaleMultiplier: 0.97,
     hoverOffsetY: 26,
@@ -2144,33 +2181,33 @@ export const CUSTOM_HERO_ROLE_PRESETS: readonly CustomHeroRolePreset[] = [
   {
     id: 'atk',
     label: '攻擊型',
-    shortDesc: '高攻爆發｜HP 122 / 攻 64 / 防 24 / 速中',
-    maxHp: 122,
-    atk: 64,
+    shortDesc: '高攻爆發｜HP 118 / 攻 58 / 防 24 / 速中',
+    maxHp: 118, // 批13 平衡：略調上限避免第 1 關零成本直接碾壓全部 R1/R2 英雄
+    atk: 58,
     def: 24,
-    special: 94,
+    special: 88,
     speed: 'normal',
     isMelee: false,
   },
   {
     id: 'def',
     label: '防禦型',
-    shortDesc: '鐵壁前衛｜HP 170 / 攻 46 / 防 42 / 速中',
-    maxHp: 170,
-    atk: 46,
-    def: 42,
-    special: 80,
+    shortDesc: '鐵壁前衛｜HP 152 / 攻 44 / 防 38 / 速中',
+    maxHp: 152,
+    atk: 44,
+    def: 38,
+    special: 76,
     speed: 'normal',
     isMelee: true,
   },
   {
     id: 'spd',
     label: '速度型',
-    shortDesc: '疾風突擊｜HP 114 / 攻 54 / 防 26 / 極快',
-    maxHp: 114,
-    atk: 54,
-    def: 26,
-    special: 86,
+    shortDesc: '疾風突擊｜HP 112 / 攻 52 / 防 25 / 極快',
+    maxHp: 112,
+    atk: 52,
+    def: 25,
+    special: 82,
     speed: 'superfast',
     isMelee: true,
   },
@@ -2258,6 +2295,15 @@ export function saveCustomHeroToStorage(config: CustomHeroConfig): boolean {
 
 export const ACHIEVEMENTS_STORAGE_KEY = 'secret_base_achievements_v1';
 
+export type AchievementCategory = 'build' | 'combat' | 'economy' | 'collection';
+
+export const ACHIEVEMENT_CATEGORY_LABELS: Record<AchievementCategory, string> = {
+  build: '建造',
+  combat: '戰鬥',
+  economy: '經濟',
+  collection: '收集',
+};
+
 export type AchievementId =
   | 'first_dig'
   | 'first_room'
@@ -2270,10 +2316,24 @@ export type AchievementId =
   | 'reach_day_5'
   | 'accumulate_funds'
   | 'clear_chapter'
-  | 'custom_hero_created';
+  | 'custom_hero_created'
+  // 批17 擴充成就（12 項：建造／戰鬥／經濟／收集）
+  | 'dig_master_30'
+  | 'room_builder_8'
+  | 'surface_camouflage_3'
+  | 'battle_veteran_5'
+  | 'pair_combo_master'
+  | 'turret_fortress_3'
+  | 'tycoon_50000'
+  | 'factory_boom_5'
+  | 'staff_recruiter_5'
+  | 'treasure_hunter_3'
+  | 'tech_pioneer_5'
+  | 'giant_collector_2';
 
 export interface AchievementDef {
   id: AchievementId;
+  category: AchievementCategory;
   title: string;
   description: string;
   target: number;
@@ -2288,6 +2348,7 @@ export interface AchievementSaveState {
 export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
   {
     id: 'first_dig',
+    category: 'build',
     title: '初次開挖',
     description: '挖掘第 1 格地下空間，正式展開秘密基地工程。',
     target: 1,
@@ -2295,20 +2356,55 @@ export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
   },
   {
     id: 'first_room',
+    category: 'build',
     title: '基地初成',
     description: '興建第 1 座地下設施房間。',
     target: 1,
     unitLabel: '間',
   },
   {
+    id: 'dig_master_30',
+    category: 'build',
+    title: '地底開荒王',
+    description: '累計挖掘 30 格地下空間，大幅擴張秘密基地版圖。',
+    target: 30,
+    unitLabel: '格',
+  },
+  {
+    id: 'room_builder_8',
+    category: 'build',
+    title: '基地建築師',
+    description: '累計興建 8 座地下設施房間，打造完整地底要塞。',
+    target: 8,
+    unitLabel: '間',
+  },
+  {
+    id: 'surface_camouflage_3',
+    category: 'build',
+    title: '地上偽裝專家',
+    description: '於地面建造 3 座地上偽裝設施，掩人耳目又賺錢。',
+    target: 3,
+    unitLabel: '座',
+  },
+  {
     id: 'first_battle_win',
+    category: 'combat',
     title: '初戰告捷',
     description: '贏得第 1 場地面防衛戰或總攻戰。',
     target: 1,
     unitLabel: '勝',
   },
   {
+    id: 'battle_veteran_5',
+    category: 'combat',
+    title: '百戰老兵',
+    description: '累計贏得 5 場地面防衛戰或總攻戰，越打越醒神。',
+    target: 5,
+    unitLabel: '勝',
+  },
+  {
     id: 'defeat_boss',
+    category: 'combat',
     title: '強敵擊破',
     description: '擊敗中 Boss 或巨大怪獸 Boss。',
     target: 1,
@@ -2316,6 +2412,7 @@ export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
   },
   {
     id: 'giant_deploy',
+    category: 'combat',
     title: '巨人出擊',
     description: '派遣巨大機器人升空參與地面戰鬥。',
     target: 1,
@@ -2323,13 +2420,31 @@ export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
   },
   {
     id: 'combine_mech',
+    category: 'combat',
     title: '五機合體',
     description: '觸發五色戰隊合體機・王合體出擊！',
     target: 1,
     unitLabel: '次',
   },
   {
+    id: 'pair_combo_master',
+    category: 'combat',
+    title: '雙人合擊',
+    description: '於地面即時戰鬥中發動 1 次英雄配對組合技。',
+    target: 1,
+    unitLabel: '次',
+  },
+  {
+    id: 'turret_fortress_3',
+    category: 'combat',
+    title: '地上火力網',
+    description: '建造 3 座地面防禦砲台，構築鐵壁防線。',
+    target: 3,
+    unitLabel: '座',
+  },
+  {
     id: 'repel_invasion',
+    category: 'combat',
     title: '守住地底',
     description: '成功擊退敵軍地下走廊入侵小隊。',
     target: 1,
@@ -2337,13 +2452,23 @@ export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
   },
   {
     id: 'interrogate_prisoner',
+    category: 'combat',
     title: '情報審訊',
     description: '俘虜敵軍入侵者並送往尋問室審訊。',
     target: 1,
     unitLabel: '人',
   },
   {
+    id: 'clear_chapter',
+    category: 'combat',
+    title: '關卡制霸',
+    description: '攻陷敵方主基地並通關任一關卡。',
+    target: 1,
+    unitLabel: '關',
+  },
+  {
     id: 'reach_day_5',
+    category: 'economy',
     title: '持久作戰',
     description: '秘密基地持續運作達到第 5 日。',
     target: 5,
@@ -2351,44 +2476,78 @@ export const ACHIEVEMENT_DEFS: readonly AchievementDef[] = [
   },
   {
     id: 'accumulate_funds',
+    category: 'economy',
     title: '雄厚資金',
     description: '基地累積持有資金達 10,000 萬以上。',
     target: 10000,
     unitLabel: '萬',
   },
   {
-    id: 'clear_chapter',
-    title: '關卡制霸',
-    description: '攻陷敵方主基地並通關任一關卡。',
-    target: 1,
-    unitLabel: '關',
+    id: 'tycoon_50000',
+    category: 'economy',
+    title: '秘密大亨',
+    description: '基地資金同時持有達 50,000 萬以上，財雄勢大！',
+    target: 50000,
+    unitLabel: '萬',
+  },
+  {
+    id: 'factory_boom_5',
+    category: 'economy',
+    title: '工場量產王',
+    description: '地下工場累計完成 5 次生產項目，源源不絕供貨。',
+    target: 5,
+    unitLabel: '次',
+  },
+  {
+    id: 'staff_recruiter_5',
+    category: 'economy',
+    title: '人強馬壯',
+    description: '累計招募 5 名基地人員，壯大秘密基地團隊。',
+    target: 5,
+    unitLabel: '名',
   },
   {
     id: 'custom_hero_created',
+    category: 'collection',
     title: '原創英雄',
     description: '建立屬於自己的自訂英雄並編入戰隊。',
     target: 1,
     unitLabel: '名',
   },
+  {
+    id: 'treasure_hunter_3',
+    category: 'collection',
+    title: '地底尋寶客',
+    description: '開挖地底累計發現 3 次隱藏寶藏。',
+    target: 3,
+    unitLabel: '次',
+  },
+  {
+    id: 'tech_pioneer_5',
+    category: 'collection',
+    title: '科技先驅',
+    description: '累計解鎖 5 項管理科技或英雄天賦節點。',
+    target: 5,
+    unitLabel: '項',
+  },
+  {
+    id: 'giant_collector_2',
+    category: 'collection',
+    title: '兵器收藏家',
+    description: '研發並整備 2 台巨大兵器入駐格納庫。',
+    target: 2,
+    unitLabel: '台',
+  },
 ];
 
 export function createDefaultAchievementState(): AchievementSaveState {
+  const progress = {} as Record<AchievementId, number>;
+  for (const def of ACHIEVEMENT_DEFS) {
+    progress[def.id] = def.id === 'reach_day_5' ? 1 : 0;
+  }
   return {
     unlocked: {},
-    progress: {
-      first_dig: 0,
-      first_room: 0,
-      first_battle_win: 0,
-      defeat_boss: 0,
-      giant_deploy: 0,
-      combine_mech: 0,
-      repel_invasion: 0,
-      interrogate_prisoner: 0,
-      reach_day_5: 1,
-      accumulate_funds: 0,
-      clear_chapter: 0,
-      custom_hero_created: 0,
-    },
+    progress,
   };
 }
 

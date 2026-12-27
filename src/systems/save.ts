@@ -11,7 +11,11 @@ import type { ProductionTask } from './production';
 import type { ResearchTask } from './research';
 import type { ReplaySaveState } from './replayMode';
 import type { RoomInstance, TrapInstance } from './roomSystem';
+import type { BondSaveState } from './bondSystem';
+import type { SpySaveState } from './spySystem';
 import type { StaffHiringSaveState } from './staffHiring';
+import type { WeatherCitizenNewsSaveState } from './weatherCitizenNews';
+import type { LifeSaveState } from './lifeSystem';
 
 /**
  * 存讀檔系統（多槽位本地存檔＋自動存檔＋SaveDataV1 向下相容遷移＋JSON 匯出／匯入）
@@ -55,7 +59,11 @@ export interface SaveDataV1 {
   economy: EconomyState;
   personnel: PersonnelInstance[];
   staffHiring?: StaffHiringSaveState;
+  bonds?: BondSaveState;
+  life?: LifeSaveState;
   replay?: ReplaySaveState;
+  weatherCitizenNews?: WeatherCitizenNewsSaveState;
+  spy?: SpySaveState;
 }
 
 export interface SaveSlotMeta {

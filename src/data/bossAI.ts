@@ -20,7 +20,11 @@ export type BossSkillPattern =
   | 'laser_sweep'
   | 'charge_rush'
   | 'meteor_rain'
-  | 'gravity_crush';
+  | 'gravity_crush'
+  | 'quake_shockwave'
+  | 'aegis_barrier'
+  | 'summon_swarm'
+  | 'frenzy_enrage';
 
 export interface BossWeaknessMeta {
   id: BossWeaknessType;
@@ -106,6 +110,14 @@ export interface BossAIProfile {
   introLine?: string;
   /** Boss 登場主色調（可選擴充欄位） */
   accentColor?: number;
+  /** 巨機對戰可集中打擊嘅弱點部位名稱（例如「背脊晶核」「巨鉗關節」） */
+  weakPartName?: string;
+  /** 弱點部位垂直偏移比例（0=腳底, 1=頭頂，預設 0.55） */
+  weakPartHeightRatio?: number;
+  /** 變體標記（遵守 ANIMATION-RULES：沿用現有精靈著色／縮放＋程序特效之 fallback 變體） */
+  isVariantFallback?: boolean;
+  /** 獨特技能簡述（供圖鑑／戰前提示顯示） */
+  signatureSkillSummary?: string;
   missionId: number;
   weaknesses: readonly BossWeaknessType[];
   weaknessHint: string;
@@ -514,7 +526,7 @@ export const CHAPTER_BOSS_PROFILES: Readonly<Record<number, BossAIProfile>> = {
 };
 
 /**
- * 4 大巨大怪獸 Boss AI 檔案（地面即時戰登場，完整支援階段轉換、預警破招與弱點系統）
+ * 6 大巨大怪獸 Boss AI 檔案（M01–M04 本體＋M05–M06 原創變體 fallback；支援階段轉換、獨特技能、弱點部位與破招）
  */
 export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>> = {
   monster_m01: {
@@ -523,6 +535,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
     title: '星際重甲巨獸',
     introLine: '【鉗手星人・鉗】嘎啦啦！！區區地底堡壘，睇我對巨鉗一剪劈開佢！',
     accentColor: PALETTE_HEX.CRIMSON_RED,
+    weakPartName: '巨鉗關節',
+    weakPartHeightRatio: 0.48,
+    signatureSkillSummary: '突進斬擊／破甲刃波',
     missionId: 1,
     weaknesses: ['lightning', 'firearms'],
     weaknessHint: '鉗手星人甲殼導電而且關節位露空，電擊同槍械連射最傷！',
@@ -566,6 +581,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
     title: '深層火山古龍',
     introLine: '【火山恐龍獸・熔】吼啊啊！！成片地面都要喺我嘅熔岩吐息之下化做焦土！',
     accentColor: PALETTE_HEX.AMBER_ORANGE,
+    weakPartName: '背脊熔核',
+    weakPartHeightRatio: 0.68,
+    signatureSkillSummary: '熔岩火雨／地殼踏擊',
     missionId: 2,
     weaknesses: ['water', 'ice'],
     weaknessHint: '火山恐龍獸體溫極高，水系同冰系攻擊可即時令佢熔岩外殼脆化！',
@@ -609,6 +627,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
     title: '帝國重裝殲滅機獸',
     introLine: '【機械怪獸・械】鎖定秘密基地入口——重裝主砲充能完畢，執行全面殲滅！',
     accentColor: PALETTE_HEX.CYBER_CYAN,
+    weakPartName: '胸口動力爐',
+    weakPartHeightRatio: 0.52,
+    signatureSkillSummary: '毀滅光砲／飛彈齊射',
     missionId: 3,
     weaknesses: ['lightning', 'artillery'],
     weaknessHint: '機械怪獸屬重裝金屬機體，雷電短路同火砲穿甲最克制佢！',
@@ -652,6 +673,9 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
     title: '萬米深海甲殼巨王',
     introLine: '【深海甲殼獸・淵】嗚吼——！萬米深海嘅怒濤會將你哋座秘密基地徹底沖垮！',
     accentColor: PALETTE_HEX.ROYAL_PURPLE,
+    weakPartName: '甲殼裂縫',
+    weakPartHeightRatio: 0.58,
+    signatureSkillSummary: '高壓水砲／深淵海嘯',
     missionId: 4,
     weaknesses: ['wind', 'lightning'],
     weaknessHint: '深海甲殼獸全身濕潤極度導電，配合疾風切裂甲殼可打出暴擊弱點！',
@@ -686,6 +710,100 @@ export const GIANT_MONSTER_BOSS_PROFILES: Readonly<Record<string, BossAIProfile>
         skillName: '滅世深淵海嘯波',
         telegraphWarning: '🚨 終極預警：【滅世深淵海嘯波】！全範圍水壓衝擊倒數中！',
         dialogueLine: '【深海甲殼獸・淵】唔准再行近半步！深淵怒濤，將地面一切沖晒落海！！',
+      },
+    ],
+  },
+  monster_m05: {
+    id: 'monster_m05',
+    name: '震地結晶獸・晶',
+    title: '晶脈變異震波巨獸（變體）',
+    introLine: '【震地結晶獸・晶】轟隆隆——！全身晶脈共鳴完畢，睇我一腳震碎你哋座地底基地！',
+    accentColor: PALETTE_HEX.CYBER_CYAN,
+    weakPartName: '背脊晶核',
+    weakPartHeightRatio: 0.66,
+    isVariantFallback: true,
+    signatureSkillSummary: '範圍地裂震波／稜鏡結晶護盾',
+    missionId: 4,
+    weaknesses: ['artillery', 'fire'],
+    weaknessHint: '「晶」嘅結晶外殼最怕重型火砲正面震碎同烈火高溫過載，巨機破甲可打爆佢護盾！',
+    weaknessExposedLine: '【震地結晶獸・晶】咔嚓——！重砲同烈火打裂咗我塊背脊晶核？！護盾唔穩定啦！',
+    defeatLine: '【震地結晶獸・晶】咔啦……成身結晶龜裂晒……震波爐停擺……',
+    baseSkillPattern: 'quake_shockwave',
+    baseSkillName: '結晶地裂震波',
+    baseTelegraphWarning: '⚠ 蓄力警告：【結晶地裂震波】！範圍地震波即將橫掃全地面！',
+    telegraphDurationMs: 1700,
+    telegraphCooldownMs: 6000,
+    phases: [
+      {
+        phase: 2,
+        hpThresholdRatio: 0.65,
+        title: '第二形態・稜鏡晶盾',
+        speedMult: 1.18,
+        atkMult: 1.18,
+        fireCooldownMult: 0.85,
+        skillPattern: 'aegis_barrier',
+        skillName: '稜鏡結晶護盾',
+        telegraphWarning: '⚠ 危險預警：【稜鏡結晶護盾】！巨獸準備張開高強度能量護盾，快破招！',
+        dialogueLine: '【震地結晶獸・晶】嗡嗡嗡——晶脈護壁全面展開，睇你哋部巨機點打破我個殼！',
+      },
+      {
+        phase: 3,
+        hpThresholdRatio: 0.3,
+        title: '第三形態・晶核大震盪',
+        speedMult: 1.32,
+        atkMult: 1.28,
+        fireCooldownMult: 0.76,
+        skillPattern: 'quake_shockwave',
+        skillName: '終焉晶核大地震',
+        telegraphWarning: '🚨 終極預警：【終焉晶核大地震】！雙重範圍震波即將爆發！',
+        dialogueLine: '【震地結晶獸・晶】晶核極限共振！成個地面都要喺我腳下裂開！！',
+      },
+    ],
+  },
+  monster_m06: {
+    id: 'monster_m06',
+    name: '噬核母巢獸・巢',
+    title: '異界母巢狂暴巨獸（變體）',
+    introLine: '【噬核母巢獸・巢】嘶嘎嘎——！母巢已經鎖定你哋嘅能源核心，全體幼蟲即刻出籠！',
+    accentColor: PALETTE_HEX.ROYAL_PURPLE,
+    weakPartName: '腹部孵化囊',
+    weakPartHeightRatio: 0.42,
+    isVariantFallback: true,
+    signatureSkillSummary: '召喚母巢小怪／噬核狂暴',
+    missionId: 5,
+    weaknesses: ['lightning', 'ice'],
+    weaknessHint: '「巢」嘅腹部孵化囊最忌高壓雷電癱瘓神經同極寒冰凍，可阻止佢召喚小怪同狂暴！',
+    weaknessExposedLine: '【噬核母巢獸・巢】嘶呀——！雷電同寒氣凍住咗我個孵化囊，班幼蟲出唔到嚟呀！',
+    defeatLine: '【噬核母巢獸・巢】嘶……母巢核心崩解……所有幼蟲失控四散……',
+    baseSkillPattern: 'summon_swarm',
+    baseSkillName: '母巢幼蟲湧出',
+    baseTelegraphWarning: '⚠ 蓄力警告：【母巢幼蟲湧出】！母巢即將召喚小怪增援，弱點可打斷！',
+    telegraphDurationMs: 1650,
+    telegraphCooldownMs: 6200,
+    phases: [
+      {
+        phase: 2,
+        hpThresholdRatio: 0.65,
+        title: '第二形態・噬核狂暴',
+        speedMult: 1.26,
+        atkMult: 1.22,
+        fireCooldownMult: 0.82,
+        skillPattern: 'frenzy_enrage',
+        skillName: '噬核狂暴覺醒',
+        telegraphWarning: '⚠ 危險預警：【噬核狂暴覺醒】！母巢即將進入狂暴狀態，攻速與傷害暴增！',
+        dialogueLine: '【噬核母巢獸・巢】嘶嘎嘎！！竟然傷到我個孵化囊？！吞噬核心進入狂暴模式！',
+      },
+      {
+        phase: 3,
+        hpThresholdRatio: 0.3,
+        title: '第三形態・深淵母巢總暴走',
+        speedMult: 1.4,
+        atkMult: 1.32,
+        fireCooldownMult: 0.72,
+        skillPattern: 'summon_swarm',
+        skillName: '母巢狂潮總攻擊',
+        telegraphWarning: '🚨 終極預警：【母巢狂潮總攻擊】！大量幼蟲召喚＋狂暴衝擊倒數中！',
+        dialogueLine: '【噬核母巢獸・巢】全體幼蟲傾巢而出！！同我一齊撕碎部巨機！！',
       },
     ],
   },

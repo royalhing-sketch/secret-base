@@ -25,6 +25,7 @@ import {
 } from '../graphics/proceduralAnim';
 import {
   getGiantMonsterSheetFrame,
+  getGiantMonsterVariantVisual,
   getGiantRobotSheetFrame,
   getR1HeroSheetFrame,
   getR1VillainSheetFrame,
@@ -795,10 +796,14 @@ export class BattleScene extends Phaser.Scene {
     }
     const monsterFrame = getGiantMonsterSheetFrame(c.id);
     if (monsterFrame !== undefined && this.textures.exists(GIANT_MONSTERS_SHEET_KEY)) {
-      return this.add
+      const variant = getGiantMonsterVariantVisual(c.id);
+      const size = Math.round(96 * (variant?.scaleMult ?? 1));
+      const spr = this.add
         .sprite(x, y, GIANT_MONSTERS_SHEET_KEY, monsterFrame)
         .setOrigin(0.5, 1)
-        .setDisplaySize(96, 96);
+        .setDisplaySize(size, size);
+      if (variant) spr.setTint(variant.tint);
+      return spr;
     }
     const heroFrame = getR1HeroSheetFrame(c.id);
     if (heroFrame !== undefined && this.textures.exists(R1_HEROES_SHEET_KEY)) {

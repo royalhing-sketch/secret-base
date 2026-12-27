@@ -451,7 +451,42 @@ export const GIANT_MONSTER_SHEET_FRAME: Readonly<Record<string, number>> = {
   monster_m02: 1, // 火山恐龍獸・熔（volcano dinosaur）
   monster_m03: 2, // 機械怪獸・械（mechanical monster）
   monster_m04: 3, // 深海甲殼獸・淵（deep-sea crustacean beast）
+  // 批14 原創變體（fallback：沿用現有精靈表＋著色／縮放／程序特效，未獨立繪製專屬 6 態表）
+  monster_m05: 1, // 震地結晶獸・晶（沿用 m02 骨架＋青藍晶脈著色／縮放 fallback）
+  monster_m06: 3, // 噬核母巢獸・巢（沿用 m04 骨架＋紫紅母巢著色／縮放 fallback）
 };
+
+export interface GiantMonsterVariantVisual {
+  readonly baseMonsterId: string;
+  readonly tint: number;
+  readonly auraColor: number;
+  readonly scaleMult: number;
+  readonly isFallbackVariant: true;
+  readonly fallbackNote: string;
+}
+
+export const GIANT_MONSTER_VARIANT_VISUALS: Readonly<Record<string, GiantMonsterVariantVisual>> = {
+  monster_m05: {
+    baseMonsterId: 'monster_m02',
+    tint: 0x67e8f9,
+    auraColor: 0x22d3ee,
+    scaleMult: 1.08,
+    isFallbackVariant: true,
+    fallbackNote: 'fallback 變體（沿用 monster_m02 精靈＋青晶著色／1.08× 縮放／程序晶脈光環）',
+  },
+  monster_m06: {
+    baseMonsterId: 'monster_m04',
+    tint: 0xe879f9,
+    auraColor: 0xc026d3,
+    scaleMult: 1.12,
+    isFallbackVariant: true,
+    fallbackNote: 'fallback 變體（沿用 monster_m04 精靈＋紫紅母巢著色／1.12× 縮放／程序狂暴光環）',
+  },
+};
+
+export function getGiantMonsterVariantVisual(unitId: string): GiantMonsterVariantVisual | undefined {
+  return GIANT_MONSTER_VARIANT_VISUALS[unitId];
+}
 
 export function getGiantMonsterSheetFrame(unitId: string): number | undefined {
   return GIANT_MONSTER_SHEET_FRAME[unitId];
@@ -512,7 +547,10 @@ export const GIANT_WALK_ANIM_SPECS: Readonly<Record<string, GiantWalkAnimSpec>> 
 };
 
 export function getGiantWalkAnimSpec(unitId: string): GiantWalkAnimSpec | undefined {
-  return GIANT_WALK_ANIM_SPECS[unitId];
+  const direct = GIANT_WALK_ANIM_SPECS[unitId];
+  if (direct) return direct;
+  const variant = GIANT_MONSTER_VARIANT_VISUALS[unitId];
+  return variant ? GIANT_WALK_ANIM_SPECS[variant.baseMonsterId] : undefined;
 }
 
 /**
@@ -623,7 +661,36 @@ export const GIANT_ACTION_ANIM_SPECS: Readonly<Record<string, GiantActionAnimSpe
 };
 
 export function getGiantActionAnimSpec(unitId: string): GiantActionAnimSpec | undefined {
-  return GIANT_ACTION_ANIM_SPECS[unitId];
+  const direct = GIANT_ACTION_ANIM_SPECS[unitId];
+  if (direct) return direct;
+  const variant = GIANT_MONSTER_VARIANT_VISUALS[unitId];
+  return variant ? GIANT_ACTION_ANIM_SPECS[variant.baseMonsterId] : undefined;
+}
+
+/**
+ * 巨機 idle 影格（action sheet frame 0，256x256）實測不透明內容 bbox。
+ * 格納庫停泊顯示按內容 bbox 正規化，唔好用成格 frame 尺寸縮放——
+ * 否則 g03（內容高 206）會比 g04（244）矮一截、四部機比例唔一致。
+ * 2026-12-27 以 PIL alpha bbox 實測；換圖後要重測。
+ */
+export interface SpriteContentBbox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+}
+
+export const GIANT_IDLE_CONTENT_BBOX: Readonly<Record<string, SpriteContentBbox>> = {
+  giant_g01: { x: 73, y: 26, width: 109, height: 229, frameWidth: 256, frameHeight: 256 },
+  giant_g02: { x: 66, y: 19, width: 123, height: 237, frameWidth: 256, frameHeight: 256 },
+  giant_g03: { x: 82, y: 50, width: 92, height: 206, frameWidth: 256, frameHeight: 256 },
+  giant_g04: { x: 39, y: 12, width: 178, height: 244, frameWidth: 256, frameHeight: 256 },
+};
+
+export function getGiantIdleContentBbox(unitId: string): SpriteContentBbox | undefined {
+  return GIANT_IDLE_CONTENT_BBOX[unitId];
 }
 
 /**
