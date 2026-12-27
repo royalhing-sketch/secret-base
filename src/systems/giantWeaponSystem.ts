@@ -75,9 +75,28 @@ export class GiantWeaponSystem {
     const def = GIANT_WEAPONS.find((g) => g.id === defId);
     if (!def) return { ok: false, message: '找不到該巨大兵器設計圖。' };
 
-    const hangar = rooms.find(
-      (r) => r.type === 'hangar' && r.status !== 'constructing'
+    const occupiedHangarIds = new Set<number>(
+      this.units
+        .filter((u): u is GiantWeaponInstance & { hangarRoomId: number } =>
+          u.alive && u.hangarRoomId !== null
+        )
+        .map((u) => u.hangarRoomId)
     );
+    const hangar =
+      rooms.find(
+        (r) =>
+          r.type === 'hangar' &&
+          r.status === 'operational' &&
+          r.hp > 0 &&
+          !occupiedHangarIds.has(r.id)
+      ) ??
+      rooms.find(
+        (r) =>
+          r.type === 'hangar' &&
+          r.status !== 'constructing' &&
+          !occupiedHangarIds.has(r.id)
+      ) ??
+      rooms.find((r) => r.type === 'hangar' && r.status !== 'constructing');
     if (def.requiresHangar && !hangar) {
       return {
         ok: false,

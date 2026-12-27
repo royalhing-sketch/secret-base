@@ -1275,7 +1275,7 @@ export function getHeroJoinStoryBeat(unitIdOrName: string): HeroJoinStoryBeat | 
   return undefined;
 }
 
-export type OnboardingStepId = 'dig' | 'build' | 'research' | 'sortie';
+export type OnboardingStepId = 'dig' | 'build' | 'research' | 'factory' | 'sortie';
 
 export interface OnboardingStepSpec {
   id: OnboardingStepId;
@@ -1301,6 +1301,7 @@ export const ONBOARDING_STEP_ORDER: readonly OnboardingStepId[] = [
   'dig',
   'build',
   'research',
+  'factory',
   'sortie',
 ] as const;
 
@@ -1327,6 +1328,13 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     commsLine: '地下房間已經動工！第三步確保有通電【研究室】後，去「研產」啟動一項研發！',
   },
   {
+    id: 'factory',
+    shortTitle: '產彈',
+    checklistLabel: '起工場生產彈藥',
+    prompt: '喺動力室旁起【工場】，再入「研產→專項生產」產彈！',
+    commsLine: '研發啟動成功！第四步請於「建造」在動力室旁起【工場】，再去「研產→專項生產」生產彈藥，為砲台同反攻備戰！',
+  },
+  {
     id: 'sortie',
     shortTitle: '出擊',
     checklistLabel: '出擊迎戰怪獸',
@@ -1347,9 +1355,9 @@ export const EARLY_ONBOARDING_MONSTER: EarlyMonsterSpec = {
     '呢隻先遣怪獸體型較細，正好俾英雄小隊熱身！全員出擊，守住秘密基地！',
   ],
   victoryLine:
-    '🎉 漂亮一仗！成功擊退【小型斥候怪獸・牙獸】（戰利品 +1,500 萬）！新手引導完成，司令官可以自由擴建基地！',
+    '🎉 漂亮一仗！成功擊退【小型斥候怪獸・牙獸】（戰利品 +1,500 萬、繳獲彈藥 +10 發）！新手引導完成，司令官可以自由擴建基地！',
   retreatLine:
-    '⚠ 先遣怪獸暫時退去，英雄已安全返入基地重整！強化設施後隨時可按 [K] 再戰！',
+    '⚠ 劇情通報：先遣怪獸【牙獸】完成外圍火力試探後暫時撤回暗影據點！我方英雄已安全返入基地重整，擴建設施後隨時可按 [K] 或於「戰略」主動出擊！',
 };
 
 export function getOnboardingStepSpec(id: OnboardingStepId): OnboardingStepSpec {

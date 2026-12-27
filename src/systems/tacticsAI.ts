@@ -53,6 +53,7 @@ export interface EnemyTacticState {
   role: TacticalRole;
   feintPhase: 'advance' | 'retreat' | 'cooldown';
   feintTimerMs: number;
+  feintRetreatsDone: number;
   lockedTargetId: string | null;
 }
 
@@ -103,6 +104,7 @@ export function createEnemyTacticState(role: TacticalRole): EnemyTacticState {
     role,
     feintPhase: 'advance',
     feintTimerMs: 0,
+    feintRetreatsDone: 0,
     lockedTargetId: null,
   };
 }
@@ -215,13 +217,13 @@ export function resolveEnemyTacticalDecision(params: {
     state.lockedTargetId = focusTarget.id;
     const dx = focusTarget.x - enemyX;
     const absDx = Math.abs(dx);
-    const stopDist = Math.max(44, enemyRangePx * 0.72);
+    const stopDist = Math.max(40, enemyRangePx * 0.64);
     const moveDir: -1 | 0 | 1 = absDx > stopDist ? (dx >= 0 ? 1 : -1) : 0;
     return {
       targetId: focusTarget.id,
       targetX: focusTarget.x,
       desiredMoveDir: moveDir,
-      speedMult: 1.08,
+      speedMult: 1.16,
       canFire: absDx <= enemyRangePx,
     };
   }
@@ -232,34 +234,49 @@ export function resolveEnemyTacticalDecision(params: {
     state.lockedTargetId = flankTarget.id;
     const dx = flankTarget.x - enemyX;
     const absDx = Math.abs(dx);
-    const stopDist = Math.max(42, enemyRangePx * 0.58);
+    const stopDist = Math.max(38, enemyRangePx * 0.54);
     const moveDir: -1 | 0 | 1 = absDx > stopDist ? (dx >= 0 ? 1 : -1) : 0;
     return {
       targetId: flankTarget.id,
       targetX: flankTarget.x,
       desiredMoveDir: moveDir,
-      speedMult: 1.24,
+      speedMult: 1.28,
       canFire: absDx <= enemyRangePx,
     };
   }
 
-  // 3. 佯攻（feint）：推進到射程邊緣引火，隨後短暫後撤拉扯，冷卻結束再進攻
+  // 3. 佯攻（feint）：最多短暫後撤拉扯 2 次（且絕不退離射程外），之後全力壓上硬拼，杜絕無限後撤 loop
   if (state.role === 'feint') {
     const target = pickNearestCandidate(enemyX, candidates)!;
     state.lockedTargetId = target.id;
     const dx = target.x - enemyX;
     const absDx = Math.abs(dx);
-    const edgeDist = Math.max(64, enemyRangePx * 0.9);
+    const MAX_FEINT_RETREATS = 2;
+    const commitStopDist = Math.max(38, enemyRangePx * 0.62);
+
+    // 已完成上限次數佯攻後直接轉為持續推進接戰，避免最後一敵無限拉扯
+    if (state.feintRetreatsDone >= MAX_FEINT_RETREATS) {
+      return {
+        targetId: target.id,
+        targetX: target.x,
+        desiredMoveDir: absDx > commitStopDist ? (dx >= 0 ? 1 : -1) : 0,
+        speedMult: 1.15,
+        canFire: absDx <= enemyRangePx,
+      };
+    }
+
+    const edgeDist = Math.max(54, enemyRangePx * 0.78);
 
     if (state.feintPhase === 'advance') {
       if (absDx <= edgeDist) {
         state.feintPhase = 'retreat';
-        state.feintTimerMs = 1150;
+        state.feintTimerMs = 380;
+        state.feintRetreatsDone += 1;
         return {
           targetId: target.id,
           targetX: target.x,
           desiredMoveDir: dx >= 0 ? -1 : 1,
-          speedMult: 1.18,
+          speedMult: 0.92,
           canFire: absDx <= enemyRangePx,
         };
       }
@@ -267,53 +284,61 @@ export function resolveEnemyTacticalDecision(params: {
         targetId: target.id,
         targetX: target.x,
         desiredMoveDir: dx >= 0 ? 1 : -1,
-        speedMult: 1.12,
+        speedMult: 1.18,
         canFire: absDx <= enemyRangePx,
       };
     }
 
     if (state.feintPhase === 'retreat') {
       state.feintTimerMs = Math.max(0, state.feintTimerMs - deltaMs);
-      if (state.feintTimerMs <= 0) {
+      // 絕不退離有效射程之外，達到邊緣或計時結束即轉入進攻冷卻
+      if (state.feintTimerMs <= 0 || absDx >= enemyRangePx * 0.9) {
         state.feintPhase = 'cooldown';
-        state.feintTimerMs = 1450;
+        state.feintTimerMs = 2400;
+        return {
+          targetId: target.id,
+          targetX: target.x,
+          desiredMoveDir: absDx > commitStopDist ? (dx >= 0 ? 1 : -1) : 0,
+          speedMult: 1.12,
+          canFire: absDx <= enemyRangePx,
+        };
       }
       return {
         targetId: target.id,
         targetX: target.x,
         desiredMoveDir: dx >= 0 ? -1 : 1,
-        speedMult: 1.16,
-        canFire: absDx <= enemyRangePx * 1.05,
+        speedMult: 0.92,
+        canFire: absDx <= enemyRangePx,
       };
     }
 
-    // cooldown：射程邊緣徘徊牽制，冷卻完再突進
+    // cooldown：持續壓進射程內接戰，絕不企定發呆
     state.feintTimerMs = Math.max(0, state.feintTimerMs - deltaMs);
     if (state.feintTimerMs <= 0) {
       state.feintPhase = 'advance';
     }
     const holdMove: -1 | 0 | 1 =
-      absDx > enemyRangePx * 1.1 ? (dx >= 0 ? 1 : -1) : 0;
+      absDx > commitStopDist ? (dx >= 0 ? 1 : -1) : 0;
     return {
       targetId: target.id,
       targetX: target.x,
       desiredMoveDir: holdMove,
-      speedMult: 0.9,
+      speedMult: 1.12,
       canFire: absDx <= enemyRangePx,
     };
   }
 
-  // 4. 標準（normal）：鎖定最近目標正常推進
+  // 4. 標準（normal）：鎖定最近目標主動加速推進接戰
   const nearest = pickNearestCandidate(enemyX, candidates)!;
   state.lockedTargetId = nearest.id;
   const dx = nearest.x - enemyX;
   const absDx = Math.abs(dx);
-  const stopDist = Math.max(40, enemyRangePx * 0.65);
+  const stopDist = Math.max(38, enemyRangePx * 0.6);
   return {
     targetId: nearest.id,
     targetX: nearest.x,
     desiredMoveDir: absDx > stopDist ? (dx >= 0 ? 1 : -1) : 0,
-    speedMult: 1,
+    speedMult: 1.12,
     canFire: absDx <= enemyRangePx,
   };
 }

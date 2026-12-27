@@ -5,6 +5,7 @@ import type { QualityProfile } from '../systems/qualitySystem';
 import type { RoomInstance } from '../systems/roomSystem';
 
 interface RoomLightAnchor {
+  roomId: number;
   x: number;
   y: number;
   w: number;
@@ -16,6 +17,7 @@ interface RoomLightAnchor {
 
 interface DustMote {
   active: boolean;
+  roomId: number;
   roomIndex: number;
   u: number;
   v: number;
@@ -89,16 +91,17 @@ export class RoomLightingOverlay {
       .setScrollFactor(0.34, 1);
     this.buildParallaxSkyLayers(mapOriginX, mapOriginY, totalW, surfH);
 
-    // 2. 房間暖色光池＋房角暗角（深度 4090：在房圖 4000 之上、在員工 4600 與戰鬥層 4900 之下）
-    this.roomLightGfx = scene.add.graphics().setDepth(4090);
+    // 2. 房間暖色光池＋房角暗角（深度 4080：在房圖 4000 之上、格納庫巨機／維修員 4200 與員工 4600 之下）
+    this.roomLightGfx = scene.add.graphics().setDepth(4080);
 
-    // 3. 浮塵粒子層（深度 4115：在微動態 4110 之上、在員工 4600 之下）
+    // 3. 浮塵粒子層（深度 4115：在微動態 4110 之上、格納庫單位 4200 與員工 4600 之下）
     this.dustGfx = scene.add.graphics().setDepth(4115);
 
     // 預配置固定容量浮塵池（零熱迴圈配置）
     for (let i = 0; i < MAX_DUST_MOTES; i += 1) {
       this.motes.push({
         active: false,
+        roomId: -1,
         roomIndex: 0,
         u: ((i * 37) % 100) / 100,
         v: ((i * 61) % 100) / 100,
@@ -217,6 +220,7 @@ export class RoomLightingOverlay {
         accent: PALETTE_HEX.CYBER_CYAN,
       };
       this.anchors.push({
+        roomId: r.id,
         x: mapOriginX + r.tx * tw,
         y: baseOy + r.ty * th,
         w: r.width * tw,
@@ -227,45 +231,69 @@ export class RoomLightingOverlay {
       });
     }
 
-    // 重新分配浮塵槽位至運作中房間
-    let opCount = 0;
+    // 穩定槽位同步：保留仍處於運作中房間嘅現有浮塵（唔重置 u/v/phase），只釋放失效房間與補位新房間，避免 rebuild 時跳位閃爍
+    const opAnchorByRoomId = new Map<number, number>();
+    const opAnchorIndices: number[] = [];
     for (let i = 0; i < this.anchors.length; i += 1) {
-      if (this.anchors[i]?.operational) opCount += 1;
+      const a = this.anchors[i]!;
+      if (a.operational) {
+        opAnchorByRoomId.set(a.roomId, i);
+        opAnchorIndices.push(i);
+      }
     }
 
+    const opCount = opAnchorIndices.length;
     if (opCount === 0) {
       for (let i = 0; i < this.motes.length; i += 1) {
         const m = this.motes[i];
-        if (m) m.active = false;
+        if (m) {
+          m.active = false;
+          m.roomId = -1;
+        }
       }
       this.dustGfx.clear();
     } else {
-      let assignIdx = 0;
-      const targetMotes = Math.min(MAX_DUST_MOTES, opCount * 4);
+      const perRoomTarget = Math.max(1, Math.min(4, Math.floor(MAX_DUST_MOTES / opCount)));
+      const countByRoomId = new Map<number, number>();
+
+      // 第一階段：原地保留仍然有效嘅浮塵槽位（若超出單房配額則只裁剪尾端多餘槽位）
       for (let i = 0; i < this.motes.length; i += 1) {
         const m = this.motes[i]!;
-        if (i >= targetMotes) {
+        if (!m.active) continue;
+        const nextAnchorIdx = opAnchorByRoomId.get(m.roomId);
+        if (nextAnchorIdx === undefined) {
           m.active = false;
+          m.roomId = -1;
           continue;
         }
-        // 輪詢揀選運作中房間
-        let picked = -1;
-        for (let tries = 0; tries < this.anchors.length; tries += 1) {
-          const cand = (assignIdx + tries) % this.anchors.length;
-          if (this.anchors[cand]?.operational) {
-            picked = cand;
-            assignIdx = (cand + 1) % this.anchors.length;
-            break;
-          }
-        }
-        if (picked < 0) {
+        const owned = countByRoomId.get(m.roomId) ?? 0;
+        if (owned >= perRoomTarget) {
           m.active = false;
-        } else {
-          m.active = true;
-          m.roomIndex = picked;
-          const anchor = this.anchors[picked]!;
-          m.color = i % 3 === 0 ? anchor.accentHex : anchor.warmHex;
+          m.roomId = -1;
+          continue;
         }
+        m.roomIndex = nextAnchorIdx;
+        const anchor = this.anchors[nextAnchorIdx]!;
+        m.color = i % 3 === 0 ? anchor.accentHex : anchor.warmHex;
+        countByRoomId.set(m.roomId, owned + 1);
+      }
+
+      // 第二階段：僅將空閒槽位分配給尚未滿配額嘅運作中房間
+      for (let oi = 0; oi < opAnchorIndices.length; oi += 1) {
+        const anchorIdx = opAnchorIndices[oi]!;
+        const anchor = this.anchors[anchorIdx]!;
+        let owned = countByRoomId.get(anchor.roomId) ?? 0;
+        if (owned >= perRoomTarget) continue;
+        for (let i = 0; i < this.motes.length && owned < perRoomTarget; i += 1) {
+          const m = this.motes[i]!;
+          if (m.active) continue;
+          m.active = true;
+          m.roomId = anchor.roomId;
+          m.roomIndex = anchorIdx;
+          m.color = i % 3 === 0 ? anchor.accentHex : anchor.warmHex;
+          owned += 1;
+        }
+        countByRoomId.set(anchor.roomId, owned);
       }
     }
 
