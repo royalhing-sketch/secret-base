@@ -5,7 +5,7 @@ import type {
   WeatherCitizenNewsHudSnapshot,
 } from '../systems/weatherCitizenNews';
 
-const TICKER_HEIGHT = 28;
+const TICKER_HEIGHT = 30;
 const UI_FONT = '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace';
 
 const CATEGORY_META: Record<NewsCategory, { tag: string; color: string }> = {
@@ -317,16 +317,20 @@ export class WeatherNewsOverlay {
         ? headlines.join('　　✦　　')
         : '【基地日報】市面一切正常，天氣晴朗。';
 
+    const wasEmpty = this.tickerString.length === 0;
+    this.layout(this.lastScreenW, this.lastScreenH, this.lastBottomDockH);
+
     if (nextTicker !== this.tickerString) {
       const hasUrgent = snap.news[0]?.urgent === true;
       this.tickerString = nextTicker;
       this.tickerText.setText(nextTicker);
       this.tickerText.setColor(hasUrgent ? PALETTE.AMBER_ORANGE : PALETTE.GOLD_BRIGHT);
-      this.tickerScrollX = this.tickerViewportLeft + this.tickerViewportWidth + 16;
+      this.tickerScrollX = wasEmpty
+        ? this.tickerViewportLeft + 16
+        : this.tickerViewportLeft + this.tickerViewportWidth + 16;
       this.tickerText.setX(this.tickerScrollX);
     }
 
-    this.layout(this.lastScreenW, this.lastScreenH, this.lastBottomDockH);
     if (this.modalOpen) {
       this.renderModalContent();
     }
@@ -351,8 +355,8 @@ export class WeatherNewsOverlay {
     this.tickerBorder.lineTo(screenW, 0.5);
     this.tickerBorder.strokePath();
 
-    const btnW = screenW < 640 ? 60 : 74;
-    const btnX = screenW - btnW - 6;
+    const btnW = screenW < 640 ? 64 : 80;
+    const btnX = screenW - btnW - 8;
     this.paperBtnBg.setPosition(btnX, 3);
     this.paperBtnBg.setSize(btnW, TICKER_HEIGHT - 6);
     if (this.paperBtnBg.input?.hitArea instanceof Phaser.Geom.Rectangle) {
@@ -362,7 +366,7 @@ export class WeatherNewsOverlay {
 
     const pillW = this.statusPillBg.width;
     this.tickerViewportLeft = 6 + pillW + 10;
-    this.tickerViewportWidth = Math.max(60, btnX - 10 - this.tickerViewportLeft);
+    this.tickerViewportWidth = Math.max(60, btnX - 12 - this.tickerViewportLeft);
 
     this.tickerMaskGfx.clear();
     this.tickerMaskGfx.fillStyle(0xffffff, 1);

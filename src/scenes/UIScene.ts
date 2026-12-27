@@ -179,7 +179,7 @@ const GEOLOGY_LABELS: Record<GeologyType, string> = {
   hard: '硬土（需特殊裝置）',
   rock: '岩石（不可挖）',
   bedrock: '剛石（邊界）',
-  excavated: '已挖掘空間',
+  excavated: '已挖空地（可建造）',
 };
 
 const STRUCTURE_LABELS: Record<StructureType, string> = {
@@ -292,7 +292,7 @@ const UI_OVERLAY_SCALE: Record<UiFontPreset, number> = {
   L: 1.12,
 };
 
-const TOP_BAR_H = 56;
+const TOP_BAR_H = 64;
 const BOTTOM_DOCK_H = 54;
 const DRAWER_W = 440;
 const DRAWER_H = 780;
@@ -521,6 +521,8 @@ export class UIScene extends Phaser.Scene {
   private invasionAlarmDetailText!: Phaser.GameObjects.Text;
   private invasionAlarmCamBtn!: Phaser.GameObjects.Rectangle;
   private invasionAlarmCamTxt!: Phaser.GameObjects.Text;
+  private invasionAlarmDefendBtn!: Phaser.GameObjects.Rectangle;
+  private invasionAlarmDefendTxt!: Phaser.GameObjects.Text;
   private invasionAlarmCommandState = false;
 
   private researchSummaryText!: Phaser.GameObjects.Text;
@@ -742,6 +744,8 @@ export class UIScene extends Phaser.Scene {
   private bankruptOverlay!: Phaser.GameObjects.Container;
   private bankruptHeadingText!: Phaser.GameObjects.Text;
   private bankruptReasonText!: Phaser.GameObjects.Text;
+  private bankruptStatsText!: Phaser.GameObjects.Text;
+  private eventPromptQueue: DynamicEventPromptPayload[] = [];
   private clearOverlay!: Phaser.GameObjects.Container;
   private clearDetailText!: Phaser.GameObjects.Text;
   private nextMissionBtn!: Phaser.GameObjects.Rectangle;
@@ -932,6 +936,7 @@ export class UIScene extends Phaser.Scene {
   private waveWarningHeader!: Phaser.GameObjects.Text;
   private waveWarningTitle!: Phaser.GameObjects.Text;
   private waveWarningTimer: Phaser.Time.TimerEvent | null = null;
+  private waveWarningActiveLevel: 'warning' | 'critical' | null = null;
 
   private stingerContainer!: Phaser.GameObjects.Container;
   private stingerFlash!: Phaser.GameObjects.Rectangle;
@@ -1069,7 +1074,7 @@ export class UIScene extends Phaser.Scene {
     this.game.events.on('special:closeup', onSpecialCloseup);
     this.game.events.on('special:closeupEnd', onSpecialCloseupEnd);
     const onEventPrompt = (payload: DynamicEventPromptPayload): void => {
-      this.openEventChoiceModal(payload);
+      this.enqueueEventChoiceModal(payload);
     };
     this.game.events.on('event:prompt', onEventPrompt);
     const onDeployPrompt = (payload: DeployPromptPayload): void => {
@@ -1080,6 +1085,7 @@ export class UIScene extends Phaser.Scene {
         this.activeDeployPrompt = null;
         this.deployOverlay.setVisible(false);
         this.registry.set('pointerOverUI', false);
+        this.flushPendingCutsceneAfterIntro();
       }
     };
     this.game.events.on('deploy:prompt', onDeployPrompt);
@@ -1179,8 +1185,19 @@ export class UIScene extends Phaser.Scene {
       }
       onKeyDownStoryAdvance();
     };
+    const onEventChoiceKey = (idx: number) => (): void => {
+      if (this.eventOverlay?.visible && this.activeEventPrompt) {
+        this.resolveEventChoice(idx);
+      }
+    };
+    const onKeyOne = onEventChoiceKey(0);
+    const onKeyTwo = onEventChoiceKey(1);
+    const onKeyThree = onEventChoiceKey(2);
+    this.input.keyboard?.on('keydown-ONE', onKeyOne);
+    this.input.keyboard?.on('keydown-TWO', onKeyTwo);
+    this.input.keyboard?.on('keydown-THREE', onKeyThree);
     this.input.keyboard?.on('keydown-ESC', onKeyDownEsc);
-    this.input.keyboard?.on('keydown-SPACE', onKeyDownStoryAdvance);
+    // Space 只負責暫停／繼續（由 BaseScene 處理），對話／過場改以 Enter 或點擊推進，避免按鍵衝突
     this.input.keyboard?.on('keydown-ENTER', onKeyDownEnter);
 
     this.game.events.on('hud:update', onHudUpdate);
@@ -1229,8 +1246,10 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('boss:phaseChange', onBossPhaseChange);
       this.game.events.off('boss:telegraph', onBossTelegraph);
       this.game.events.off('boss:intro', onBossIntro);
+      this.input.keyboard?.off('keydown-ONE', onKeyOne);
+      this.input.keyboard?.off('keydown-TWO', onKeyTwo);
+      this.input.keyboard?.off('keydown-THREE', onKeyThree);
       this.input.keyboard?.off('keydown-ESC', onKeyDownEsc);
-      this.input.keyboard?.off('keydown-SPACE', onKeyDownStoryAdvance);
       this.input.keyboard?.off('keydown-ENTER', onKeyDownEnter);
       this.clearSpecialTimer();
       if (this.comboCutinTimer) {
@@ -1262,6 +1281,7 @@ export class UIScene extends Phaser.Scene {
         this.autosaveIntervalTimer = null;
       }
       this.activeEventPrompt = null;
+      this.eventPromptQueue = [];
       this.game.events.off('combo:cutin', onComboCutin);
       this.destroyCustomHeroInput();
       this.destroyReplaySeedInput();
@@ -1413,6 +1433,32 @@ export class UIScene extends Phaser.Scene {
           return this.topDrawerBtnRects.get('research') ?? null;
         }
         return this.firstResearchBtnRect;
+      case 'factory': {
+        const ps = this.lastHudState?.powerSummary;
+        const hasAnyFactory = Boolean(ps && (ps.factoryActive > 0 || ps.factoryPaused > 0));
+        const hasPoweredFactory = Boolean(ps && ps.factoryActive > 0);
+        if (!hasAnyFactory) {
+          if (!this.drawerOpen || this.activeTab !== 'build') {
+            return this.topDrawerBtnRects.get('build') ?? null;
+          }
+          return this.toolRects.get('room:factory') ?? null;
+        }
+        if (!hasPoweredFactory) {
+          if (!ob.hasPowerRoom) {
+            return this.drawerOpen && this.activeTab === 'build'
+              ? (this.toolRects.get('room:power') ?? null)
+              : (this.topDrawerBtnRects.get('build') ?? null);
+          }
+          return this.skipDayRect ?? null;
+        }
+        if (!this.drawerOpen || this.activeTab !== 'research') {
+          return this.topDrawerBtnRects.get('research') ?? null;
+        }
+        if (this.researchSubTab !== 'legacy') {
+          return this.researchSubLegacyBtn ?? null;
+        }
+        return null;
+      }
       case 'sortie':
         if (!this.drawerOpen || this.activeTab !== 'strategy') {
           return this.topDrawerBtnRects.get('strategy') ?? null;
@@ -2199,17 +2245,17 @@ export class UIScene extends Phaser.Scene {
     this.applyOperatorPortrait(this.portraitImg, this.currentFaction, 38, 40);
     this.topBarLeftGroup.add(this.portraitImg);
 
-    this.titleText = this.add.text(64, 15, '', {
+    this.titleText = this.add.text(64, 18, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '15.5px',
+      fontSize: '17px',
       color: PALETTE.GOLD_BRIGHT,
       letterSpacing: 0.5,
     }).setOrigin(0, 0.5);
-    this.statusText = this.add.text(64, 39, '', {
+    this.statusText = this.add.text(64, 46, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
-      fontSize: '15px',
+      fontSize: '16px',
       color: PALETTE.PURE_WHITE,
       letterSpacing: 0.5,
     }).setOrigin(0, 0.5);
@@ -2866,7 +2912,7 @@ export class UIScene extends Phaser.Scene {
           ? 758
           : this.researchSubTab === 'equipment'
             ? 768
-            : 708;
+            : DRAWER_VIEW_H;
       case 'manage':
         if (this.manageSubTab === 'hiring') return 736;
         if (this.manageSubTab === 'bonds') return 976;
@@ -3435,7 +3481,7 @@ export class UIScene extends Phaser.Scene {
    * 地下侵入警報橫幅（紅警閃爍燈＋入侵人數／警戒樓層＋鏡頭定位按鈕）
    */
   private createInvasionAlarmBanner(): void {
-    const w = 640;
+    const w = 760;
     this.invasionAlarmBanner = this.add.container(0, 0);
     this.invasionAlarmBanner.setDepth(9850);
     this.invasionAlarmBanner.setVisible(false);
@@ -3466,8 +3512,25 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0, 0.5);
 
+    this.invasionAlarmDefendBtn = this.add
+      .rectangle(w / 2 - 234, 0, 138, 42, PALETTE_HEX.EMERALD_GREEN, 1)
+      .setOrigin(0.5, 0.5)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.invasionAlarmDefendBtn);
+    this.invasionAlarmDefendBtn.on('pointerdown', () => {
+      this.game.events.emit('defense:rallyUnderground');
+    });
+    this.invasionAlarmDefendTxt = this.add
+      .text(w / 2 - 234, 0, '🛡 [I] 一鍵迎擊', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+
     this.invasionAlarmCamBtn = this.add
-      .rectangle(w / 2 - 112, 0, 152, 42, PALETTE_HEX.GOLD_BRIGHT, 1)
+      .rectangle(w / 2 - 86, 0, 136, 42, PALETTE_HEX.GOLD_BRIGHT, 1)
       .setOrigin(0.5, 0.5)
       .setInteractive({ useHandCursor: true });
     this.bindUiHover(this.invasionAlarmCamBtn);
@@ -3475,10 +3538,10 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('camera:focusUndergroundInvasion');
     });
     this.invasionAlarmCamTxt = this.add
-      .text(w / 2 - 112, 0, '🎥 定位至 B1', {
+      .text(w / 2 - 86, 0, '🎥 定位至 B1', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
+        fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -3489,20 +3552,27 @@ export class UIScene extends Phaser.Scene {
       this.invasionAlarmLedR,
       this.invasionAlarmTitleText,
       this.invasionAlarmDetailText,
+      this.invasionAlarmDefendBtn,
       this.invasionAlarmCamBtn,
     ]);
+    this.attachButtonBevel(
+      this.invasionAlarmDefendBtn,
+      this.invasionAlarmDefendTxt,
+      this.invasionAlarmBanner,
+      PALETTE_HEX.CYBER_CYAN
+    );
     this.attachButtonBevel(
       this.invasionAlarmCamBtn,
       this.invasionAlarmCamTxt,
       this.invasionAlarmBanner,
       PALETTE_HEX.CRIMSON_RED
     );
-    this.invasionAlarmBanner.add(this.invasionAlarmCamTxt);
+    this.invasionAlarmBanner.add([this.invasionAlarmDefendTxt, this.invasionAlarmCamTxt]);
   }
 
   private redrawInvasionAlarmBg(commandBreached: boolean): void {
     if (!this.invasionAlarmBg) return;
-    const w = 640;
+    const w = 760;
     const h = 68;
     const g = this.invasionAlarmBg;
     g.clear();
@@ -3518,7 +3588,14 @@ export class UIScene extends Phaser.Scene {
 
   private renderInvasionAlarmBanner(alarm: InvasionAlarmHudState | undefined): void {
     if (!this.invasionAlarmBanner) return;
-    if (!alarm || !alarm.active || this.photoModeActive) {
+    if (
+      !alarm ||
+      !alarm.active ||
+      this.photoModeActive ||
+      this.bossIntroOverlay?.isActive() ||
+      this.chapterTransitionOverlay?.isActive() ||
+      this.waveWarningContainer?.visible
+    ) {
       this.invasionAlarmBanner.setVisible(false);
       return;
     }
@@ -4051,11 +4128,11 @@ export class UIScene extends Phaser.Scene {
     this.equipmentContainer.add(this.equipOverviewText);
     c.add(this.equipmentContainer);
 
-    // ===== 子頁 2：傳統專項研究與工場生產排程（保留原有功能） =====
+    // ===== 子頁 2：傳統專項研究與工場生產排程（固定高度零捲動偏移，防誤排） =====
     this.legacyResearchContainer = this.add.container(0, 182);
     RESEARCH_CATALOG.forEach((p, idx) => {
-      const y = idx * 48;
-      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = idx * 38;
+      const r = this.add.rectangle(12, y, 412, 34, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
@@ -4063,44 +4140,51 @@ export class UIScene extends Phaser.Scene {
       if (idx === 0) {
         this.firstResearchBtnRect = r;
       }
-      const txt = this.add.text(22, y + 21, `研發 ${p.name} (${p.requiredDoctors}博/${p.cost}萬)`, {
+      const txt = this.add.text(22, y + 17, `研發 ${p.name} (${p.requiredDoctors}博/${p.cost}萬)`, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '14px',
+        fontSize: '13.5px',
         color: PALETTE.PURE_WHITE,
-        letterSpacing: 0.3,
+        letterSpacing: 0.25,
       }).setOrigin(0, 0.5);
       this.legacyResearchContainer.add(r);
       this.attachButtonBevel(r, txt, this.legacyResearchContainer, PALETTE_HEX.CYBER_CYAN);
       this.legacyResearchContainer.add(txt);
     });
 
-    const prodHeaderY = RESEARCH_CATALOG.length * 48 + 10;
+    const prodHeaderY = RESEARCH_CATALOG.length * 38 + 6;
     this.legacyResearchContainer.add(
-      this.add.text(14, prodHeaderY, '工場生產排程（每間輔助動力室 -2h）', {
+      this.add.text(14, prodHeaderY, '工場生產排程（每間輔動力 -2h｜早期保底 ≥85%・首彈 1 日內到帳）', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '12.5px',
         color: PALETTE.GOLD_BRIGHT,
-        letterSpacing: 0.4,
+        letterSpacing: 0.2,
+      })
+    );
+    this.legacyResearchContainer.add(
+      this.add.text(14, prodHeaderY + 18, '💡 增聘工程師／清潔（管理→聘用）可推上 100% 滿效產能', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '11.5px',
+        color: PALETTE.SILVER_MIST,
       })
     );
 
     const prodBtns = [
       { id: 'food_ration_30', label: '排程 壓縮軍糧 +30t (80萬/24h)' },
-      { id: 'ammo_mg', label: '排程 機關砲彈 +30發 (300萬/24h)' },
+      { id: 'ammo_mg', label: '排程 機關砲彈 +30發 (300萬/首批1日內)' },
       { id: 'merch_auto', label: '排程 陣營原創商品 (補貨至倉庫)' },
     ];
     prodBtns.forEach((b, idx) => {
-      const y = prodHeaderY + 28 + idx * 48;
-      const r = this.add.rectangle(12, y, 412, 42, PALETTE_HEX.SLATE_BLUE, 1);
+      const y = prodHeaderY + 38 + idx * 42;
+      const r = this.add.rectangle(12, y, 412, 36, PALETTE_HEX.SLATE_BLUE, 1);
       r.setOrigin(0, 0);
       r.setInteractive({ useHandCursor: true });
       this.bindUiHover(r);
       r.on('pointerdown', () => this.game.events.emit('production:enqueue', b.id));
-      const txt = this.add.text(22, y + 21, b.label, {
+      const txt = this.add.text(22, y + 18, b.label, {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '14.5px',
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
-        letterSpacing: 0.4,
+        letterSpacing: 0.3,
       }).setOrigin(0, 0.5);
       this.legacyResearchContainer.add(r);
       this.attachButtonBevel(r, txt, this.legacyResearchContainer, PALETTE_HEX.GOLD_BRIGHT);
@@ -6084,11 +6168,11 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * 精簡工業金屬新手目標清單 HUD（清晰大字版 316×252px）
+   * 精簡工業金屬新手目標清單 HUD（清晰大字版 316×280px，容納 5 項步驟）
    */
   private createOnboardingChecklistHud(): void {
     const panelW = 316;
-    const panelH = 252;
+    const panelH = 280;
 
     this.onboardingPanel = this.add.container(10, 114);
     this.onboardingPanel.setDepth(9800);
@@ -6111,11 +6195,11 @@ export class UIScene extends Phaser.Scene {
     });
     this.drawIndicatorLight(chrome, 16, 25, PALETTE_HEX.CYBER_CYAN, true);
     // 清單區與下方即時提示槽
-    this.drawRecessedWell(chrome, 10, 44, panelW - 20, 118, PALETTE_HEX.VOID_BLACK, 0.9, true);
-    this.drawRecessedWell(chrome, 10, 168, panelW - 20, 74, PALETTE_HEX.VOID_BLACK, 0.92, false);
+    this.drawRecessedWell(chrome, 10, 44, panelW - 20, 146, PALETTE_HEX.VOID_BLACK, 0.9, true);
+    this.drawRecessedWell(chrome, 10, 196, panelW - 20, 74, PALETTE_HEX.VOID_BLACK, 0.92, false);
     this.onboardingPanel.add(chrome);
 
-    this.onboardingHeaderText = this.add.text(28, 25, '新手目標 (0/4)', {
+    this.onboardingHeaderText = this.add.text(28, 25, `新手目標 (0/${ONBOARDING_STEPS.length})`, {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
       fontSize: '15px',
@@ -6155,7 +6239,7 @@ export class UIScene extends Phaser.Scene {
       this.onboardingRowTexts.set(step.id, rowTxt);
     });
 
-    this.onboardingPromptText = this.add.text(18, 176, '', {
+    this.onboardingPromptText = this.add.text(18, 204, '', {
       fontFamily: UI_FONT_FAMILY,
       fontStyle: UI_FONT_WEIGHT,
       fontSize: '13.5px',
@@ -6195,7 +6279,7 @@ export class UIScene extends Phaser.Scene {
 
     this.setCrispText(
       this.onboardingHeaderText,
-      ob.completed ? '新手目標 完成！' : `新手目標 (${doneCount}/4)`
+      ob.completed ? '新手目標 完成！' : `新手目標 (${doneCount}/${ONBOARDING_STEPS.length})`
     );
     this.setCrispText(this.onboardingPromptText, ob.prompt);
 
@@ -6675,8 +6759,20 @@ export class UIScene extends Phaser.Scene {
   }
 
   private flushPendingCutsceneAfterIntro(): void {
-    if (this.chapterTransitionOverlay?.isActive() || this.bossIntroOverlay?.isActive()) {
+    if (
+      this.chapterTransitionOverlay?.isActive() ||
+      this.bossIntroOverlay?.isActive() ||
+      this.deployOverlay?.visible ||
+      this.eventOverlay?.visible
+    ) {
       return;
+    }
+    if (this.eventPromptQueue.length > 0) {
+      const nextEvt = this.eventPromptQueue.shift();
+      if (nextEvt) {
+        this.openEventChoiceModal(nextEvt);
+        return;
+      }
     }
     const pending = this.pendingCutsceneAfterIntro;
     this.pendingCutsceneAfterIntro = null;
@@ -6686,7 +6782,12 @@ export class UIScene extends Phaser.Scene {
   }
 
   private enqueueCutsceneBanner(payload: DialogueShowPayload): void {
-    if (this.chapterTransitionOverlay?.isActive() || this.bossIntroOverlay?.isActive()) {
+    if (
+      this.chapterTransitionOverlay?.isActive() ||
+      this.bossIntroOverlay?.isActive() ||
+      this.deployOverlay?.visible ||
+      this.eventOverlay?.visible
+    ) {
       this.pendingCutsceneAfterIntro = payload;
       return;
     }
@@ -6699,6 +6800,14 @@ export class UIScene extends Phaser.Scene {
       return;
     }
     this.portraitDialogueOverlay?.clear();
+    // 防止 WARNING 三層疊：Boss 全屏登場警告啟動時即時收起其他警示橫幅
+    if (this.waveWarningTimer) {
+      this.waveWarningTimer.remove(false);
+      this.waveWarningTimer = null;
+    }
+    this.waveWarningActiveLevel = null;
+    this.waveWarningContainer?.setVisible(false);
+    this.invasionAlarmBanner?.setVisible(false);
     this.bossIntroOverlay.play(payload, () => {
       if (this.scene.isActive()) {
         this.game.events.emit('boss:introEnd');
@@ -10734,11 +10843,11 @@ export class UIScene extends Phaser.Scene {
     backdrop.setInteractive();
     this.bindUiHover(backdrop);
 
-    const card = this.add.rectangle(0, 0, 600, 290, PALETTE_HEX.DEEP_NAVY, 0.98);
+    const card = this.add.rectangle(0, 0, 620, 332, PALETTE_HEX.DEEP_NAVY, 0.98);
     card.setOrigin(0.5, 0.5);
     card.setStrokeStyle(3, PALETTE_HEX.CRIMSON_RED, 1);
 
-    this.bankruptHeadingText = this.add.text(0, -96, '破產失敗 — GAME OVER', {
+    this.bankruptHeadingText = this.add.text(0, -120, '落敗結算 — GAME OVER', {
       fontFamily: UI_FONT_FAMILY,
       fontSize: '24px',
       color: PALETTE.CRIMSON_RED,
@@ -10746,18 +10855,29 @@ export class UIScene extends Phaser.Scene {
     });
     this.bankruptHeadingText.setOrigin(0.5, 0.5);
 
-    this.bankruptReasonText = this.add.text(0, -14, '', {
+    this.bankruptReasonText = this.add.text(0, -48, '', {
       fontFamily: UI_FONT_FAMILY,
       fontSize: '16px',
       color: PALETTE.PURE_WHITE,
       align: 'center',
       lineSpacing: 7,
       letterSpacing: 0.4,
-      wordWrap: { width: 530 },
+      wordWrap: { width: 550 },
     });
     this.bankruptReasonText.setOrigin(0.5, 0.5);
 
-    const restartBtn = this.add.rectangle(0, 88, 232, 46, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.bankruptStatsText = this.add.text(0, 26, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '14.5px',
+      color: PALETTE.GOLD_BRIGHT,
+      align: 'center',
+      lineSpacing: 6,
+      letterSpacing: 0.3,
+      wordWrap: { width: 550 },
+    });
+    this.bankruptStatsText.setOrigin(0.5, 0.5);
+
+    const restartBtn = this.add.rectangle(-124, 108, 224, 46, PALETTE_HEX.GOLD_BRIGHT, 1);
     restartBtn.setOrigin(0.5, 0.5);
     restartBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(restartBtn);
@@ -10766,7 +10886,7 @@ export class UIScene extends Phaser.Scene {
       this.game.events.emit('game:restart');
     });
 
-    const restartText = this.add.text(0, 88, '重新開始本關', {
+    const restartText = this.add.text(-124, 108, '重新開始本關', {
       fontFamily: UI_FONT_FAMILY,
       fontSize: '17px',
       color: PALETTE.VOID_BLACK,
@@ -10774,7 +10894,33 @@ export class UIScene extends Phaser.Scene {
     });
     restartText.setOrigin(0.5, 0.5);
 
-    this.bankruptOverlay.add([backdrop, card, this.bankruptHeadingText, this.bankruptReasonText, restartBtn, restartText]);
+    const loadSaveBtn = this.add.rectangle(124, 108, 224, 46, PALETTE_HEX.CYBER_CYAN, 1);
+    loadSaveBtn.setOrigin(0.5, 0.5);
+    loadSaveBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(loadSaveBtn);
+    loadSaveBtn.on('pointerdown', () => {
+      this.openSaveOverlay('load');
+    });
+
+    const loadSaveText = this.add.text(124, 108, '📂 讀取存檔', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '17px',
+      color: PALETTE.VOID_BLACK,
+      letterSpacing: 0.5,
+    });
+    loadSaveText.setOrigin(0.5, 0.5);
+
+    this.bankruptOverlay.add([
+      backdrop,
+      card,
+      this.bankruptHeadingText,
+      this.bankruptReasonText,
+      this.bankruptStatsText,
+      restartBtn,
+      restartText,
+      loadSaveBtn,
+      loadSaveText,
+    ]);
   }
 
   private createMissionClearOverlay(): void {
@@ -11499,7 +11645,7 @@ export class UIScene extends Phaser.Scene {
       statusStr = `糧${state.food}t${foodWarn} │ 金${state.funds.toLocaleString()}萬 │ 士氣${state.morale.value}${moraleWarn} │ +${state.dailySurfaceIncome}/-${dailyExpense}`;
     }
 
-    const maxLcdTextW = Math.max(96, this.topLcdW - 16);
+    const maxLcdTextW = Math.max(96, this.topLcdW - 22);
     this.fitTextToWidth(this.titleText, titleStr, maxLcdTextW);
     this.fitTextToWidth(this.statusText, statusStr, maxLcdTextW);
   }
@@ -11906,7 +12052,56 @@ export class UIScene extends Phaser.Scene {
     ]);
   }
 
+  private enqueueEventChoiceModal(payload: DynamicEventPromptPayload): void {
+    const blocked =
+      Boolean(this.eventOverlay?.visible) ||
+      Boolean(this.deployOverlay?.visible) ||
+      Boolean(this.bossIntroOverlay?.isActive()) ||
+      Boolean(this.chapterTransitionOverlay?.isActive());
+    if (blocked) {
+      if (
+        this.activeEventPrompt?.eventId !== payload.eventId &&
+        !this.eventPromptQueue.some((p) => p.eventId === payload.eventId)
+      ) {
+        this.eventPromptQueue.push(payload);
+      }
+      return;
+    }
+    this.openEventChoiceModal(payload);
+  }
+
+  private drainNextEventOrCutscene(): void {
+    if (!this.scene.isActive() || this.eventOverlay?.visible) return;
+    if (this.eventPromptQueue.length > 0) {
+      const next = this.eventPromptQueue.shift();
+      if (next) {
+        this.openEventChoiceModal(next);
+        return;
+      }
+    }
+    this.flushPendingCutsceneAfterIntro();
+  }
+
+  private resolveEventChoice(idx: number): void {
+    const active = this.activeEventPrompt;
+    if (!active) return;
+    const choice = active.choices[idx] ?? active.choices[active.choices.length - 1];
+    if (!choice) return;
+    this.activeEventPrompt = null;
+    this.eventOverlay.setVisible(false);
+    this.registry.set('pointerOverUI', false);
+    audioSystem.playSfx('click');
+    this.game.events.emit('event:resolve', {
+      eventId: active.eventId,
+      choiceId: choice.id,
+    });
+    this.time.delayedCall(120, () => {
+      this.drainNextEventOrCutscene();
+    });
+  }
+
   private openEventChoiceModal(payload: DynamicEventPromptPayload): void {
+    this.portraitDialogueOverlay?.clear();
     this.activeEventPrompt = payload;
     const isCrisis = payload.severity === 'crisis';
     const isWarn = payload.severity === 'warning';
@@ -12004,16 +12199,7 @@ export class UIScene extends Phaser.Scene {
         rect.setFillStyle(PALETTE_HEX.SLATE_BLUE, 1);
       });
       rect.on('pointerdown', () => {
-        const active = this.activeEventPrompt;
-        if (!active) return;
-        this.activeEventPrompt = null;
-        this.eventOverlay.setVisible(false);
-        this.registry.set('pointerOverUI', false);
-        audioSystem.playSfx('click');
-        this.game.events.emit('event:resolve', {
-          eventId: active.eventId,
-          choiceId: choice.id,
-        });
+        this.resolveEventChoice(idx);
       });
 
       const labelTxt = this.add.text(x + 30, cy + 8, `${idx + 1}. ${choice.label}`, {
@@ -12068,7 +12254,8 @@ export class UIScene extends Phaser.Scene {
 
   private createDeployOverlay(): void {
     this.deployOverlay = this.add.container(0, 0);
-    this.deployOverlay.setDepth(10012);
+    // 置於通訊對話框（10025）之上，確保左下立繪框與底部對話框絕不遮擋編成面板與按鈕
+    this.deployOverlay.setDepth(10040);
     this.deployOverlay.setVisible(false);
 
     const w = 840;
@@ -12167,11 +12354,14 @@ export class UIScene extends Phaser.Scene {
     this.deployContentContainer = this.add.container(0, 0);
 
     this.deploySummaryText = this.add
-      .text(0, y + 558, '', {
+      .text(0, y + 557, '', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
+        fontSize: '13.5px',
         color: PALETTE.GOLD_BRIGHT,
+        align: 'center',
+        wordWrap: { width: w - 44 },
+        lineSpacing: 2,
       })
       .setOrigin(0.5, 0.5);
 
@@ -12324,6 +12514,8 @@ export class UIScene extends Phaser.Scene {
   }
 
   private openDeployOverlay(payload: DeployPromptPayload): void {
+    // 打開編成面板前即時收起進行中嘅通訊對話框與立繪，避免與面板重疊遮擋
+    this.portraitDialogueOverlay?.clear();
     this.activeDeployPrompt = payload;
     this.deploySelectedGiants = new Set(
       payload.initialSelection.giantIds.filter((id) => {
@@ -12676,7 +12868,7 @@ export class UIScene extends Phaser.Scene {
         const col = idx % 2;
         const row = Math.floor(idx / 2);
         const hx = x + 28 + col * (cardW + 18);
-        const hy = y + 340 + row * 46;
+        const hy = y + 336 + row * 41;
         const checked = this.deploySelectedHeroes.has(hero.id);
         const isCritical = Boolean(hero.isCriticallyInjured);
         const isInjured = typeof hero.hpPct === 'number' && hero.hpPct < 100;
@@ -12685,7 +12877,7 @@ export class UIScene extends Phaser.Scene {
           hx,
           hy,
           cardW,
-          42,
+          38,
           checked,
           true,
           heroTitle,
@@ -12712,6 +12904,37 @@ export class UIScene extends Phaser.Scene {
         );
       });
     }
+
+    // 3.5 未出戰英雄狀態／去向列（顯示基地內未勾選或駐守／療傷／受訓／戰隊組待機英雄）
+    const undeployedEntries: string[] = [];
+    for (const hero of payload.heroes) {
+      if (!this.deploySelectedHeroes.has(hero.id)) {
+        const where = hero.isCriticallyInjured ? '重傷留守基地休養' : '留守基地待命';
+        undeployedEntries.push(`${hero.name}(${where})`);
+      }
+    }
+    if (payload.undeployedHeroes) {
+      for (const uh of payload.undeployedHeroes) {
+        undeployedEntries.push(`${uh.name}(${uh.status})`);
+      }
+    }
+    const undeployedLine =
+      undeployedEntries.length > 0
+        ? `未出戰英雄去向：${undeployedEntries.slice(0, 4).join('、')}${undeployedEntries.length > 4 ? ` 等${undeployedEntries.length}名` : ''}`
+        : '未出戰英雄去向：全體在役英雄已編入本次出擊名單';
+    const undeployedTxt = this.add
+      .text(x + 28, y + 516, undeployedLine, {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '12px',
+        color: PALETTE.SILVER_MIST,
+        wordWrap: { width: w - 56 },
+        lineSpacing: 2,
+      })
+      .setOrigin(0, 0.5)
+      .setResolution(dpr);
+    undeployedTxt.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    this.deployContentContainer.add(undeployedTxt);
 
     this.refreshDeploySummary();
   }
@@ -12821,6 +13044,7 @@ export class UIScene extends Phaser.Scene {
     this.registry.set('pointerOverUI', false);
     audioSystem.playSfx('click');
     this.game.events.emit('deploy:confirm', selection);
+    this.flushPendingCutsceneAfterIntro();
   }
 
   private cancelDeployOverlay(): void {
@@ -12829,6 +13053,7 @@ export class UIScene extends Phaser.Scene {
     this.registry.set('pointerOverUI', false);
     audioSystem.playSfx('click');
     this.game.events.emit('deploy:cancel');
+    this.flushPendingCutsceneAfterIntro();
   }
 
   private syncDifficultyButtons(activeId: DifficultyId): void {
@@ -12900,9 +13125,9 @@ export class UIScene extends Phaser.Scene {
       this.topRow1Height = TOP_BAR_H;
       this.topBarHeight = TOP_BAR_H;
       this.topLcdX = 56;
-      this.portraitImg?.setVisible(true).setPosition(28, 28);
-      this.titleText?.setPosition(64, 15);
-      this.statusText?.setPosition(64, 39);
+      this.portraitImg?.setVisible(true).setPosition(28, Math.round(TOP_BAR_H / 2));
+      this.titleText?.setPosition(66, Math.round(TOP_BAR_H / 2) - 14);
+      this.statusText?.setPosition(66, Math.round(TOP_BAR_H / 2) + 14);
 
       const tabW = 64;
       const tabGap = 4;
@@ -12953,8 +13178,8 @@ export class UIScene extends Phaser.Scene {
       }
       this.topSpeedEndX = sx + skipW;
     } else {
-      const row1H = isShort ? 48 : isTouch ? 58 : TOP_BAR_H;
-      const row2H = isShort ? 44 : isTouch ? 52 : 48;
+      const row1H = isShort ? 54 : isTouch ? 64 : TOP_BAR_H;
+      const row2H = isShort ? 44 : isTouch ? 52 : 50;
       const topBtnH = isShort ? 38 : isTouch ? 44 : 40;
       this.topRow1Height = row1H;
       this.topBarHeight = row1H + row2H;
@@ -12993,8 +13218,8 @@ export class UIScene extends Phaser.Scene {
         80,
         (showLeds ? this.topLedX - 6 : speedX - 8) - this.topLcdX
       );
-      this.titleText?.setPosition(this.topLcdX + 10, Math.round(row1H / 2) - 12);
-      this.statusText?.setPosition(this.topLcdX + 10, Math.round(row1H / 2) + 12);
+      this.titleText?.setPosition(this.topLcdX + 12, Math.round(row1H / 2) - 14);
+      this.statusText?.setPosition(this.topLcdX + 12, Math.round(row1H / 2) + 14);
 
       this.topBarRightGroup?.setScale(1, 1).setPosition(0, 0);
       const row2Y = row1H + Math.round((row2H - topBtnH) / 2);
@@ -13178,7 +13403,7 @@ export class UIScene extends Phaser.Scene {
       );
       this.tileInfoText
         ?.setVisible(true)
-        .setPosition(w - 18, this.bottomLogWellY + this.bottomLogWellH / 2);
+        .setPosition(w - 20, this.bottomLogWellY + this.bottomLogWellH / 2);
     } else if (useTwoRowTools) {
       const logH = 22;
       const btnH = isShort ? 40 : isTouch ? 46 : 42;
@@ -13294,7 +13519,7 @@ export class UIScene extends Phaser.Scene {
       this.onboardingPanel.setPosition(10, this.topBarHeight + 66);
     }
     if (this.invasionAlarmBanner) {
-      const alarmScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], Math.max(0.62, (w - 24) / 660));
+      const alarmScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], Math.max(0.58, (w - 24) / 780));
       this.invasionAlarmBanner.setScale(alarmScale, alarmScale);
       this.invasionAlarmBanner.setPosition(cx, this.topBarHeight + Math.round(38 * alarmScale) + 6);
     }
@@ -13329,7 +13554,7 @@ export class UIScene extends Phaser.Scene {
       this.saveOverlay.setPosition(cx, cy);
     }
     if (this.bankruptOverlay) {
-      const s = Math.min(overlayTargetScale, (w - 28) / 600, (h - 28) / 290);
+      const s = Math.min(overlayTargetScale, (w - 28) / 620, (h - 28) / 332);
       this.bankruptOverlay.setScale(s, s);
       this.bankruptOverlay.setPosition(cx, cy);
     }
@@ -13725,6 +13950,7 @@ export class UIScene extends Phaser.Scene {
     const diffCfg = getDifficultyConfig(difficultyId);
     if (state.pendingEventActive === false && this.eventOverlay?.visible) {
       this.activeEventPrompt = null;
+      this.eventPromptQueue = [];
       this.eventOverlay.setVisible(false);
     }
 
@@ -13761,9 +13987,13 @@ export class UIScene extends Phaser.Scene {
     }
 
 
+    const surfHint =
+      state.surfaceCount === 0 && state.farmCount === 0
+        ? '（點下方設施→地面揀位建造）'
+        : '';
     this.setCrispText(
       this.surfaceSummaryText,
-      `地上偽裝：${state.surfaceCount}/${state.maxSurface}（農田 ${state.farmCount}）｜日收益 +${state.dailySurfaceIncome} 萬\n` +
+      `地上偽裝：${state.surfaceCount}/${state.maxSurface}（農田 ${state.farmCount}）${surfHint}｜日收益 +${state.dailySurfaceIncome} 萬\n` +
         `商品庫存：${state.goodsEconomy.goodsStock}/${state.goodsEconomy.goodsCapacity}｜需求 ${state.goodsEconomy.demandPct}%｜砲台 ${state.turretCount}/${state.maxTurrets}`
     );
 
@@ -13817,6 +14047,7 @@ export class UIScene extends Phaser.Scene {
     }
 
     const ch = state.comboHud;
+    this.portraitDialogueOverlay?.setBattleMode(Boolean(ch?.inLiveBattle));
     if (ch) {
       // 地面即時戰專屬合體／組合技／換裝控制列
       this.combatComboBar.setVisible(ch.inLiveBattle);
@@ -13929,7 +14160,9 @@ export class UIScene extends Phaser.Scene {
     } else {
       this.setCrispText(
         this.tileInfoText,
-        this.isTouchDevice() ? '單指點挖建 │ 拖曳移鏡 │ 雙指縮放' : 'WASD/右鍵移鏡 │ 滾輪縮放'
+        this.isTouchDevice()
+          ? '單指點挖建 │ 拖曳移鏡 │ 雙指縮放'
+          : '[Space]暫停 │ [Enter]對話 │ WASD/右鍵移鏡 │ 滾輪縮放'
       );
     }
 
@@ -13941,11 +14174,18 @@ export class UIScene extends Phaser.Scene {
       const isCommandFallen = Boolean(state.bankruptReason?.includes('司令室'));
       this.setCrispText(
         this.bankruptHeadingText,
-        isCommandFallen ? '基地淪陷 — GAME OVER' : '破產失敗 — GAME OVER'
+        isCommandFallen ? '基地淪陷 — 落敗結算' : '破產失敗 — 落敗結算'
       );
       this.setCrispText(
         this.bankruptReasonText,
         state.bankruptReason ?? '資金耗盡，秘密基地破產！'
+      );
+      const survivedDays = Math.floor(Math.floor(state.gameHours) / 24) + 1;
+      this.setCrispText(
+        this.bankruptStatsText,
+        `第 ${state.missionId} 關（${state.missionTitle}）｜存活：${survivedDays} 日｜擊退波次：${state.wavesCleared} 波\n` +
+          `剩餘資金：${Math.floor(state.funds).toLocaleString()} 萬｜剩餘彈藥：${state.ammo} 發｜房間數：${state.roomCount}\n` +
+          `請選擇「重新開始本關」或「讀取存檔」繼續作戰。`
       );
       if (!this.lastStingerBankrupt) {
         this.lastStingerBankrupt = true;
@@ -14246,11 +14486,28 @@ export class UIScene extends Phaser.Scene {
 
   private playWaveWarningBanner(payload: WaveWarningPayload): void {
     if (!this.waveWarningContainer) return;
+    // 防止 WARNING 三層疊：Boss 全屏登場或章節黑幕進行中不疊加頂部警告條
+    if (this.bossIntroOverlay?.isActive() || this.chapterTransitionOverlay?.isActive()) {
+      return;
+    }
+    // 若緊急紅警正在顯示，忽略較低優先級普通警告避免反覆重疊覆寫
+    if (
+      this.waveWarningContainer.visible &&
+      this.waveWarningActiveLevel === 'critical' &&
+      payload.level !== 'critical'
+    ) {
+      return;
+    }
     if (this.waveWarningTimer) {
       this.waveWarningTimer.remove(false);
       this.waveWarningTimer = null;
     }
     this.tweens.killTweensOf(this.waveWarningContainer);
+    this.waveWarningActiveLevel = payload.level;
+    // 顯示波次／Boss 警示橫幅時暫時收起地下侵入橫幅，避免兩條紅警疊羅漢
+    if (this.invasionAlarmBanner?.visible) {
+      this.invasionAlarmBanner.setVisible(false);
+    }
 
     const isCritical = payload.level === 'critical';
     const primary = isCritical ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.AMBER_ORANGE;
@@ -14325,6 +14582,7 @@ export class UIScene extends Phaser.Scene {
         ease: 'Cubic.easeIn',
         onComplete: () => {
           this.waveWarningContainer.setVisible(false);
+          this.waveWarningActiveLevel = null;
         },
       });
     });

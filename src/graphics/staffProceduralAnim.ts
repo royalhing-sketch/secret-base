@@ -160,12 +160,14 @@ export function stepStaffProceduralAnim(
   workStyle: StaffWorkPostStyle,
   effectiveSpeed: number,
   isSoldier: boolean,
-  fullVisuals: boolean
+  fullVisuals: boolean,
+  footOffsetY = 0
 ): void {
+  const spriteFloorY = floorY + footOffsetY;
   // 低畫質降級路徑：跳過所有三角函數與擠壓／傾斜微動態，維持腳底貼地與方向翻轉
   if (!fullVisuals) {
     sprite.setFlipX(facingDir < 0);
-    sprite.y = floorY;
+    sprite.y = spriteFloorY;
     shadow.setPosition(sprite.x, floorY + 1);
     if (!state.lowQualitySettled) {
       sprite.setScale(baseScaleX, baseScaleY);
@@ -420,7 +422,7 @@ export function stepStaffProceduralAnim(
   state.smoothScaleY += (targetScaleY - state.smoothScaleY) * blend;
   state.smoothShadowOffsetX += (targetShadowOffsetX - state.smoothShadowOffsetX) * blend;
 
-  sprite.y = floorY;
+  sprite.y = spriteFloorY;
   sprite.setAngle(state.smoothAngle);
   sprite.setScale(
     baseScaleX * state.smoothScaleX * state.turnScaleX,

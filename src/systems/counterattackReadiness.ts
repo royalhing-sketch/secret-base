@@ -140,7 +140,7 @@ export function evaluateCounterattackReadiness(
     currentText: `${curFunds.toLocaleString()}萬`,
     requiredText: `${reqFunds.toLocaleString()}萬`,
     shortfallText: fundsMet ? '達標' : `差 ${fundsGap.toLocaleString()}萬`,
-    recoveryHint: '等地上設施日收、售賣商品或迎擊敵襲賺取軍費',
+    recoveryHint: '下一步：到右上「地上」建百貨店／旅館賺日收，或按 [K] 迎擊敵襲賺作戰資金',
   };
 
   // 2. 彈藥門檻（配合工場機關砲彈 +30發／批 產能，隨章節與難度線性縮放）
@@ -149,6 +149,15 @@ export function evaluateCounterattackReadiness(
   const curAmmo = Math.max(0, Math.floor(input.ammo));
   const ammoMet = curAmmo >= reqAmmo;
   const ammoGap = Math.max(0, reqAmmo - curAmmo);
+  const hasAnyFactory = input.rooms.some((r) => r.type === 'factory');
+  const hasOperationalFactory = input.rooms.some(
+    (r) => r.type === 'factory' && r.status === 'operational'
+  );
+  const ammoRecoveryHint = !hasAnyFactory
+    ? '下一步：開右上「建造」在動力室旁起【工場】→ 完工後入「研產→專項生產」產彈'
+    : !hasOperationalFactory
+      ? '下一步：確保【工場】鄰接動力室通電並完工（可按 +1日）→ 再入「研產→專項生產」產彈'
+      : '下一步：開右上「研產→專項生產」排程製造【機關砲彈】或【鐳射電池】補彈';
   const ammoItem: CounterattackReadinessItem = {
     id: 'ammo',
     label: '彈藥補給',
@@ -157,7 +166,7 @@ export function evaluateCounterattackReadiness(
     currentText: `${curAmmo}發`,
     requiredText: `${reqAmmo}發`,
     shortfallText: ammoMet ? '達標' : `差 ${ammoGap}發`,
-    recoveryHint: '於通電「工場」經「研產」排程補給彈藥（機關砲彈／鐳射電池）',
+    recoveryHint: ammoRecoveryHint,
   };
 
   // 3. 部隊狀態（英雄存活數＋平均 HP%，以及已編巨機存活／HP%）
@@ -229,8 +238,8 @@ export function evaluateCounterattackReadiness(
     requiredText: `≥${reqHeroes}人且均血≥${reqForceHpPct}%`,
     shortfallText: forcesMet ? '達標' : forceShortfalls.join('、'),
     recoveryHint: hasGiants && !giantHpMet
-      ? '巨機留置通電格納庫每日回血，英雄派駐保安室／保健室休整'
-      : '派駐保安室／保健室休整回血，或休整降反逆待狀態回復',
+      ? '下一步：巨機留置通電【格納庫】每日回血，英雄去「戰略」按 [M] 休整或起【保健室】療傷'
+      : '下一步：去「戰略」按 [M] 休整回血，或到「建造」起【保健室】加速英雄療傷',
   };
 
   // 4. 設施完好度（必須建成司令室，且關鍵設施如司令室／格納庫／動力室／保安室／工場完好度達標）
@@ -278,13 +287,13 @@ export function evaluateCounterattackReadiness(
   let facilityHint = '關鍵設施完好，無需維修';
   if (!hasCommandRoom) {
     facilityShortfall = '尚未建成司令室';
-    facilityHint = '請先於「建造」興建【司令室】作反攻指揮中樞';
+    facilityHint = '下一步：開右上「建造」興建【司令室】作反攻指揮中樞並等完工';
   } else if (worstCriticalPct < reqIntegrityPct && worstCriticalName) {
     facilityShortfall = `${worstCriticalName}受損(${worstCriticalPct}%)`;
-    facilityHint = `用底欄 [R]修 維修受損【${worstCriticalName}】與關鍵設施`;
+    facilityHint = `下一步：揀底欄 [R]修 點擊受損【${worstCriticalName}】及關鍵設施修復`;
   } else if (keyAvgPct < reqIntegrityPct) {
     facilityShortfall = `${damagedKeyCount}間關鍵設施受損(均${keyAvgPct}%)`;
-    facilityHint = '用底欄 [R]修 修復受損設施（司令室／格納庫／動力室等）';
+    facilityHint = '下一步：揀底欄 [R]修 點擊受損關鍵設施（司令室／格納庫／動力室等）修復';
   }
 
   const facilitiesItem: CounterattackReadinessItem = {
@@ -323,7 +332,7 @@ export function evaluateCounterattackReadiness(
 
   const summaryLine = ready
     ? `✅ ${modeLabel}已就緒（100%），四項資源門檻全數達標！`
-    : `⛔ ${modeLabel}未就緒（${readinessPct}%）：尚缺 ${missingLabels.join('、')}。建議：${primaryRecoveryHint}。`;
+    : `⛔ ${modeLabel}未就緒（${readinessPct}%）：尚缺 ${missingLabels.join('、')}。${primaryRecoveryHint}。`;
 
   return {
     mode,

@@ -391,7 +391,7 @@ export class MapSystem {
       sampleRock.hiddenTreasure = null;
     }
 
-    // 隨機喺軟土／硬土埋藏寶箱（約 16 個，含 R1 寶箱英雄金剛狼）
+    // 隨機喺軟土／硬土埋藏寶箱（約 16 個，含 R1 寶箱英雄鋼爪俠）
     let placedSpecial = 1;
     let placedWolverine = false;
     for (let ty = 1; ty < this.height - 1; ty += 1) {
@@ -423,7 +423,7 @@ export class MapSystem {
               placedWolverine = true;
               cell.hiddenTreasure = {
                 kind: 'hero_intel',
-                label: '金剛狼（X武器檔案・招募）',
+                label: '鋼爪俠（X武器檔案・招募）',
                 recruitUnitId: 'hero_wolverine',
               };
             } else {

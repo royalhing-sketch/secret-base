@@ -604,7 +604,7 @@ export class ChapterTransitionOverlay {
   private fullBriefing = '';
   private charIndex = 0;
   private charAccumMs = 0;
-  private readonly msPerChar = 28;
+  private readonly msPerChar = 14;
   private typingDone = false;
   private holdElapsedMs = 0;
   private readonly holdAfterTypeMs = 1900;
@@ -682,7 +682,7 @@ export class ChapterTransitionOverlay {
 
     this.hintText = configureCrispText(
       scene.add
-        .text(0, CHAPTER_CARD_H * 0.5 - 22, '[ 點擊畫面 或 按 Space / Enter 推進・Esc 跳過 ]', {
+        .text(0, CHAPTER_CARD_H * 0.5 - 22, '[ 點擊畫面 或 按 Enter 推進・Esc 跳過 ]', {
           fontFamily: STORY_FONT_FAMILY,
           fontStyle: STORY_FONT_WEIGHT,
           fontSize: '12.5px',
@@ -779,7 +779,7 @@ export class ChapterTransitionOverlay {
     this.typingDone = this.fullBriefing.length === 0;
     this.holdElapsedMs = 0;
     this.briefingText.setText('');
-    this.hintText.setText('[ 點擊畫面 或 按 Space / Enter 加速・Esc 跳過 ]');
+    this.hintText.setText('[ 點擊畫面 或 按 Enter 加速・Esc 跳過 ]');
 
     audioSystem.playSfx('transition');
 
@@ -813,7 +813,7 @@ export class ChapterTransitionOverlay {
         if (this.charIndex >= this.fullBriefing.length) {
           this.typingDone = true;
           this.holdElapsedMs = 0;
-          this.hintText.setText('[ 點擊畫面 或 按任意鍵進入戰場 ]');
+          this.hintText.setText('[ 點擊畫面 或 按 Enter 進入戰場 ]');
         }
       }
       return;
@@ -832,7 +832,7 @@ export class ChapterTransitionOverlay {
       this.charIndex = this.fullBriefing.length;
       this.briefingText.setText(this.fullBriefing);
       this.holdElapsedMs = 0;
-      this.hintText.setText('[ 再點一次 或 按 Space / Enter 進入戰場 ]');
+      this.hintText.setText('[ 再點一次 或 按 Enter 進入戰場 ]');
       audioSystem.playSfx('click');
       return;
     }
@@ -942,12 +942,17 @@ export class PortraitDialogueOverlay {
   private fullBody = '';
   private charIndex = 0;
   private charAccumMs = 0;
-  private readonly msPerChar = 24;
+  private readonly msPerChar = 10;
   private typingDone = false;
   private autoAdvanceRemainMs = 0;
-  private currentLineDurationMs = 2800;
+  private currentLineDurationMs = 2400;
   private pulseClockMs = 0;
   private baseY = 0;
+  private battleMode = false;
+  private lastResizeSw = 1280;
+  private lastResizeSh = 720;
+  private lastBottomDockH = 54;
+  private lastUiOverlayScale = 1;
 
   constructor(scene: Phaser.Scene, depth = 10025) {
     this.scene = scene;
@@ -1041,7 +1046,7 @@ export class PortraitDialogueOverlay {
 
     this.nextHintText = configureCrispText(
       scene.add
-        .text(DIALOGUE_BOX_W * 0.5 - 18, DIALOGUE_BOX_H * 0.5 - 15, '▼ 點擊推進', {
+        .text(DIALOGUE_BOX_W * 0.5 - 18, DIALOGUE_BOX_H * 0.5 - 15, '▼ 點擊 / Enter 推進', {
           fontFamily: STORY_FONT_FAMILY,
           fontStyle: STORY_FONT_WEIGHT,
           fontSize: '12px',
@@ -1111,14 +1116,47 @@ export class PortraitDialogueOverlay {
     this.playerFaction = faction;
   }
 
+  public setBattleMode(inBattle: boolean): void {
+    if (this.battleMode === inBattle) return;
+    this.battleMode = inBattle;
+    this.applyResponsiveTransform();
+    if (this.active) {
+      if (inBattle) {
+        this.leftSlot.container.setVisible(false);
+        this.rightSlot.container.setVisible(false);
+        this.container.setAlpha(0.88);
+        if (this.typingDone && this.autoAdvanceRemainMs > 1200) {
+          this.autoAdvanceRemainMs = 1200;
+        }
+      } else {
+        this.container.setAlpha(1);
+        if (this.leftSlot.shown) this.leftSlot.container.setVisible(true);
+        if (this.rightSlot.shown) this.rightSlot.container.setVisible(true);
+      }
+    }
+  }
+
   public isActive(): boolean {
     return this.active;
   }
 
   public resize(sw: number, sh: number, bottomDockH: number, uiOverlayScale: number): void {
-    const scale = Math.min(uiOverlayScale, Math.max(0.58, (sw - 28) / DIALOGUE_BOX_W));
+    this.lastResizeSw = sw;
+    this.lastResizeSh = sh;
+    this.lastBottomDockH = bottomDockH;
+    this.lastUiOverlayScale = uiOverlayScale;
+    this.applyResponsiveTransform();
+  }
+
+  private applyResponsiveTransform(): void {
+    const sw = this.lastResizeSw;
+    const sh = this.lastResizeSh;
+    const bottomDockH = this.lastBottomDockH;
+    const uiOverlayScale = this.lastUiOverlayScale;
+    const baseScale = Math.min(uiOverlayScale, Math.max(0.58, (sw - 28) / DIALOGUE_BOX_W));
+    const scale = this.battleMode ? Math.min(baseScale, 0.72) : baseScale;
     this.container.setScale(scale, scale);
-    this.baseY = sh - bottomDockH - Math.round((DIALOGUE_BOX_H * 0.5 + 8) * scale);
+    this.baseY = sh - bottomDockH - Math.round((DIALOGUE_BOX_H * 0.5 + 6) * scale);
     this.container.setPosition(sw * 0.5, this.baseY);
   }
 
@@ -1317,69 +1355,81 @@ export class PortraitDialogueOverlay {
     activeSlot.shown = true;
 
     this.scene.tweens.killTweensOf(activeSlot.container);
-    activeSlot.container.setVisible(true);
-    if (speakerChanged) {
-      activeSlot.container.setPosition(slideFromX, PORTRAIT_REST_Y).setAlpha(0.2).setScale(0.96);
-      this.scene.tweens.add({
-        targets: activeSlot.container,
-        x: restX,
-        alpha: 1,
-        scaleX: 1.06,
-        scaleY: 1.06,
-        duration: 210,
-        ease: 'Back.easeOut',
-      });
+    if (this.battleMode) {
+      // 戰鬥中自動收起大型立繪並縮小對話框，避免遮擋下半戰場畫面
+      this.leftSlot.container.setVisible(false);
+      this.rightSlot.container.setVisible(false);
     } else {
-      this.scene.tweens.add({
-        targets: activeSlot.container,
-        x: restX,
-        alpha: 1,
-        scaleX: 1.06,
-        scaleY: 1.06,
-        duration: 150,
-        ease: 'Cubic.easeOut',
-      });
+      activeSlot.container.setVisible(true);
+      if (speakerChanged) {
+        activeSlot.container.setPosition(slideFromX, PORTRAIT_REST_Y).setAlpha(0.2).setScale(0.96);
+        this.scene.tweens.add({
+          targets: activeSlot.container,
+          x: restX,
+          alpha: 1,
+          scaleX: 1.06,
+          scaleY: 1.06,
+          duration: 180,
+          ease: 'Back.easeOut',
+        });
+      } else {
+        this.scene.tweens.add({
+          targets: activeSlot.container,
+          x: restX,
+          alpha: 1,
+          scaleX: 1.06,
+          scaleY: 1.06,
+          duration: 130,
+          ease: 'Cubic.easeOut',
+        });
+      }
+
+      // 非說話者壓暗縮小（保持喺場上形成左右對峙感）
+      if (inactiveSlot.shown) {
+        this.scene.tweens.killTweensOf(inactiveSlot.container);
+        this.dimSlot(inactiveSlot);
+        this.scene.tweens.add({
+          targets: inactiveSlot.container,
+          alpha: 0.62,
+          scaleX: 0.92,
+          scaleY: 0.92,
+          duration: 140,
+          ease: 'Cubic.easeOut',
+        });
+      }
     }
 
-    // 非說話者壓暗縮小（保持喺場上形成左右對峙感）
-    if (inactiveSlot.shown) {
-      this.scene.tweens.killTweensOf(inactiveSlot.container);
-      this.dimSlot(inactiveSlot);
-      this.scene.tweens.add({
-        targets: inactiveSlot.container,
-        alpha: 0.62,
-        scaleX: 0.92,
-        scaleY: 0.92,
-        duration: 160,
-        ease: 'Cubic.easeOut',
-      });
-    }
-
-    // 啟動打字機
+    // 啟動打字機（戰鬥中自動縮短停留時間加快收起）
     this.fullBody = line.bodyText;
     this.charIndex = 0;
     this.charAccumMs = 0;
     this.typingDone = this.fullBody.length === 0;
-    this.currentLineDurationMs = line.durationMs;
-    this.autoAdvanceRemainMs = line.durationMs;
+    const effectiveDuration = this.battleMode
+      ? Math.min(line.durationMs, 1350)
+      : Math.min(line.durationMs, 2600);
+    this.currentLineDurationMs = effectiveDuration;
+    this.autoAdvanceRemainMs = effectiveDuration;
     this.pulseClockMs = 0;
     this.bodyText.setText('');
     this.bodyText.setColor(isEnemy || isCrisis ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE);
     this.nextHintText.setVisible(false);
-    this.nextHintText.setText(this.queue.length > 0 ? '▼ 點擊推進下一句' : '▼ 點擊關閉');
+    this.nextHintText.setText(this.queue.length > 0 ? '▼ 點擊 / Enter 推進下一句' : '▼ 點擊 / Enter 關閉');
 
     const wasHidden = !this.container.visible;
     this.container.setVisible(true);
+    const targetAlpha = this.battleMode ? 0.88 : 1;
     if (wasHidden) {
       this.scene.tweens.killTweensOf(this.container);
-      this.container.setAlpha(0).setY(this.baseY + 18);
+      this.container.setAlpha(0).setY(this.baseY + 14);
       this.scene.tweens.add({
         targets: this.container,
-        alpha: 1,
+        alpha: targetAlpha,
         y: this.baseY,
-        duration: 180,
+        duration: 150,
         ease: 'Cubic.easeOut',
       });
+    } else {
+      this.container.setAlpha(targetAlpha);
     }
   }
 
@@ -1491,7 +1541,7 @@ export class BossIntroOverlay {
   private fullLine = '';
   private charIndex = 0;
   private charAccumMs = 0;
-  private readonly msPerChar = 24;
+  private readonly msPerChar = 14;
   private typingDone = false;
   private holdElapsedMs = 0;
   private readonly holdAfterTypeMs = 1700;
@@ -1657,7 +1707,7 @@ export class BossIntroOverlay {
 
     this.hintText = configureCrispText(
       scene.add
-        .text(118, 128, '[ 點擊畫面 或 按 Space / Enter 開戰・Esc 跳過 ]', {
+        .text(118, 128, '[ 點擊畫面 或 按 Enter 開戰・Esc 跳過 ]', {
           fontFamily: STORY_FONT_FAMILY,
           fontStyle: STORY_FONT_WEIGHT,
           fontSize: '12.5px',
@@ -1823,7 +1873,7 @@ export class BossIntroOverlay {
     this.typingDone = false;
     this.holdElapsedMs = 0;
     this.dialogueText.setText('');
-    this.hintText.setText('[ 點擊畫面 或 按 Space / Enter 推進・Esc 跳過 ]');
+    this.hintText.setText('[ 點擊畫面 或 按 Enter 推進・Esc 跳過 ]');
 
     // 警報音效＋震屏
     audioSystem.playAlarm('critical');
@@ -1891,7 +1941,7 @@ export class BossIntroOverlay {
         if (this.charIndex >= this.fullLine.length) {
           this.typingDone = true;
           this.holdElapsedMs = 0;
-          this.hintText.setText('[ 點擊畫面 或 按 Space / Enter 正式開戰！ ]');
+          this.hintText.setText('[ 點擊畫面 或 按 Enter 正式開戰！ ]');
         }
       }
       return;
@@ -1910,7 +1960,7 @@ export class BossIntroOverlay {
       this.charIndex = this.fullLine.length;
       this.dialogueText.setText(this.fullLine);
       this.holdElapsedMs = 0;
-      this.hintText.setText('[ 再點一次 或 按 Space / Enter 正式開戰！ ]');
+      this.hintText.setText('[ 再點一次 或 按 Enter 正式開戰！ ]');
       audioSystem.playSfx('click');
       return;
     }

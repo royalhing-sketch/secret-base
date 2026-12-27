@@ -671,6 +671,7 @@ export interface DeployPromptPayload {
   initialSelection: DeploySelection;
   difficulty?: DifficultyId;
   medicalRecoverySummary?: string;
+  undeployedHeroes?: Array<{ id: string; name: string; status: string }>;
 }
 
 const GIANT_SORTIE_FUNDS_COST = BALANCE_CONFIG.sortieCost.giantFunds;
@@ -715,18 +716,18 @@ type SaveDataV1WithLoadout = SaveDataV1Extended & {
 };
 
 const ROOM_SHORT_LABEL: Record<RoomId, string> = {
-  command: '司令',
-  power: '動力',
-  research: '研究',
+  command: '司令室',
+  power: '動力室',
+  research: '研究室',
   factory: '工場',
   warehouse: '倉庫',
-  security: '保安',
-  rest: '保養',
-  medical: '保健',
-  granary: '糧庫',
-  interrogation: '尋問',
-  aux_power: '輔動',
-  hangar: '格納',
+  security: '保安室',
+  rest: '保養所',
+  medical: '保健室',
+  granary: '食糧庫',
+  interrogation: '尋問室',
+  aux_power: '輔助動力室',
+  hangar: '格納庫',
 };
 
 const ROOM_WORK_INDICATOR: Record<
@@ -844,6 +845,7 @@ interface AmbientStaffAgent {
   baseScaleX: number;
   baseScaleY: number;
   baseShadowScale: number;
+  footBottomPadPx: number;
   isSoldier: boolean;
   workStyle: StaffWorkPostStyle;
   lastRoomCheckTx: number;
@@ -1152,6 +1154,7 @@ export class BaseScene extends Phaser.Scene {
   private surfaceSkyTile: Phaser.GameObjects.TileSprite | null = null;
   private surfaceObjectLayer!: Phaser.GameObjects.Container;
   private roomVisualLayer!: Phaser.GameObjects.Container;
+  private roomForegroundLayer!: Phaser.GameObjects.Container;
   private roomLighting!: RoomLightingOverlay;
   private roomMicroMotion!: RoomMicroMotionRenderer;
   private roomParticlePool!: PixelParticlePool;
@@ -1190,6 +1193,7 @@ export class BaseScene extends Phaser.Scene {
     dig: false,
     build: false,
     research: false,
+    factory: false,
     sortie: false,
   };
   private onboardingWorldHighlight: Phaser.GameObjects.Graphics | null = null;
@@ -1501,6 +1505,9 @@ export class BaseScene extends Phaser.Scene {
   private undergroundBreachTriggered = false;
   private undergroundBreachDeferred = false;
   private undergroundReinforceDeferred = false;
+  private undergroundPostVictoryWavePending = false;
+  private undergroundPostVictoryDelayMs = 0;
+  private undergroundPostVictoryWarned = false;
   private surfaceAlliesWipedNotified = false;
   private surfaceEntranceHp = 220;
   private surfaceEntranceMaxHp = 220;
@@ -1508,6 +1515,8 @@ export class BaseScene extends Phaser.Scene {
   private undergroundBreachDelayMs = 0;
   private undergroundReinforceTimerMs = 0;
   private undergroundCommandAlarmed = false;
+  private commandRoomOccupationMs = 0;
+  private commandOccupationWarnSec = -1;
   private pendingInvaderSpawns = 0;
   private nextInvaderSpawnSource: 'breach' | 'event' = 'event';
   private nextInvaderSpawnCooldownMs = 0;
@@ -1566,6 +1575,7 @@ export class BaseScene extends Phaser.Scene {
   private speedModeBeforePause: Exclude<GameSpeedMode, 'PAUSED'> = 'NORMAL';
   private simTimeMs = 0;
   private simulationPaused = false;
+  private defeatPaused = false;
   private bossIntroPaused = false;
   private gameHours = 0;
   private wavesCleared = 0;
@@ -1719,6 +1729,10 @@ export class BaseScene extends Phaser.Scene {
   }
 
   public create(): void {
+    // 確保載入場景於 BaseScene 啟動後完全停止，杜絕 100% 載入遮罩殘留
+    if (this.scene.isActive('BootScene') || this.scene.isVisible('BootScene')) {
+      this.scene.stop('BootScene');
+    }
     const mission = getMissionById(this.missionId);
     if (!this.mapSeedCode) {
       this.mapSeedCode = generateRandomSeedCode();
@@ -1760,6 +1774,7 @@ export class BaseScene extends Phaser.Scene {
     this.speedModeBeforePause = 'NORMAL';
     this.simTimeMs = 0;
     this.simulationPaused = false;
+    this.defeatPaused = false;
     this.bossIntroPaused = false;
     this.time.paused = false;
     this.currentTool = 'dig';
@@ -1792,6 +1807,7 @@ export class BaseScene extends Phaser.Scene {
       dig: false,
       build: false,
       research: false,
+      factory: false,
       sortie: false,
     };
     this.liveEnemies = [];
@@ -1807,9 +1823,14 @@ export class BaseScene extends Phaser.Scene {
     this.undergroundBreachTriggered = false;
     this.undergroundBreachDeferred = false;
     this.undergroundReinforceDeferred = false;
+    this.undergroundPostVictoryWavePending = false;
+    this.undergroundPostVictoryDelayMs = 0;
+    this.undergroundPostVictoryWarned = false;
     this.undergroundBreachDelayMs = 0;
     this.undergroundReinforceTimerMs = 0;
     this.undergroundCommandAlarmed = false;
+    this.commandRoomOccupationMs = 0;
+    this.commandOccupationWarnSec = -1;
     this.pendingInvaderSpawns = 0;
     this.nextInvaderSpawnSource = 'event';
     this.nextInvaderSpawnCooldownMs = 0;
@@ -1910,6 +1931,8 @@ export class BaseScene extends Phaser.Scene {
         ? Math.max(150, mission.startingFood + this.dailyChallenge.startingFoodDelta)
         : mission.startingFood;
     this.economySystem = new EconomySystem(initialFunds, initialFood);
+    // 開局戰備彈藥：基地初始戰備 6 發，配合首勝繳獲與工場首輪機關砲彈，確保第一章總攻 25 發門檻可達
+    this.economySystem.state.ammo = 6;
     this.personnelSystem = new PersonnelSystem(this.faction);
     this.staffHiringSystem = new StaffHiringSystem();
     this.bondSystem = new BondSystem(this.faction);
@@ -1962,6 +1985,8 @@ export class BaseScene extends Phaser.Scene {
     ensurePainterlyRoomTextures(this);
     this.roomVisualLayer = this.add.container(0, 0);
     this.roomVisualLayer.setDepth(4000);
+    this.roomForegroundLayer = this.add.container(0, 0);
+    this.roomForegroundLayer.setDepth(4200);
     this.roomLighting = new RoomLightingOverlay(
       this,
       this.mapOriginX,
@@ -2184,6 +2209,25 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private enterDefeatPause(): void {
+    this.defeatPaused = true;
+    this.liveBattleActive = false;
+    this.pendingDeployWave = null;
+    if (this.counterattackTimer) {
+      this.counterattackTimer.remove(false);
+      this.counterattackTimer = null;
+    }
+    if (this.earlyMonsterAutoTimer) {
+      this.earlyMonsterAutoTimer.remove(false);
+      this.earlyMonsterAutoTimer = null;
+    }
+    if (this.moveTween) {
+      this.moveTween.stop();
+      this.moveTween = null;
+    }
+    this.applyPauseState(true);
+  }
+
   private applyPauseState(paused: boolean): void {
     if (this.simulationPaused === paused) return;
     this.simulationPaused = paused;
@@ -2202,11 +2246,17 @@ export class BaseScene extends Phaser.Scene {
 
   public update(_time: number, rawDelta: number): void {
     qualitySystem.recordFrame(rawDelta);
-    const delta = rawDelta > 50 ? 50 : rawDelta;
+    // 低幀裝置/headless 軟件渲染時 50ms 上限會令全遊戲慢動作（實測第一波 131 秒）；
+    // 放寬至 100ms 令遊戲時間貼近真實時間，移動/射程判定以距離為本，唔會穿牆。
+    const delta = rawDelta > 100 ? 100 : rawDelta;
     const cam = this.cameras.main;
     this.updateSmoothCamera(delta);
 
-    const isPaused = this.speedMode === 'PAUSED' || this.bossIntroPaused;
+    const isPaused =
+      this.defeatPaused ||
+      this.economySystem.state.bankrupt ||
+      this.speedMode === 'PAUSED' ||
+      this.bossIntroPaused;
     this.applyPauseState(isPaused);
 
     if (this.surfaceSkyTile) {
@@ -2259,7 +2309,8 @@ export class BaseScene extends Phaser.Scene {
         this.undergroundInvasionActive ||
         this.undergroundInvaderUnits.length > 0 ||
         this.undergroundBreachDeferred ||
-        this.undergroundReinforceDeferred;
+        this.undergroundReinforceDeferred ||
+        this.undergroundPostVictoryWavePending;
       if (this.visualEffectsEnabled) {
         this.roomMicroMotion.update(delta, this.simTimeMs, this.roomParticlePool, underAlert);
         this.roomLighting?.update(delta);
@@ -2665,9 +2716,10 @@ export class BaseScene extends Phaser.Scene {
     ) {
       this.onboardingIntroShown = true;
       const spec = getOnboardingStepSpec('dig');
-      this.lastMessage = `📘 新手引導 (1/4) ${spec.shortTitle}：${spec.prompt}`;
+      const totalSteps = ONBOARDING_STEP_ORDER.length;
+      this.lastMessage = `📘 新手引導 (1/${totalSteps}) ${spec.shortTitle}：${spec.prompt}`;
       this.game.events.emit('cutscene:show', {
-        header: `■ 新手引導 (1/4) ${spec.shortTitle}`,
+        header: `■ 新手引導 (1/${totalSteps}) ${spec.shortTitle}`,
         lines: [spec.commsLine],
         durationMs: 2800,
       });
@@ -2695,7 +2747,31 @@ export class BaseScene extends Phaser.Scene {
     );
     if (completedRooms.length > 0) {
       const names = completedRooms.map((r) => ALL_ROOMS[r.type].name).join('、');
-      this.lastMessage = `建造完成：【${names}】已投入運作！`;
+      const builtFactory = completedRooms.some((r) => r.type === 'factory');
+      if (builtFactory) {
+        const { demands } = calculateFacilityEfficiencies(
+          this.staffHiringSystem.counts,
+          this.roomSystem.rooms
+        );
+        const engGap = Math.max(0, demands.engineer - this.staffHiringSystem.counts.engineer);
+        const janGap = Math.max(0, demands.janitor - this.staffHiringSystem.counts.janitor);
+        if (engGap > 0 || janGap > 0) {
+          const needParts: string[] = [];
+          if (engGap > 0) needParts.push(`工程師×${engGap}`);
+          if (janGap > 0) needParts.push(`清潔×${janGap}`);
+          const staffTip = `💡 【工場】完工！建議到右上「管理→聘用」補聘 ${needParts.join('、')} 達 100% 滿效（早期保底 ≥85%，首批砲彈 1 日內到帳）。`;
+          this.lastMessage = `建造完成：【${names}】！${staffTip}`;
+          this.game.events.emit('cutscene:show', {
+            header: '■ 工場人手提示',
+            lines: [staffTip],
+            durationMs: 2800,
+          });
+        } else {
+          this.lastMessage = `建造完成：【${names}】已投入運作！`;
+        }
+      } else {
+        this.lastMessage = `建造完成：【${names}】已投入運作！`;
+      }
       audioSystem.playSfx('build');
       this.rebuildRoomVisuals();
       this.syncAmbientStaffPopulation();
@@ -2710,11 +2786,22 @@ export class BaseScene extends Phaser.Scene {
         facEff.research *
         facEff.powerGridFactor
     );
+    // 工場生產效率保底（早期 ≥85%、中後期 ≥75%），避免人手未齊時跌落三成拖三四日；
+    // 早期彈藥存量 <25 且正生產彈藥時啟用首批緊急趕工（×1.35），確保機關砲彈 1 日內到帳。
+    const minFactoryEff = this.missionId === 1 && this.wavesCleared <= 2 ? 0.85 : 0.75;
+    const effectiveFactoryFactor = Math.max(minFactoryEff, facEff.factory * facEff.powerGridFactor);
+    const activeProdHead = this.productionSystem.queue[0];
+    const earlyAmmoBatchBoost =
+      activeProdHead &&
+      activeProdHead.category === 'ammo' &&
+      this.economySystem.state.ammo < 25
+        ? 1.35
+        : 1;
     const prodSpeedMult = Math.min(
       MAX_TOTAL_WORK_SPEED_MULT,
       (moraleFx.efficiencyMult + pHeroTechSim.productionSpeedPct) *
-        facEff.factory *
-        facEff.powerGridFactor
+        effectiveFactoryFactor *
+        earlyAmmoBatchBoost
     );
 
     const rpRate = this.getResearchPointsPerHour();
@@ -2825,6 +2912,7 @@ export class BaseScene extends Phaser.Scene {
     if (giantRepairCompletedLogs.length > 0) {
       const latestRepair = giantRepairCompletedLogs[giantRepairCompletedLogs.length - 1];
       if (latestRepair) this.lastMessage = latestRepair;
+      this.rebuildRoomVisuals();
     }
     if (enemyTick.milestoneAlert) {
       audioSystem.playSfx('alarm');
@@ -3070,16 +3158,19 @@ export class BaseScene extends Phaser.Scene {
       this.syncPersonnelToEconomy();
     }
 
-    if (econResult.bankruptTriggered && this.gameMode === 'endless') {
-      this.finalizeEndlessRunIfNeeded();
-      const daysSurvived = Math.floor(this.gameHours / 24) + 1;
-      const rankTag =
-        this.endlessLastRank && this.endlessLastRank > 0
-          ? `（本地排行榜第 ${this.endlessLastRank} 名）`
-          : '';
-      this.economySystem.state.bankruptReason =
-        `無盡模式結束！存活 ${daysSurvived} 日｜擊退 ${this.wavesCleared} 波｜擊破 Boss ${this.endlessBossesDefeated} 體｜最終分數 ${this.endlessScore.toLocaleString()} 分${rankTag}。\n` +
-        (this.economySystem.state.bankruptReason ?? '');
+    if (econResult.bankruptTriggered) {
+      if (this.gameMode === 'endless') {
+        this.finalizeEndlessRunIfNeeded();
+        const daysSurvived = Math.floor(this.gameHours / 24) + 1;
+        const rankTag =
+          this.endlessLastRank && this.endlessLastRank > 0
+            ? `（本地排行榜第 ${this.endlessLastRank} 名）`
+            : '';
+        this.economySystem.state.bankruptReason =
+          `無盡模式結束！存活 ${daysSurvived} 日｜擊退 ${this.wavesCleared} 波｜擊破 Boss ${this.endlessBossesDefeated} 體｜最終分數 ${this.endlessScore.toLocaleString()} 分${rankTag}。\n` +
+          (this.economySystem.state.bankruptReason ?? '');
+      }
+      this.enterDefeatPause();
     }
 
     if (econResult.events.length > 0) {
@@ -3208,7 +3299,10 @@ export class BaseScene extends Phaser.Scene {
       return;
     }
 
-    // 避開新手第一關開局教學階段（HEAD onboarding），並按遊戲時數間隔觸發
+    // 避開新手第一關開局教學階段（HEAD onboarding），以及玩家正放置／拆除地上設施期間
+    if (this.pendingSurfaceBuildType !== null || this.surfaceDemolishMode) {
+      return;
+    }
     if (this.missionId === 1 && this.onboardingActive && this.gameHours < 48) {
       return;
     }
@@ -3748,12 +3842,11 @@ export class BaseScene extends Phaser.Scene {
         this.securityPatrolRoutes.set(cleanRoute.roomId, cleanRoute);
       }
     }
-    this.roomSystem.recomputePower(this.mapSystem);
-    this.rebuildRoomVisuals();
-
     this.facilitySystem.surface = data.surface ? [...data.surface] : [];
     this.facilitySystem.turrets = data.turrets ? [...data.turrets] : [];
     this.giantWeaponSystem.units = data.giantWeapons ? [...data.giantWeapons] : [];
+    this.roomSystem.recomputePower(this.mapSystem);
+    this.rebuildRoomVisuals();
 
     if (data.research) {
       this.researchSystem.queue = [...data.research.queue];
@@ -3919,6 +4012,10 @@ export class BaseScene extends Phaser.Scene {
     this.lifeSystem.hydrateFromSave(data.life, this.faction, this.rng);
     this.economySystem.state.unpaidSalaryDays = this.staffHiringSystem.unpaidSalaryDays;
     this.syncPersonnelToEconomy();
+    this.defeatPaused = Boolean(this.economySystem.state.bankrupt);
+    this.applyPauseState(
+      this.defeatPaused || this.speedMode === 'PAUSED' || this.bossIntroPaused
+    );
     this.spawnAmbientStaff();
     this.spawnBaseMascot();
     this.rebuildSurfaceVisuals();
@@ -3937,6 +4034,7 @@ export class BaseScene extends Phaser.Scene {
     this.emitHudState();
   };
   private readonly onSpeedSelect = (speed: GameSpeedMode): void => {
+    if (this.defeatPaused || this.economySystem.state.bankrupt) return;
     if (speed !== 'PAUSED') {
       this.speedModeBeforePause = speed;
     }
@@ -3954,7 +4052,20 @@ export class BaseScene extends Phaser.Scene {
     this.bossIntroPaused = false;
   };
   private readonly onSkipDay = (): void => {
-    if (this.economySystem.state.bankrupt || this.inBattle || this.pendingDynamicEvent) return;
+    if (this.economySystem.state.bankrupt || this.inBattle) return;
+    if (this.pendingDynamicEvent) {
+      const defaultChoice = this.pendingDynamicEvent.choices[0];
+      if (defaultChoice) {
+        const evtTitle = this.pendingDynamicEvent.title;
+        this.onResolveDynamicEvent({
+          eventId: this.pendingDynamicEvent.id,
+          choiceId: defaultChoice.id,
+        });
+        this.lastMessage = `⏩ 已先結算待處理事件【${evtTitle}】，繼續推進 +1 日。`;
+      } else {
+        this.pendingDynamicEvent = null;
+      }
+    }
     this.advanceSimulation(24);
     this.rebuildRoomVisuals();
     this.emitHudState();
@@ -4104,6 +4215,7 @@ export class BaseScene extends Phaser.Scene {
       }
       audioSystem.playSfx('build');
       this.recordAchievementProgress('giant_collector_2', this.giantWeaponSystem.units.length, 'max');
+      this.rebuildRoomVisuals();
       this.game.events.emit('cutscene:show', '🤖 新型巨大兵器整備完成！');
     }
     this.lastMessage = res.message;
@@ -4161,6 +4273,9 @@ export class BaseScene extends Phaser.Scene {
       audioSystem.playSfx('click');
     }
     this.lastMessage = res.message;
+    if (res.ok) {
+      this.completeOnboardingStep('factory');
+    }
     this.emitHudState();
   };
   private readonly onAssignSecurity = (): void => {
@@ -4420,6 +4535,46 @@ export class BaseScene extends Phaser.Scene {
     g.destroy();
   }
 
+  private getMascotFloorY(floorTy: number): number {
+    if (floorTy < 0) {
+      return this.getSurfaceGroundY();
+    }
+    const floorPos = crossTileToWorld(0, floorTy, this.mapOriginX, this.mapOriginY);
+    return floorPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
+  }
+
+  private isMascotStandableTile(tx: number, floorTy: number): boolean {
+    if (floorTy < 0) {
+      const centerTx = Math.floor(this.mapSystem.width / 2);
+      return tx >= Math.max(2, centerTx - 8) && tx <= Math.min(this.mapSystem.width - 3, centerTx + 8);
+    }
+    if (floorTy < 1 || !this.mapSystem.canWalkOn(tx, floorTy)) return false;
+    const tile = this.mapSystem.getTile(tx, floorTy);
+    if (!tile || tile.structure === 'elevator') return false;
+    const room = this.roomSystem.getRoomAt(tx, floorTy);
+    return Boolean(
+      room &&
+        room.status !== 'constructing' &&
+        room.ty + room.height - 1 === floorTy
+    );
+  }
+
+  private findMascotRoomSpot(room: RoomInstance): { tx: number; ty: number } | null {
+    if (room.status === 'constructing') return null;
+    const floorTy = room.ty + room.height - 1;
+    const midTx = room.tx + Math.floor(room.width / 2);
+    if (this.isMascotStandableTile(midTx, floorTy)) {
+      return { tx: midTx, ty: floorTy };
+    }
+    for (let dx = 0; dx < room.width; dx += 1) {
+      const candTx = room.tx + dx;
+      if (this.isMascotStandableTile(candTx, floorTy)) {
+        return { tx: candTx, ty: floorTy };
+      }
+    }
+    return null;
+  }
+
   private spawnBaseMascot(): void {
     this.mascotSprite?.destroy();
     this.mascotShadow?.destroy();
@@ -4434,26 +4589,40 @@ export class BaseScene extends Phaser.Scene {
     const texKey = isEvil ? 'base-mascot-evil' : 'base-mascot-justice';
     this.ensureMascotTexture(texKey, isEvil);
 
-    const cmdRoom = this.roomSystem.rooms.find((r) => r.type === 'command');
-    const floors = this.getExcavatedFloors();
-    const spawnTy = cmdRoom ? cmdRoom.ty : (floors[0] ?? 1);
-    const spawnTx = cmdRoom ? cmdRoom.tx + 1 : Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2);
-    this.mascotFloorTy = spawnTy;
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const centerTx = Math.floor(GAME_CONSTANTS.MAP_WIDTH / 2);
+    const cmdRoom = this.roomSystem.rooms.find(
+      (r) => r.type === 'command' && r.status !== 'constructing'
+    );
+    const anyRoom =
+      cmdRoom ?? this.roomSystem.rooms.find((r) => r.status !== 'constructing') ?? null;
+    const roomSpot = anyRoom ? this.findMascotRoomSpot(anyRoom) : null;
+
+    let spawnX: number;
+    if (roomSpot) {
+      this.mascotFloorTy = roomSpot.ty;
+      const pos = crossTileToWorld(roomSpot.tx, roomSpot.ty, this.mapOriginX, this.mapOriginY);
+      spawnX = pos.x;
+    } else {
+      // 未建造房間時企喺地面入口左側草地著地，絕不企電梯井半空
+      this.mascotFloorTy = -1;
+      spawnX = this.mapOriginX + Math.max(2, centerTx - 2) * tw + tw * 0.5;
+    }
+
     this.mascotDir = 1;
     this.mascotWalkPhase = 0;
     this.mascotHopTimerMs = 9000;
 
-    const pos = crossTileToWorld(spawnTx, spawnTy, this.mapOriginX, this.mapOriginY);
-    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
+    const floorY = this.getMascotFloorY(this.mascotFloorTy);
 
     this.mascotShadow = this.add
-      .image(pos.x, floorY + 1, 'unit-shadow')
+      .image(spawnX, floorY + 1, 'unit-shadow')
       .setOrigin(0.5, 0.5)
       .setScale(0.75)
       .setDepth(4255);
 
     this.mascotSprite = this.add
-      .image(pos.x, floorY, texKey)
+      .image(spawnX, floorY + 1, texKey)
       .setOrigin(0.5, 1)
       .setDisplaySize(28, 28)
       .setDepth(4260)
@@ -4465,7 +4634,7 @@ export class BaseScene extends Phaser.Scene {
     });
 
     this.mascotNameLabel = this.add
-      .text(pos.x, floorY - 31, `🐾 ${this.lifeSystem.mascot.name}`, {
+      .text(spawnX, floorY - 30, `🐾 ${this.lifeSystem.mascot.name}`, {
         fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
         fontSize: '10px',
         color: PALETTE.GOLD_BRIGHT,
@@ -4489,7 +4658,9 @@ export class BaseScene extends Phaser.Scene {
       const mx = this.mascotSprite.x;
       const my = this.mascotSprite.y;
       const tx = Math.floor((mx - this.mapOriginX) / GAME_CONSTANTS.CROSS_TILE_WIDTH);
-      this.spawnPixelBurst(tx, this.mascotFloorTy, 'fx-gold', 7);
+      if (this.mascotFloorTy >= 0) {
+        this.spawnPixelBurst(tx, this.mascotFloorTy, 'fx-gold', 7);
+      }
 
       this.mascotBubble?.destroy();
       this.mascotBubble = this.add
@@ -4514,22 +4685,30 @@ export class BaseScene extends Phaser.Scene {
 
     const dtSec = Math.min(0.1, deltaMs / 1000);
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const currTx = Math.floor((this.mascotSprite.x - this.mapOriginX) / tw);
+
+    // 若所在房間已拆除或落入電梯井，立即安全重置至地面著地
+    if (!this.isMascotStandableTile(currTx, this.mascotFloorTy)) {
+      const centerTx = Math.floor(this.mapSystem.width / 2);
+      this.mascotFloorTy = -1;
+      this.mascotSprite.x = this.mapOriginX + Math.max(2, centerTx - 2) * tw + tw * 0.5;
+    }
+
     const speedPx = 34;
     const nextX = this.mascotSprite.x + this.mascotDir * speedPx * dtSec;
     const probeX = nextX + this.mascotDir * 12;
     const nextTx = Math.floor((probeX - this.mapOriginX) / tw);
 
-    if (this.mapSystem.canWalkOn(nextTx, this.mascotFloorTy)) {
+    if (this.isMascotStandableTile(nextTx, this.mascotFloorTy)) {
       this.mascotSprite.x = nextX;
     } else {
       this.mascotDir *= -1;
     }
 
     // 嚴格貼地步行（遵循 docs/ANIMATION-RULES.md：offsetY 恆為 0，只用水平步伐傾角）
-    const floorPos = crossTileToWorld(0, this.mascotFloorTy, this.mapOriginX, this.mapOriginY);
-    const floorY = floorPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
+    const floorY = this.getMascotFloorY(this.mascotFloorTy);
     this.mascotWalkPhase += dtSec * 8;
-    this.mascotSprite.y = floorY;
+    this.mascotSprite.y = floorY + 1;
     this.mascotSprite.setFlipX(this.mascotDir < 0);
     this.mascotSprite.setAngle(Math.sin(this.mascotWalkPhase) * 4);
 
@@ -4537,10 +4716,10 @@ export class BaseScene extends Phaser.Scene {
       this.mascotShadow.setPosition(this.mascotSprite.x, floorY + 1);
     }
     if (this.mascotNameLabel) {
-      this.mascotNameLabel.setPosition(this.mascotSprite.x, floorY - 31);
+      this.mascotNameLabel.setPosition(this.mascotSprite.x, floorY - 30);
     }
     if (this.mascotBubble) {
-      this.mascotBubble.setPosition(this.mascotSprite.x, floorY - 46);
+      this.mascotBubble.setPosition(this.mascotSprite.x, floorY - 45);
       this.mascotBubbleTimerMs -= deltaMs;
       if (this.mascotBubbleTimerMs <= 0) {
         this.mascotBubble.destroy();
@@ -4548,22 +4727,29 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 定期巡遊其他已開挖樓層
+    // 定期於地面與已完工房間地板之間巡遊（絕不傳送至電梯井或空洞）
     this.mascotHopTimerMs -= deltaMs;
     if (this.mascotHopTimerMs <= 0) {
       this.mascotHopTimerMs = 11000 + this.rng() * 5000;
-      const floors = this.getExcavatedFloors();
-      if (floors.length > 1) {
-        const pickedFloor = floors[Math.floor(this.rng() * floors.length)] ?? this.mascotFloorTy;
-        if (pickedFloor !== this.mascotFloorTy) {
-          for (let tx = 1; tx < GAME_CONSTANTS.MAP_WIDTH - 1; tx += 1) {
-            if (this.mapSystem.canWalkOn(tx, pickedFloor)) {
-              const p = crossTileToWorld(tx, pickedFloor, this.mapOriginX, this.mapOriginY);
-              this.mascotFloorTy = pickedFloor;
-              this.mascotSprite.x = p.x;
-              break;
-            }
-          }
+      const centerTx = Math.floor(this.mapSystem.width / 2);
+      const destinations: Array<{ floorTy: number; x: number }> = [
+        {
+          floorTy: -1,
+          x: this.mapOriginX + Math.max(2, centerTx - 2) * tw + tw * 0.5,
+        },
+      ];
+      for (let i = 0; i < this.roomSystem.rooms.length; i += 1) {
+        const spot = this.findMascotRoomSpot(this.roomSystem.rooms[i]!);
+        if (spot) {
+          const p = crossTileToWorld(spot.tx, spot.ty, this.mapOriginX, this.mapOriginY);
+          destinations.push({ floorTy: spot.ty, x: p.x });
+        }
+      }
+      if (destinations.length > 1) {
+        const picked = destinations[Math.floor(this.rng() * destinations.length)];
+        if (picked && picked.floorTy !== this.mascotFloorTy) {
+          this.mascotFloorTy = picked.floorTy;
+          this.mascotSprite.x = picked.x;
         }
       }
     }
@@ -5022,9 +5208,6 @@ export class BaseScene extends Phaser.Scene {
     } catch {
       // 忽略瀏覽器儲存限制
     }
-    if (this.roomVisualLayer) {
-      this.rebuildRoomVisuals();
-    }
   }
 
   private isHangarOperational(): boolean {
@@ -5106,6 +5289,7 @@ export class BaseScene extends Phaser.Scene {
     }
     this.economySystem.spendFunds(cd.repairCost);
     delete this.giantRepairCooldowns[giantId];
+    this.rebuildRoomVisuals();
     audioSystem.playSfx('build');
     this.lastMessage = `🔧 已支付維修費 ${cd.repairCost.toLocaleString()} 萬，【${gName}】即時維修完成，可立即出擊！`;
     if (this.pendingDeployWave && this.scene.isActive('UIScene')) {
@@ -5356,6 +5540,33 @@ export class BaseScene extends Phaser.Scene {
       );
     }
 
+    // 2.5 收集未列入英雄小隊出戰名單嘅基地英雄狀態與去向（駐守／療傷／受訓／戰隊組／待命）
+    const trainingUnitIds = new Set(
+      this.lifeSystem.trainingQueue.map((t) => t.unitId)
+    );
+    const undeployedHeroes: Array<{ id: string; name: string; status: string }> = [];
+    for (const u of this.personnelSystem.getActiveRoster()) {
+      if (u.category !== 'hero') continue;
+      if (pushedHeroIds.has(u.id)) continue;
+      let status: string;
+      if (trainingUnitIds.has(u.id)) {
+        status = '訓練場受訓中';
+      } else if (u.hp <= 0) {
+        status = '重傷療養中';
+      } else if (sentaiSet.has(u.id)) {
+        status = '戰隊載具組待機';
+      } else if (u.assignedRoomId !== null) {
+        const rm = this.roomSystem.rooms.find((r) => r.id === u.assignedRoomId);
+        const rmName = rm ? ALL_ROOMS[rm.type].name : '地下設施';
+        status = `${rmName}駐守`;
+      } else if (!u.inSquad) {
+        status = '基地待命（未編入小隊）';
+      } else {
+        status = '基地休整待命';
+      }
+      undeployedHeroes.push({ id: u.id, name: u.name, status });
+    }
+
     return {
       faction: this.faction,
       waveLabel: wave.label,
@@ -5386,6 +5597,7 @@ export class BaseScene extends Phaser.Scene {
       initialSelection,
       difficulty: this.difficulty,
       medicalRecoverySummary: medicalStatus.summaryText,
+      undeployedHeroes,
     };
   }
 
@@ -5409,53 +5621,125 @@ export class BaseScene extends Phaser.Scene {
     if (!this.pendingDeployWave || this.inBattle || this.liveBattleActive) return;
     const { wave, squad } = this.pendingDeployWave;
     this.pendingDeployWave = null;
-    const hangarReady = this.isHangarOperational();
-    const requestedGiants = Array.isArray(selection.giantIds) ? [...selection.giantIds] : [];
-    const requestedHeroes = Array.isArray(selection.heroIds) ? [...selection.heroIds] : [];
+
+    const promptSnapshot = this.buildDeployPromptPayload(wave, squad);
+    const hangarReady = promptSnapshot.hangarReady;
+    const validGiantOptMap = new Map<string, DeployGiantOption>();
+    for (const g of promptSnapshot.giants) {
+      validGiantOptMap.set(g.id, g);
+    }
+    const validHeroIdSet = new Set<string>(promptSnapshot.heroes.map((h) => h.id));
+
+    const safeSelection: DeploySelection = selection ?? {
+      giantIds: [],
+      heroIds: [],
+      includeSentaiGroup: false,
+      includeSupportJet: false,
+    };
+    const requestedGiants = Array.isArray(safeSelection.giantIds) ? safeSelection.giantIds : [];
+    const requestedHeroes = Array.isArray(safeSelection.heroIds) ? safeSelection.heroIds : [];
+    const requestedSentai = Boolean(safeSelection.includeSentaiGroup);
+    const requestedJet = Boolean(safeSelection.includeSupportJet);
+
     let remFunds = Math.max(0, Math.floor(this.economySystem.state.funds));
     let remAmmo = Math.max(0, Math.floor(this.economySystem.state.ammo));
     let spentFunds = 0;
     let spentAmmo = 0;
+    let droppedCount = 0;
 
-    // 嚴格驗證格納庫、資源與地獄巨機冷卻門檻（避免繞過 UI 強行派巨機/載具）
+    // 1. 巨機：驗證型號有效、去重、格納庫、地獄維修冷卻與累計資源（不可用剔除且唔扣費）
     const validGiantIds: string[] = [];
-    if (hangarReady) {
-      for (const gid of requestedGiants) {
-        if (this.getGiantCooldown(gid) !== null) continue;
-        if (remFunds >= GIANT_SORTIE_FUNDS_COST && remAmmo >= GIANT_SORTIE_AMMO_COST) {
-          validGiantIds.push(gid);
-          remFunds -= GIANT_SORTIE_FUNDS_COST;
-          remAmmo -= GIANT_SORTIE_AMMO_COST;
-          spentFunds += GIANT_SORTIE_FUNDS_COST;
-          spentAmmo += GIANT_SORTIE_AMMO_COST;
-        }
+    const seenGiantIds = new Set<string>();
+    for (const rawId of requestedGiants) {
+      if (typeof rawId !== 'string' || seenGiantIds.has(rawId)) {
+        droppedCount += 1;
+        continue;
+      }
+      seenGiantIds.add(rawId);
+      const opt = validGiantOptMap.get(rawId);
+      if (
+        !opt ||
+        !hangarReady ||
+        opt.locked ||
+        this.getGiantCooldown(rawId) !== null ||
+        remFunds < GIANT_SORTIE_FUNDS_COST ||
+        remAmmo < GIANT_SORTIE_AMMO_COST
+      ) {
+        droppedCount += 1;
+        continue;
+      }
+      validGiantIds.push(rawId);
+      remFunds -= GIANT_SORTIE_FUNDS_COST;
+      remAmmo -= GIANT_SORTIE_AMMO_COST;
+      spentFunds += GIANT_SORTIE_FUNDS_COST;
+      spentAmmo += GIANT_SORTIE_AMMO_COST;
+    }
+
+    // 2. 英雄：驗證可用性並去重（不可用／重複 ID 剔除）
+    const validHeroIds: string[] = [];
+    const seenHeroIds = new Set<string>();
+    for (const rawId of requestedHeroes) {
+      if (typeof rawId !== 'string' || seenHeroIds.has(rawId)) {
+        droppedCount += 1;
+        continue;
+      }
+      seenHeroIds.add(rawId);
+      if (!validHeroIdSet.has(rawId)) {
+        droppedCount += 1;
+        continue;
+      }
+      validHeroIds.push(rawId);
+    }
+
+    // 3. 戰隊：驗證成員可用、格納庫就緒與累計資源
+    let validSentai = false;
+    if (requestedSentai) {
+      if (
+        hangarReady &&
+        promptSnapshot.sentaiGroup.available &&
+        !promptSnapshot.sentaiGroup.locked &&
+        remFunds >= SENTAI_SORTIE_FUNDS_COST &&
+        remAmmo >= SENTAI_SORTIE_AMMO_COST
+      ) {
+        validSentai = true;
+        remFunds -= SENTAI_SORTIE_FUNDS_COST;
+        remAmmo -= SENTAI_SORTIE_AMMO_COST;
+        spentFunds += SENTAI_SORTIE_FUNDS_COST;
+        spentAmmo += SENTAI_SORTIE_AMMO_COST;
+      } else {
+        droppedCount += 1;
       }
     }
-    let validSentai = false;
-    if (
-      hangarReady &&
-      Boolean(selection.includeSentaiGroup) &&
-      remFunds >= SENTAI_SORTIE_FUNDS_COST &&
-      remAmmo >= SENTAI_SORTIE_AMMO_COST
-    ) {
-      validSentai = true;
-      remFunds -= SENTAI_SORTIE_FUNDS_COST;
-      remAmmo -= SENTAI_SORTIE_AMMO_COST;
-      spentFunds += SENTAI_SORTIE_FUNDS_COST;
-      spentAmmo += SENTAI_SORTIE_AMMO_COST;
-    }
+
+    // 4. 支援戰機：驗證戰機可用、格納庫就緒與累計資源
     let validJet = false;
-    if (
-      hangarReady &&
-      Boolean(selection.includeSupportJet) &&
-      remFunds >= SUPPORT_JET_FUNDS_COST &&
-      remAmmo >= SUPPORT_JET_AMMO_COST
-    ) {
-      validJet = true;
-      remFunds -= SUPPORT_JET_FUNDS_COST;
-      remAmmo -= SUPPORT_JET_AMMO_COST;
-      spentFunds += SUPPORT_JET_FUNDS_COST;
-      spentAmmo += SUPPORT_JET_AMMO_COST;
+    if (requestedJet) {
+      if (
+        hangarReady &&
+        promptSnapshot.supportJet.available &&
+        !promptSnapshot.supportJet.locked &&
+        remFunds >= SUPPORT_JET_FUNDS_COST &&
+        remAmmo >= SUPPORT_JET_AMMO_COST
+      ) {
+        validJet = true;
+        remFunds -= SUPPORT_JET_FUNDS_COST;
+        remAmmo -= SUPPORT_JET_AMMO_COST;
+        spentFunds += SUPPORT_JET_FUNDS_COST;
+        spentAmmo += SUPPORT_JET_AMMO_COST;
+      } else {
+        droppedCount += 1;
+      }
+    }
+
+    // 全部所選單位均不可用：唔開戰、唔扣費並畀明確提示
+    const totalValidUnits =
+      validGiantIds.length + validHeroIds.length + (validSentai ? 1 : 0) + (validJet ? 1 : 0);
+    if (totalValidUnits === 0) {
+      audioSystem.playSfx('alert');
+      this.lastMessage =
+        '⚠ 出擊編成內所有單位均不可用（格納庫未就緒、冷卻中或資源不足），未扣費亦未開戰，請重新整備後按 [K] 出戰！';
+      this.emitHudState();
+      return;
     }
 
     if (spentFunds > 0) {
@@ -5467,12 +5751,16 @@ export class BaseScene extends Phaser.Scene {
 
     const clean: DeploySelection = {
       giantIds: validGiantIds,
-      heroIds: requestedHeroes,
+      heroIds: validHeroIds,
       includeSentaiGroup: validSentai,
       includeSupportJet: validJet,
     };
     this.saveDeploySelection(this.faction, clean);
     this.startLiveSurfaceWave(wave, squad, clean);
+    if (droppedCount > 0) {
+      this.lastMessage = `${this.lastMessage}（已剔除 ${droppedCount} 項不可用／重複單位，未扣費）`;
+      this.emitHudState();
+    }
   };
 
   private readonly onDeployCancel = (): void => {
@@ -6128,6 +6416,7 @@ export class BaseScene extends Phaser.Scene {
       dig: false,
       build: false,
       research: false,
+      factory: false,
       sortie: false,
     };
     if (!this.liveBattleActive && !this.inBattle) {
@@ -6424,6 +6713,63 @@ export class BaseScene extends Phaser.Scene {
     audioSystem.playSfx('click');
   };
 
+  private rallyUndergroundDefenders(withCameraFocus = true): number {
+    if (this.undergroundInvaderUnits.length === 0) return 0;
+    let leadInv = this.undergroundInvaderUnits[0]!;
+    for (let i = 1; i < this.undergroundInvaderUnits.length; i += 1) {
+      const cand = this.undergroundInvaderUnits[i]!;
+      if (cand.ty > leadInv.ty) leadInv = cand;
+    }
+
+    // 確保留守英雄增援已派出
+    this.spawnUndergroundHeroInterceptor();
+
+    // 動員全部存活保安／戰鬥人員即時轉往入侵樓層攔截
+    let ralliedCount = 0;
+    for (let i = 0; i < this.ambientStaff.length; i += 1) {
+      const ag = this.ambientStaff[i]!;
+      if (!ag.sprite.active || ag.hp <= 0) continue;
+      if (ag.behavior === 'engage' || ag.isTemporaryHero) {
+        ag.sprite.setVisible(true);
+        ag.shadow.setVisible(true);
+        ag.interceptTargetTy = leadInv.ty;
+        ag.patrolTargetTy = leadInv.ty;
+        ag.pauseMs = 0;
+        ag.reaction = 'engage';
+        ralliedCount += 1;
+      }
+    }
+
+    // 若駐守英雄 testUnit 在地底且可步行至目標格，立即趕赴攔截
+    if (
+      this.testUnit &&
+      this.testUnit.visible &&
+      this.mapSystem.canWalkOn(leadInv.tx, leadInv.ty)
+    ) {
+      this.moveUnitTo({ tx: leadInv.tx, ty: leadInv.ty });
+      ralliedCount += 1;
+    }
+
+    if (withCameraFocus) {
+      this.viewingSurface = false;
+      this.focusCameraSmooth(leadInv.x, leadInv.y - 20, 1.08, 'underground_invasion', 2600);
+      audioSystem.playSfx('special');
+      this.lastMessage = `🛡 一鍵地底防守啟動！已派 ${Math.max(1, ralliedCount)} 名保安與留守英雄馳援 B${leadInv.ty} 攔截敵軍！`;
+      this.emitHudState();
+    }
+    return ralliedCount;
+  }
+
+  private readonly onRallyUndergroundDefense = (): void => {
+    if (this.economySystem.state.bankrupt || this.inBattle) return;
+    if (this.undergroundInvaderUnits.length === 0) {
+      this.lastMessage = '目前地底沒有敵軍入侵，保安小隊維持正常巡邏。';
+      this.emitHudState();
+      return;
+    }
+    this.rallyUndergroundDefenders(true);
+  };
+
   private setupUiBridge(): void {
     this.game.events.on('hud:request', this.onHudRequest);
     this.game.events.on('tool:select', this.onToolSelect);
@@ -6495,6 +6841,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('patrol:cyclePreset', this.onCyclePatrolPreset);
     this.game.events.on('patrol:toggleFloor', this.onTogglePatrolFloor);
     this.game.events.on('camera:focusUndergroundInvasion', this.onFocusUndergroundInvasion);
+    this.game.events.on('defense:rallyUnderground', this.onRallyUndergroundDefense);
     this.game.events.on('replay:startSeed', this.onReplayStartSeed);
     this.game.events.on('replay:startRandomSeed', this.onReplayStartRandomSeed);
     this.game.events.on('replay:startDaily', this.onReplayStartDaily);
@@ -6576,6 +6923,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('patrol:cyclePreset', this.onCyclePatrolPreset);
     this.game.events.off('patrol:toggleFloor', this.onTogglePatrolFloor);
     this.game.events.off('camera:focusUndergroundInvasion', this.onFocusUndergroundInvasion);
+    this.game.events.off('defense:rallyUnderground', this.onRallyUndergroundDefense);
     this.game.events.off('replay:startSeed', this.onReplayStartSeed);
     this.game.events.off('replay:startRandomSeed', this.onReplayStartRandomSeed);
     this.game.events.off('replay:startDaily', this.onReplayStartDaily);
@@ -6772,36 +7120,36 @@ export class BaseScene extends Phaser.Scene {
 
         // 僅在「已開挖空間 ↔ 未開挖泥岩」交界畫上深暗凹槽陰影與細鋼邊，令基地從深色泥層跳出
         if (topTile && topTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
-          g.fillRect(x, y - 4, tw, 4);
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
-          g.fillRect(x, y - 1, tw, 2);
-          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
-          g.fillRect(x, y + 1, tw, 1);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+          g.fillRect(x, y - 3, tw, 3);
+          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+          g.fillRect(x, y, tw, 2);
+          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.3);
+          g.fillRect(x + 4, y + 2, tw - 8, 1);
         }
         if (bottomTile && bottomTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
-          g.fillRect(x, y + th, tw, 4);
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
-          g.fillRect(x, y + th - 1, tw, 2);
-          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
-          g.fillRect(x, y + th - 2, tw, 1);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+          g.fillRect(x, y + th, tw, 3);
+          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+          g.fillRect(x, y + th - 2, tw, 2);
+          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.3);
+          g.fillRect(x + 4, y + th - 3, tw - 8, 1);
         }
         if (leftTile && leftTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
-          g.fillRect(x - 4, y, 4, th);
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
-          g.fillRect(x - 1, y, 2, th);
-          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
-          g.fillRect(x + 1, y, 1, th);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+          g.fillRect(x - 3, y, 3, th);
+          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+          g.fillRect(x, y, 2, th);
+          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.28);
+          g.fillRect(x + 2, y + 4, 1, th - 8);
         }
         if (rightTile && rightTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.34);
-          g.fillRect(x + tw, y, 4, th);
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.78);
-          g.fillRect(x + tw - 1, y, 2, th);
-          g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.32);
-          g.fillRect(x + tw - 2, y, 1, th);
+          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+          g.fillRect(x + tw, y, 3, th);
+          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+          g.fillRect(x + tw - 2, y, 2, th);
+          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.28);
+          g.fillRect(x + tw - 3, y + 4, 1, th - 8);
         }
       }
     }
@@ -7009,20 +7357,22 @@ export class BaseScene extends Phaser.Scene {
     const ox = this.mapOriginX;
     const oy = this.mapOriginY;
 
+    // 優先使用純遠景山城剪影（bg-sky-mountain-city），避免前景出現農田／溫泉招牌／醫院建築令玩家誤以為預置設施；
+    // 缺圖時才 fallback 至日景全景或程式天空背景。
+    const hasCleanSkyline = this.textures.exists('bg-sky-mountain-city');
     const hasDaylightSky = this.textures.exists('bg-sky-daylight');
-    const hasLegacyBg = this.textures.exists('bg-sky-mountain-city');
-    const hasBgArt = hasDaylightSky || hasLegacyBg;
-    if (hasDaylightSky) {
+    const hasBgArt = hasCleanSkyline || hasDaylightSky;
+    if (hasCleanSkyline) {
       this.surfaceSkyTile = this.add
-        .tileSprite(ox, oy, totalW, surfH, 'bg-sky-daylight')
+        .tileSprite(ox, oy, totalW, surfH, 'bg-sky-mountain-city')
         .setOrigin(0, 0);
       this.surfaceBgLayer.add(this.surfaceSkyTile);
-    } else if (hasLegacyBg) {
-      const bgImg = this.add
-        .image(ox, oy, 'bg-sky-mountain-city')
+    } else if (hasDaylightSky) {
+      this.surfaceSkyTile = this.add
+        .tileSprite(ox, oy, totalW, surfH, 'bg-sky-daylight')
         .setOrigin(0, 0)
-        .setDisplaySize(totalW, surfH);
-      this.surfaceBgLayer.add(bgImg);
+        .setAlpha(0.55);
+      this.surfaceBgLayer.add(this.surfaceSkyTile);
     }
 
     const g = this.add.graphics();
@@ -7551,6 +7901,31 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
+    // 未建造任何地上設施時，於地面左側空地顯示自選建造提示（開局唔預置農田／溫泉／醫院）
+    if (this.getTotalSurfaceCount() === 0 && !this.liveBattleActive && !this.pendingSurfaceBuildType) {
+      const hintX = ox + (leftSlotStart + MAX_SURFACE_FACILITIES * 0.5) * tw;
+      const hintBadge = this.add
+        .text(hintX, groundY - 22, '🏗 地上空地：點上方【地上】自選位置建造農田／百貨／醫院', {
+          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: PALETTE.GOLD_BRIGHT,
+          backgroundColor: 'rgba(13, 14, 21, 0.78)',
+          padding: { x: 6, y: 3 },
+        })
+        .setOrigin(0.5, 1)
+        .setAlpha(0.9)
+        .setResolution(2)
+        .setInteractive({ useHandCursor: true });
+      hintBadge.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        pointer.event?.stopPropagation?.();
+        audioSystem.playSfx('click');
+        this.lastMessage = '💡 提示：點擊頂部【地上】分頁揀選農田／百貨／醫院／溫泉，再點擊地面空位即可建造！';
+        this.emitHudState();
+      });
+      this.surfaceObjectLayer.add(hintBadge);
+    }
+
     // 中央基地秘密入口（tx = centerTx-1..centerTx）
     const hasAiEntrance = this.textures.exists('surf-art-entrance');
     const entrance = hasAiEntrance
@@ -7683,34 +8058,8 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
-  /**
-   * 決定指定格納庫內應顯示邊部巨機型號（giant_g01 / giant_g02 / giant_g03 / giant_g04）；
-   * 若未有任何巨機可用（建造中、未整備亦未於出擊編成選定）則回傳 null（顯示空庫）。
-   */
-  private resolveHangarDisplayGiantId(
-    room: RoomInstance,
-    hangarIndex: number
-  ): string | null {
-    if (room.status === 'constructing') return null;
-
-    const validGiantIdSet = new Set<string>(GIANT_HERO_UNITS.map((g) => g.id));
-    const saved = this.loadSavedDeploySelection(this.faction);
-    const savedGiantIds = (saved?.giantIds ?? []).filter((id) => validGiantIdSet.has(id));
-
-    const aliveWeapons = this.giantWeaponSystem.getAliveUnits();
-    if (savedGiantIds.length === 0 && aliveWeapons.length === 0) {
-      return null;
-    }
-
-    if (savedGiantIds.length > 0) {
-      return savedGiantIds[hangarIndex] ?? null;
-    }
-
-    const roomWeapons = aliveWeapons.filter((u) => u.hangarRoomId === room.id);
-    const assigned = roomWeapons[0] ?? aliveWeapons[hangarIndex];
-    if (!assigned) return null;
-
-    switch (assigned.defId) {
+  private mapGiantWeaponDefToDisplayId(defId: string): string {
+    switch (defId) {
       case 'gw_robot_mk1':
         return 'giant_g01';
       case 'gw_fighter_hawk':
@@ -7719,10 +8068,40 @@ export class BaseScene extends Phaser.Scene {
       case 'gw_ship_radiant':
         return 'giant_g03';
       case 'gw_justice_titan':
+      case 'gw_evil_hydra':
         return 'giant_g04';
       default:
         return 'giant_g01';
     }
+  }
+
+  /**
+   * 決定指定格納庫內應顯示邊部可用停泊巨機型號（giant_g01 / giant_g02 / giant_g03 / giant_g04）：
+   * - 絕不讀取 localStorage／上次出擊編成（編成選擇不等於停泊）；
+   * - 只根據 giantWeaponSystem 實際停泊於此格納庫（hangarRoomId === room.id）嘅存活單位決定；
+   * - 新建格納庫未放機回傳 null（真空庫）；
+   * - 建造中、停電、損毀、維修冷卻中或大破待修時不顯示可用停泊機（回傳 null）。
+   */
+  private resolveHangarDisplayGiantId(
+    room: RoomInstance,
+    _hangarIndex: number
+  ): string | null {
+    if (room.status !== 'operational' || room.hp <= 0) return null;
+
+    const parkedWeapons = this.giantWeaponSystem
+      .getAliveUnits()
+      .filter((u) => u.hangarRoomId === room.id);
+    if (parkedWeapons.length === 0) return null;
+
+    for (const weapon of parkedWeapons) {
+      if (weapon.hp <= 1 && weapon.maxHp > 1) continue;
+      const displayId = this.mapGiantWeaponDefToDisplayId(weapon.defId);
+      if (this.getGiantCooldown(displayId) !== null) continue;
+      if (this.liveBattleActive && this.activeBattleGiants.has(displayId)) continue;
+      return displayId;
+    }
+
+    return null;
   }
 
   /**
@@ -7752,13 +8131,32 @@ export class BaseScene extends Phaser.Scene {
 
     if (parkedGiantId === null) {
       if (room.status !== 'constructing') {
+        const parkedWeapons = this.giantWeaponSystem
+          .getAliveUnits()
+          .filter((u) => u.hangarRoomId === room.id);
+        let statusText = '空庫';
+        let statusColor: string = PALETTE.SILVER_MIST;
+        if (room.status === 'unpowered') {
+          statusText = parkedWeapons.length > 0 ? '停電・停機' : '空庫・停電';
+          statusColor = PALETTE.CRIMSON_RED;
+        } else if (room.hp <= 0) {
+          statusText = '損毀停用';
+          statusColor = PALETTE.CRIMSON_RED;
+        } else if (parkedWeapons.length > 0) {
+          const anySortied = parkedWeapons.some((w) =>
+            this.liveBattleActive &&
+            this.activeBattleGiants.has(this.mapGiantWeaponDefToDisplayId(w.defId))
+          );
+          statusText = anySortied ? '出擊中' : '維修整備中';
+          statusColor = anySortied ? PALETTE.CYBER_CYAN : PALETTE.AMBER_ORANGE;
+        }
         const emptyLbl = this.add
-          .text(centerX, floorY - 6, '空庫', {
+          .text(centerX, floorY - 8, statusText, {
             fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
             fontSize: '8px',
-            color: PALETTE.SILVER_MIST,
-            backgroundColor: 'rgba(13, 14, 21, 0.45)',
-            padding: { x: 2, y: 0 },
+            color: statusColor,
+            backgroundColor: 'rgba(13, 14, 21, 0.72)',
+            padding: { x: 4, y: 2 },
           })
           .setOrigin(0.5, 1)
           .setResolution(2);
@@ -7839,8 +8237,9 @@ export class BaseScene extends Phaser.Scene {
       const shadowPress = this.add
         .ellipse(centerX, floorY + 0.5, shadowW * 0.62, 4.5, 0x000000, 0.62)
         .setOrigin(0.5, 0.5);
-      this.roomVisualLayer.add([shadowOuter, shadowCore, shadowPress]);
-      this.roomVisualLayer.add(mechImg);
+      const hangarUnitLayer = this.roomForegroundLayer ?? this.roomVisualLayer;
+      hangarUnitLayer.add([shadowOuter, shadowCore, shadowPress]);
+      hangarUnitLayer.add(mechImg);
 
       // 機體兩側維修人員（staff-variety-sheet 不存在或非 6x8 完整表則安全略過）
       const staffTex = this.textures.exists(STAFF_VARIETY_SHEET_KEY)
@@ -7870,7 +8269,7 @@ export class BaseScene extends Phaser.Scene {
         if (statusTint !== null) {
           leftEngineer.setTint(statusTint);
         }
-        this.roomVisualLayer.add([leftShadow, leftEngineer]);
+        hangarUnitLayer.add([leftShadow, leftEngineer]);
 
         // 右邊小型升降台／維修平台（機體小腿至膝頭高度）＋ janitor（frame 5*6=30，翻轉面向機體）
         const rightStaffX =
@@ -7951,7 +8350,7 @@ export class BaseScene extends Phaser.Scene {
         if (statusTint !== null) {
           rightJanitor.setTint(statusTint);
         }
-        this.roomVisualLayer.add([liftShadow, liftGfx, rightShadow, rightJanitor]);
+        hangarUnitLayer.add([liftShadow, liftGfx, rightShadow, rightJanitor]);
       }
 
       const codeTag = parkedGiantId.replace('giant_', '').toUpperCase();
@@ -7965,12 +8364,13 @@ export class BaseScene extends Phaser.Scene {
         })
         .setOrigin(1, 1)
         .setResolution(2);
-      this.roomVisualLayer.add(modelLbl);
+      hangarUnitLayer.add(modelLbl);
     }
   }
 
   private rebuildRoomVisuals(): void {
     this.roomVisualLayer.removeAll(true);
+    this.roomForegroundLayer?.removeAll(true);
 
     for (const trap of this.roomSystem.traps) {
       this.roomSystem.normalizeTrap(trap);
@@ -8168,9 +8568,11 @@ export class BaseScene extends Phaser.Scene {
             ov.setOrigin(0.5, 0.5);
             this.roomVisualLayer.add(ov);
           } else if (room.status === 'unpowered') {
-            const ov = this.add.image(pos.x, pos.y, 'room-unpowered');
-            ov.setOrigin(0.5, 0.5);
-            this.roomVisualLayer.add(ov);
+            if (room.type !== 'hangar') {
+              const ov = this.add.image(pos.x, pos.y, 'room-unpowered');
+              ov.setOrigin(0.5, 0.5);
+              this.roomVisualLayer.add(ov);
+            }
           } else if (room.hp < room.maxHp) {
             const ov = this.add.image(pos.x, pos.y, 'room-damaged');
             ov.setOrigin(0.5, 0.5);
@@ -8186,7 +8588,7 @@ export class BaseScene extends Phaser.Scene {
         this.mapOriginY
       );
 
-      let badge = ROOM_SHORT_LABEL[room.type];
+      let badge = ALL_ROOMS[room.type]?.name ?? ROOM_SHORT_LABEL[room.type];
       let color: string = PALETTE.SILVER_MIST;
       let isAlertState = false;
       if (room.status === 'constructing') {
@@ -8203,22 +8605,35 @@ export class BaseScene extends Phaser.Scene {
         isAlertState = true;
       }
 
-      // 厚塗／全圖房間改用低調左上微徽章，不壓蓋畫面主體；異常狀態才提高對比
+      // 厚塗／全圖房間改用低調左上微徽章，完整顯示房間全名不裁切；異常狀態仍貼緊房內安全區
       const roomTopY =
         this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + room.ty * GAME_CONSTANTS.CROSS_TILE_HEIGHT;
       const roomLeftX = this.mapOriginX + room.tx * GAME_CONSTANTS.CROSS_TILE_WIDTH;
-      const labelX = useFullRoomArt && !isAlertState ? roomLeftX + 4 : midPos.x;
-      const labelY = useFullRoomArt ? roomTopY + (isAlertState ? 6 : 3) : midPos.y;
+      const roomBoxW = room.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
+
+      // 格納庫停電紅 X 縮細置於右上角，避免四大塊巨型紅 X 遮蔽機庫與標籤
+      if (room.type === 'hangar' && room.status === 'unpowered') {
+        const smallX = this.add
+          .image(roomLeftX + roomBoxW - 15, roomTopY + 15, 'room-unpowered')
+          .setOrigin(0.5, 0.5)
+          .setScale(0.36)
+          .setAlpha(0.92);
+        this.roomVisualLayer.add(smallX);
+      }
+
+      const labelX = useFullRoomArt ? roomLeftX + 3 : midPos.x;
+      const labelY = useFullRoomArt ? roomTopY + 3 : midPos.y;
+      const labelFontSize = room.width <= 1 ? '8px' : '9px';
       const label = this.add
         .text(labelX, labelY, badge, {
-          fontFamily: 'monospace',
-          fontSize: useFullRoomArt ? '8px' : '9px',
+          fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+          fontSize: labelFontSize,
           color,
-          backgroundColor: isAlertState ? 'rgba(11, 16, 32, 0.78)' : 'rgba(11, 16, 32, 0.45)',
-          padding: { x: 2, y: 0 },
+          backgroundColor: isAlertState ? 'rgba(11, 16, 32, 0.86)' : 'rgba(11, 16, 32, 0.62)',
+          padding: { x: 3, y: 1 },
         })
-        .setOrigin(useFullRoomArt && !isAlertState ? 0 : 0.5, useFullRoomArt && !isAlertState ? 0 : 0.5)
-        .setAlpha(isAlertState ? 0.92 : useFullRoomArt ? 0.62 : 0.85)
+        .setOrigin(useFullRoomArt ? 0 : 0.5, useFullRoomArt ? 0 : 0.5)
+        .setAlpha(isAlertState ? 0.96 : useFullRoomArt ? 0.86 : 0.9)
         .setResolution(2);
       this.roomVisualLayer.add(label);
     }
@@ -8538,7 +8953,7 @@ export class BaseScene extends Phaser.Scene {
 
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
-    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
+    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
     let x = pos.x + ((seedIdx % 5) - 2) * 10;
     if (patrolLeader !== null) {
       const candidateX = patrolLeader.sprite.x - patrolLeader.dir * (patrolSlot * PATROL_FORMATION_SPACING_PX);
@@ -8584,6 +8999,16 @@ export class BaseScene extends Phaser.Scene {
             .setOrigin(0.5, 1)
             .setScale(VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_FALLBACK_SCALE)
             .setAlpha(1);
+    // 腳底 bottom-pad 補償：staff-variety-sheet（128x128）底部留白 4px＋1px 貼地壓痕，消除輕微懸空感
+    const footBottomPadPx =
+      visual.isVarietySheet && spriteTexKey === STAFF_VARIETY_SHEET_KEY
+        ? Math.round((4 * spr.scaleY + 1) * 10) / 10
+        : visual.isVarietySheet
+          ? 1
+          : visual.useLegacyAiSheet
+            ? Math.round((3 * spr.scaleY + 0.5) * 10) / 10
+            : 0;
+    spr.y = floorY + footBottomPadPx;
 
     if (this.anims.exists(walkAnimKey)) {
       spr.play(walkAnimKey);
@@ -8650,6 +9075,7 @@ export class BaseScene extends Phaser.Scene {
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
       baseShadowScale: shadow.scaleX,
+      footBottomPadPx,
       isSoldier: isSoldierStaffRole(roleKey, combatSpec.tier),
       workStyle: initialWorkStyle,
       lastRoomCheckTx: tx,
@@ -8889,13 +9315,17 @@ export class BaseScene extends Phaser.Scene {
     requestedCount?: number,
     source: 'breach' | 'event' = 'event'
   ): number {
+    const isEarlyChapter = this.missionId === 1 && this.wavesCleared <= 2;
+    const effectiveMaxActive = isEarlyChapter
+      ? Math.min(2, UNDERGROUND_INVASION_CONFIG.MAX_ACTIVE_INVADERS)
+      : UNDERGROUND_INVASION_CONFIG.MAX_ACTIVE_INVADERS;
     const capRemaining =
-      UNDERGROUND_INVASION_CONFIG.MAX_ACTIVE_INVADERS -
+      effectiveMaxActive -
       (this.undergroundInvaderUnits.length + this.pendingInvaderSpawns);
     if (capRemaining <= 0) return 0;
 
-    const minSz = UNDERGROUND_INVASION_CONFIG.MIN_SQUAD_SIZE;
-    const maxSz = UNDERGROUND_INVASION_CONFIG.MAX_SQUAD_SIZE;
+    const minSz = isEarlyChapter ? 1 : UNDERGROUND_INVASION_CONFIG.MIN_SQUAD_SIZE;
+    const maxSz = isEarlyChapter ? 2 : UNDERGROUND_INVASION_CONFIG.MAX_SQUAD_SIZE;
     const desired =
       requestedCount !== undefined
         ? Math.max(1, Math.min(maxSz, requestedCount))
@@ -8907,6 +9337,8 @@ export class BaseScene extends Phaser.Scene {
       this.undergroundInvasionActive = true;
       this.undergroundInvasionCaptured = 0;
       this.undergroundCommandAlarmed = false;
+      this.commandRoomOccupationMs = 0;
+      this.commandOccupationWarnSec = -1;
     }
 
     this.spawnSingleUndergroundInvader(this.undergroundInvaderUnits.length, source);
@@ -8915,7 +9347,7 @@ export class BaseScene extends Phaser.Scene {
       this.nextInvaderSpawnSource = source;
     }
     this.nextInvaderSpawnCooldownMs = UNDERGROUND_INVASION_CONFIG.STAGGER_SPAWN_MS;
-    this.spawnUndergroundHeroInterceptor();
+    this.rallyUndergroundDefenders(false);
 
     // 自動平滑移鏡至入侵樓層／地下入口（玩家隨時可手動接管）
     if (this.camAutoMode !== 'special_closeup') {
@@ -8930,8 +9362,8 @@ export class BaseScene extends Phaser.Scene {
     audioSystem.playSfx('alarm');
     this.invasionAlarmSfxTimerMs = 5500;
     this.triggerRedVignettePulse('major');
-    this.lastMessage = `🚨 敵軍突擊小隊（${count} 人）突破入口，正沿電梯與樓梯向地底推進！`;
-    this.game.events.emit('cutscene:show', '🚨 警報！敵軍突擊小隊突破入口入侵地底！');
+    this.lastMessage = `🚨 敵軍突擊小隊（${count} 人）潛入地底！保安與留守英雄已自動迎擊（可按 [I] 或上方警報列一鍵增援）！`;
+    this.game.events.emit('cutscene:show', '🚨 警報！敵軍突擊小隊潛入地底，保安與留守英雄立即迎擊！');
     this.emitHudState();
     return count;
   }
@@ -8967,7 +9399,7 @@ export class BaseScene extends Phaser.Scene {
     }
 
     const pos = crossTileToWorld(spawnTx, spawnTy, this.mapOriginX, this.mapOriginY);
-    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
+    const floorY = pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
     const heroTier = STAFF_COMBAT_TIERS.hero;
     const r1Frame = getR1HeroSheetFrame(reserveHero.id);
     const r1HeroTexKey = resolveR1HeroesSheetKey(this.textures);
@@ -8981,6 +9413,8 @@ export class BaseScene extends Phaser.Scene {
     const r2VFrame = getR2VillainSheetFrame(reserveHero.id);
     const hasR2VillainSheet =
       r2VFrame !== undefined && this.textures.exists(R2_VILLAINS_SHEET_KEY);
+    const hasH01Sheet =
+      this.textures.exists('hero-h01-action-sheet') && this.anims.exists('hero-h01-walk');
     const hasWolvSheet = this.textures.exists('wolverine-sheet');
     const hasGuardSheet = this.textures.exists('staff-guard-sheet');
 
@@ -9034,6 +9468,14 @@ export class BaseScene extends Phaser.Scene {
       if (this.anims.exists(walkAnimKey)) {
         spr.play(walkAnimKey);
       }
+    } else if (hasH01Sheet) {
+      spr = this.add
+        .sprite(pos.x, floorY, 'hero-h01-action-sheet', 0)
+        .setOrigin(0.5, 1)
+        .setDisplaySize(52, 52);
+      walkAnimKey = 'hero-h01-walk';
+      workAnimKey = 'hero-h01-walk';
+      isVarietySheet = true;
     } else if (hasWolvSheet) {
       spr = this.add
         .sprite(pos.x, floorY, 'wolverine-sheet', 0)
@@ -9098,6 +9540,7 @@ export class BaseScene extends Phaser.Scene {
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
       baseShadowScale: shadow.scaleX,
+      footBottomPadPx: isVarietySheet ? 1 : 0,
       isSoldier: true,
       workStyle: 'idle',
       lastRoomCheckTx: spawnTx,
@@ -9123,6 +9566,33 @@ export class BaseScene extends Phaser.Scene {
 
   private findUndergroundInvasionGoal(slotIdx: number): TileCoord {
     const centerTx = Math.floor(this.mapSystem.width / 2);
+    const isEarlyChapter = this.missionId === 1 && this.wavesCleared <= 2;
+
+    // 早期／分隊掩護目標：優先進攻外圍設施（保安室／動力室／工場／研究室／倉庫等），避免全體一湧直衝司令室
+    const outerRooms = this.roomSystem.rooms
+      .filter(
+        (r) =>
+          r.type !== 'command' &&
+          r.status !== 'constructing' &&
+          r.hp > 10 &&
+          r.ty >= 1 &&
+          r.ty <= 4
+      )
+      .sort((a, b) => {
+        const priA = a.type === 'security' ? 0 : 1;
+        const priB = b.type === 'security' ? 0 : 1;
+        if (priA !== priB) return priA - priB;
+        return a.ty - b.ty;
+      });
+    if (outerRooms.length > 0 && (isEarlyChapter || slotIdx > 0)) {
+      const pickedOuter = outerRooms[slotIdx % outerRooms.length]!;
+      const goalTy = pickedOuter.ty + pickedOuter.height - 1;
+      const goalTx = pickedOuter.tx + Math.floor(pickedOuter.width / 2);
+      if (this.mapSystem.canWalkOn(goalTx, goalTy)) {
+        return { tx: goalTx, ty: goalTy };
+      }
+    }
+
     const commandRoom = this.roomSystem.rooms.find(
       (r) => r.type === 'command' && r.status !== 'constructing'
     );
@@ -9485,7 +9955,64 @@ export class BaseScene extends Phaser.Scene {
         }
       }
     } else if (!this.liveBattleActive && !surfaceCombatOngoing) {
-      if (this.undergroundBreachDeferred && !this.undergroundBreachTriggered) {
+      if (this.undergroundPostVictoryWavePending) {
+        this.undergroundPostVictoryDelayMs = Math.max(
+          0,
+          this.undergroundPostVictoryDelayMs - delta
+        );
+        if (
+          !this.undergroundPostVictoryWarned &&
+          this.undergroundPostVictoryDelayMs <= 6000
+        ) {
+          this.undergroundPostVictoryWarned = true;
+          audioSystem.playSfx('alarm_warning');
+          this.lastMessage =
+            '⚠ 警戒：地面敵軍雖已擊退，但偵測到【新一波敵方滲透小隊】正從側翼逼近地下入口（約 6 秒後抵達，請準備按 [I] 迎擊）！';
+          this.game.events.emit('transition:waveWarning', {
+            title: '新一波威脅：敵方滲透小隊逼近！',
+            subtitle: '約 6 秒後潛入地底，屆時可按 [I] 一鍵派保安與留守英雄迎擊！',
+            level: 'warning',
+          });
+          this.emitHudState();
+        }
+        if (this.undergroundPostVictoryDelayMs > 0) {
+          return;
+        }
+        this.undergroundPostVictoryWavePending = false;
+        this.undergroundPostVictoryWarned = false;
+        if (this.undergroundBreachDeferred && !this.undergroundBreachTriggered) {
+          this.undergroundBreachDeferred = false;
+          this.undergroundBreachTriggered = true;
+          this.spawnUndergroundInvasionSquad(undefined, 'breach');
+          this.lastMessage =
+            '🚨 新一波地下滲透戰！另一波敵方特攻小隊潛入地底通道，警衛與留守英雄立即迎擊！';
+          this.game.events.emit('transition:waveWarning', {
+            title: '新一波敵軍潛入地底！',
+            subtitle: '地面戰後另一波滲透小隊突破外圍，警衛立即迎擊！',
+            level: 'critical',
+          });
+          this.emitHudState();
+        } else if (
+          this.undergroundReinforceDeferred &&
+          this.undergroundInvaderUnits.length === 0 &&
+          this.pendingInvaderSpawns === 0
+        ) {
+          this.undergroundReinforceDeferred = false;
+          this.undergroundReinforceTimerMs = UNDERGROUND_INVASION_CONFIG.REINFORCE_INTERVAL_MS;
+          this.spawnUndergroundInvasionSquad(
+            UNDERGROUND_INVASION_CONFIG.MIN_SQUAD_SIZE,
+            'breach'
+          );
+          this.lastMessage =
+            '🚨 新一波增援滲透！另一波敵方突擊隊潛入地底，警衛與留守英雄迎擊！';
+          this.game.events.emit('transition:waveWarning', {
+            title: '新一波敵方增援潛入地底！',
+            subtitle: '另一波滲透小隊突破外圍，警衛立即迎擊！',
+            level: 'critical',
+          });
+          this.emitHudState();
+        }
+      } else if (this.undergroundBreachDeferred && !this.undergroundBreachTriggered) {
         this.undergroundBreachDeferred = false;
         this.undergroundBreachTriggered = true;
         this.spawnUndergroundInvasionSquad(undefined, 'breach');
@@ -9540,6 +10067,7 @@ export class BaseScene extends Phaser.Scene {
       }
     }
     let trapVisualDirty = false;
+    let invaderHoldingCommandThisTick = false;
 
     for (let i = this.undergroundInvaderUnits.length - 1; i >= 0; i -= 1) {
       const inv = this.undergroundInvaderUnits[i]!;
@@ -9808,18 +10336,9 @@ export class BaseScene extends Phaser.Scene {
           this.spawnSparkBurst(inv.x, inv.y - 22, true);
           this.spawnPixelBurst(inv.tx, inv.ty, 'fx-boom', 4);
           this.rebuildRoomVisuals();
-          if (currentRoom.hp <= 0 && !this.economySystem.state.bankrupt) {
-            this.economySystem.state.bankrupt = true;
-            this.economySystem.state.bankruptReason =
-              '司令室遭敵軍占領，秘密基地淪陷！防衛作戰失敗。';
-            this.simulationPaused = true;
-            this.cleanupUndergroundInvasion();
-            audioSystem.playSfx('alarm_critical');
-            this.lastMessage = '✖ 司令室遭敵軍占領！秘密基地淪陷，作戰落敗！';
-            this.game.events.emit('cutscene:show', '✖ 司令室遭敵軍占領！秘密基地淪陷！');
-            this.emitHudState();
-            return;
-          }
+        }
+        if (currentRoom.hp <= 0) {
+          invaderHoldingCommandThisTick = true;
         }
         const ugView = this.cameras.main.worldView;
         const invOffscreen =
@@ -9939,6 +10458,38 @@ export class BaseScene extends Phaser.Scene {
       this.emitHudState();
     }
 
+    // 司令室占領讀秒制：司令室耐久歸零後仍須敵軍持續佔據 10 秒先判負，畀玩家反應按 [I] 救援
+    const COMMAND_OCCUPATION_DEFEAT_MS = 10000;
+    if (invaderHoldingCommandThisTick && !this.economySystem.state.bankrupt) {
+      this.commandRoomOccupationMs += delta;
+      const remainSec = Math.max(
+        0,
+        Math.ceil((COMMAND_OCCUPATION_DEFEAT_MS - this.commandRoomOccupationMs) / 1000)
+      );
+      if (this.commandRoomOccupationMs >= COMMAND_OCCUPATION_DEFEAT_MS) {
+        this.economySystem.state.bankrupt = true;
+        this.economySystem.state.bankruptReason =
+          '司令室遭敵軍持續占領，秘密基地淪陷！防衛作戰失敗。';
+        this.cleanupUndergroundInvasion();
+        this.enterDefeatPause();
+        audioSystem.playSfx('alarm_critical');
+        this.lastMessage = '✖ 司令室遭敵軍占領！秘密基地淪陷，作戰落敗！';
+        this.game.events.emit('cutscene:show', '✖ 司令室遭敵軍占領！秘密基地淪陷！');
+        this.emitHudState();
+        return;
+      }
+      if (remainSec !== this.commandOccupationWarnSec && (remainSec <= 5 || remainSec % 2 === 0)) {
+        this.commandOccupationWarnSec = remainSec;
+        this.lastMessage = `🚨 司令室正遭敵軍占領！剩餘 ${remainSec} 秒淪陷，立即按 [I] 一鍵派保安／英雄救援！`;
+        this.emitHudState();
+      }
+    } else if (this.commandRoomOccupationMs > 0) {
+      this.commandRoomOccupationMs = Math.max(0, this.commandRoomOccupationMs - delta * 1.5);
+      if (this.commandRoomOccupationMs === 0) {
+        this.commandOccupationWarnSec = -1;
+      }
+    }
+
     // 全數入侵者擊退／俘虜結算
     if (
       this.undergroundInvasionActive &&
@@ -9983,9 +10534,14 @@ export class BaseScene extends Phaser.Scene {
     this.undergroundBreachTriggered = false;
     this.undergroundBreachDeferred = false;
     this.undergroundReinforceDeferred = false;
+    this.undergroundPostVictoryWavePending = false;
+    this.undergroundPostVictoryDelayMs = 0;
+    this.undergroundPostVictoryWarned = false;
     this.undergroundBreachDelayMs = 0;
     this.undergroundReinforceTimerMs = 0;
     this.undergroundCommandAlarmed = false;
+    this.commandRoomOccupationMs = 0;
+    this.commandOccupationWarnSec = -1;
     this.pendingInvaderSpawns = 0;
     this.nextInvaderSpawnSource = 'event';
     this.nextInvaderSpawnCooldownMs = 0;
@@ -10159,7 +10715,7 @@ export class BaseScene extends Phaser.Scene {
       agent.sprite.setAlpha(1);
     }
     if (!inView) {
-      agent.sprite.y = floorY;
+      agent.sprite.y = floorY + agent.footBottomPadPx;
       agent.shadow.setPosition(agent.sprite.x, floorY + 1);
       return;
     }
@@ -10216,7 +10772,8 @@ export class BaseScene extends Phaser.Scene {
       agent.workStyle,
       effectiveSpeed,
       agent.isSoldier,
-      this.qualityProfile.ambientStaffFullVisuals
+      this.qualityProfile.ambientStaffFullVisuals,
+      agent.footBottomPadPx
     );
   }
 
@@ -10472,8 +11029,8 @@ export class BaseScene extends Phaser.Scene {
                 agent.ty = nextTy;
                 const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
                 const newFloorY =
-                  this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + (nextTy + 1) * th - 5;
-                agent.sprite.setPosition(linkX, newFloorY);
+                  this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + (nextTy + 1) * th - 4;
+                agent.sprite.setPosition(linkX, newFloorY + agent.footBottomPadPx);
                 agent.shadow.setPosition(linkX, newFloorY + 1);
                 this.applyStaffProceduralVisual(
                   agent,
@@ -10575,7 +11132,7 @@ export class BaseScene extends Phaser.Scene {
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const ox = this.mapOriginX;
-    const baseFloorY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th - 5;
+    const baseFloorY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th - 4;
     const moraleWorkSpeed = this.getMoraleEffect().workSpeedMult;
     const view = this.cameras.main.worldView;
     const viewLeft = view.x - 80;
@@ -10662,7 +11219,7 @@ export class BaseScene extends Phaser.Scene {
         if (agent.ty !== leader.ty) {
           agent.ty = leader.ty;
           const newFloorY = baseFloorY + agent.ty * th;
-          agent.sprite.setPosition(leader.sprite.x, newFloorY);
+          agent.sprite.setPosition(leader.sprite.x, newFloorY + agent.footBottomPadPx);
           agent.shadow.setPosition(leader.sprite.x, newFloorY + 1);
           agent.dir = leader.dir;
           this.refreshAgentWorkStyle(agent, Math.floor((leader.sprite.x - ox) / tw), agent.ty);
@@ -10753,7 +11310,7 @@ export class BaseScene extends Phaser.Scene {
                 if (this.mapSystem.canWalkOn(linkTx, nextTy)) {
                   agent.ty = nextTy;
                   const newFloorY = baseFloorY + nextTy * th;
-                  agent.sprite.setPosition(linkX, newFloorY);
+                  agent.sprite.setPosition(linkX, newFloorY + agent.footBottomPadPx);
                   agent.shadow.setPosition(linkX, newFloorY + 1);
                   agent.pauseMs = 240;
                   continue;
@@ -10805,7 +11362,7 @@ export class BaseScene extends Phaser.Scene {
             agent.ty = targetTy;
             const newX = ox + currTx * tw + tw * 0.5;
             const newFloorY = baseFloorY + targetTy * th;
-            agent.sprite.setPosition(newX, newFloorY);
+            agent.sprite.setPosition(newX, newFloorY + agent.footBottomPadPx);
             agent.shadow.setPosition(newX, newFloorY + 1);
             agent.pauseMs = 350;
             continue;
@@ -10845,9 +11402,15 @@ export class BaseScene extends Phaser.Scene {
       this.mapOriginX,
       this.mapOriginY
     );
-    const useWolvSheet = this.textures.exists('wolverine-sheet');
-    const useWolv = useWolvSheet || this.textures.exists('sprite-wolverine-art');
-    const floorY = startPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
+    // 優先使用原創爪系英雄素材 hero-h01-action-sheet（鋼爪浪人・狼牙），保留舊素材作 fallback
+    const useH01Sheet =
+      this.textures.exists('hero-h01-action-sheet') && this.anims.exists('hero-h01-walk');
+    const r1HeroTexKey = resolveR1HeroesSheetKey(this.textures);
+    const useR1Static = !useH01Sheet && this.textures.exists(r1HeroTexKey);
+    const useWolvSheet = !useH01Sheet && !useR1Static && this.textures.exists('wolverine-sheet');
+    const useWolv =
+      !useH01Sheet && !useR1Static && (useWolvSheet || this.textures.exists('sprite-wolverine-art'));
+    const floorY = startPos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4;
     this.wolverineBaseY = floorY;
     this.wolverineIdleMs = 0;
 
@@ -10859,11 +11422,22 @@ export class BaseScene extends Phaser.Scene {
     this.testUnit = this.add.sprite(
       startPos.x,
       floorY,
-      useWolvSheet ? 'wolverine-sheet' : useWolv ? 'sprite-wolverine-art' : 'unit-test-0'
+      useH01Sheet
+        ? 'hero-h01-action-sheet'
+        : useR1Static
+          ? r1HeroTexKey
+          : useWolvSheet
+            ? 'wolverine-sheet'
+            : useWolv
+              ? 'sprite-wolverine-art'
+              : 'unit-test-0',
+      0
     );
     this.testUnit.setOrigin(0.5, 1);
     this.testUnit.setDepth(this.testUnit.y + 5000);
-    if (useWolv) {
+    if (useH01Sheet || useR1Static) {
+      this.testUnit.setDisplaySize(54, 54);
+    } else if (useWolv) {
       this.testUnit.setDisplaySize(50, 50);
       if (useWolvSheet) this.testUnit.play('wolv-idle');
     } else {
@@ -10872,24 +11446,58 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 金剛狼生動動態：4 格動作表（待機呼吸、貼地形態奔跑、進攻揮爪、交叉爪防守）＋平滑轉身與插值
+   * 基地巡邏英雄生動動態（優先原創鋼爪浪人 hero-h01-action-sheet，保留 wolverine-sheet fallback）
    */
   private updateWolverineLife(delta: number): void {
-    const hasSheet = this.textures.exists('wolverine-sheet');
-    if (!this.testUnit || (!hasSheet && !this.textures.exists('sprite-wolverine-art'))) return;
+    const texKey = this.testUnit?.texture?.key ?? '';
+    const isH01Sheet =
+      texKey === 'hero-h01-action-sheet' && this.anims.exists('hero-h01-walk');
+    const isR1Static =
+      texKey === resolveR1HeroesSheetKey(this.textures) || texKey === 'roster-r1-heroes-sheet';
+    const hasWolvSheet = texKey === 'wolverine-sheet';
+    if (
+      !this.testUnit ||
+      (!isH01Sheet && !isR1Static && !hasWolvSheet && texKey !== 'sprite-wolverine-art')
+    ) {
+      return;
+    }
     const clampedDelta = delta > 50 ? 50 : delta < 0 ? 0 : delta;
     const dt = clampedDelta * 0.001;
     this.wolverineAnimClock += dt;
-    const baseScale = 50 / 64;
+    const targetDisplaySize = isH01Sheet || isR1Static ? 54 : 50;
+    const frameW = Math.max(1, this.testUnit.frame?.width ?? 64);
+    const baseScale = targetDisplaySize / frameW;
     const curAnim = this.testUnit.anims.currentAnim?.key;
     const playingAction =
-      this.testUnit.anims.isPlaying && (curAnim === 'wolv-attack' || curAnim === 'wolv-guard');
+      this.testUnit.anims.isPlaying &&
+      (curAnim === 'hero-h01-attack-claw' ||
+        curAnim === 'hero-h01-block' ||
+        curAnim === 'wolv-attack' ||
+        curAnim === 'wolv-guard');
+
+    const playRun = (): void => {
+      if (isH01Sheet) {
+        if (curAnim !== 'hero-h01-walk' || !this.testUnit.anims.isPlaying) {
+          this.testUnit.play('hero-h01-walk', true);
+        }
+      } else if (hasWolvSheet && curAnim !== 'wolv-run') {
+        this.testUnit.play('wolv-run');
+      }
+    };
+    const playIdle = (): void => {
+      if (isH01Sheet) {
+        if (this.testUnit.anims.isPlaying) this.testUnit.stop();
+        if (Number(this.testUnit.frame.name) !== 0) this.testUnit.setFrame(0);
+      } else if (hasWolvSheet && curAnim !== 'wolv-idle') {
+        this.testUnit.play('wolv-idle');
+      }
+    };
 
     let isRunning = false;
     let desiredDir: 1 | -1 = this.wolverineDesiredFlipX ? -1 : 1;
 
     if (this.moveTween && this.moveTween.isPlaying()) {
-      if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
+      playRun();
       isRunning = true;
       desiredDir = this.testUnit.flipX ? -1 : 1;
       this.wolverineDustAccum += clampedDelta;
@@ -10925,7 +11533,7 @@ export class BaseScene extends Phaser.Scene {
             const nextX = this.testUnit.x + dir * heroTier.moveSpeed * dt;
             const lookAheadTx = Math.floor((nextX + dir * 16 - this.mapOriginX) / tw);
             if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
-              if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
+              playRun();
               this.testUnit.x = nextX;
               this.unitTile.tx = Math.floor((nextX - this.mapOriginX) / tw);
               isRunning = true;
@@ -10956,13 +11564,13 @@ export class BaseScene extends Phaser.Scene {
         if (this.wolverineIdleMs > 4500) {
           if (this.wolverinePatrolPauseMs > 0) {
             this.wolverinePatrolPauseMs -= clampedDelta;
-            if (hasSheet && curAnim !== 'wolv-idle') this.testUnit.play('wolv-idle');
+            playIdle();
           } else {
             const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
             const nextX = this.testUnit.x + this.wolverinePatrolDir * 46 * dt;
             const lookAheadTx = Math.floor((nextX + this.wolverinePatrolDir * 18 - this.mapOriginX) / tw);
             if (this.mapSystem.canWalkOn(lookAheadTx, this.unitTile.ty)) {
-              if (hasSheet && curAnim !== 'wolv-run') this.testUnit.play('wolv-run');
+              playRun();
               this.testUnit.x = nextX;
               desiredDir = this.wolverinePatrolDir;
               isRunning = true;
@@ -10979,8 +11587,8 @@ export class BaseScene extends Phaser.Scene {
               this.wolverinePatrolPauseMs = 900 + this.rng() * 800;
             }
           }
-        } else if (hasSheet && curAnim !== 'wolv-idle') {
-          this.testUnit.play('wolv-idle');
+        } else {
+          playIdle();
         }
       }
     }
@@ -11081,7 +11689,10 @@ export class BaseScene extends Phaser.Scene {
 
   private triggerWolverineSlash(): void {
     if (!this.testUnit) return;
-    if (this.textures.exists('wolverine-sheet')) {
+    const isH01 = this.testUnit.texture.key === 'hero-h01-action-sheet';
+    if (isH01 && this.anims.exists('hero-h01-attack-claw')) {
+      this.testUnit.play('hero-h01-attack-claw');
+    } else if (this.testUnit.texture.key === 'wolverine-sheet' && this.anims.exists('wolv-attack')) {
       this.testUnit.play('wolv-attack');
     }
     const facing = this.testUnit.flipX ? -1 : 1;
@@ -11100,7 +11711,8 @@ export class BaseScene extends Phaser.Scene {
       PALETTE_HEX.CYBER_CYAN,
       false
     );
-    const pulseBase = 50 / 64;
+    const frameW = Math.max(1, this.testUnit.frame?.width ?? 64);
+    const pulseBase = (isH01 ? 54 : 50) / frameW;
     this.tweens.add({
       targets: this.testUnit,
       scaleX: pulseBase * 1.12,
@@ -11121,7 +11733,7 @@ export class BaseScene extends Phaser.Scene {
     });
 
     const snikt = this.add
-      .text(this.testUnit.x, this.wolverineBaseY - 54, 'SNIKT!', {
+      .text(this.testUnit.x, this.wolverineBaseY - 54, 'SLASH!', {
         fontFamily: 'monospace',
         fontSize: '10px',
         color: PALETTE.GOLD_BRIGHT,
@@ -11141,11 +11753,19 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 金剛狼防守格擋姿態演出（按 Z 鍵或巡邏戰備時觸發）
+   * 英雄防守格擋姿態演出（按 Z 鍵或巡邏戰備時觸發）
    */
   private triggerWolverineGuard(): void {
     if (!this.testUnit) return;
-    if (this.textures.exists('wolverine-sheet')) {
+    if (
+      this.testUnit.texture.key === 'hero-h01-action-sheet' &&
+      this.anims.exists('hero-h01-block')
+    ) {
+      this.testUnit.play('hero-h01-block');
+    } else if (
+      this.testUnit.texture.key === 'wolverine-sheet' &&
+      this.anims.exists('wolv-guard')
+    ) {
       this.testUnit.play('wolv-guard');
     }
     const gx = this.testUnit.x;
@@ -11202,21 +11822,28 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private clampCameraTarget(): void {
+    const cam = this.cameras.main;
     const totalW = this.mapSystem.width * GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const totalH =
       GAME_CONSTANTS.SURFACE_STRIP_HEIGHT +
       this.mapSystem.height * GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     this.camTargetZoom = Phaser.Math.Clamp(this.camTargetZoom, 0.38, 2.0);
-    this.camTargetCenterX = Phaser.Math.Clamp(
-      this.camTargetCenterX,
-      this.mapOriginX - 160,
-      this.mapOriginX + totalW + 160
-    );
-    this.camTargetCenterY = Phaser.Math.Clamp(
-      this.camTargetCenterY,
-      this.mapOriginY - 80,
-      this.mapOriginY + totalH + 120
-    );
+    const halfViewW = (cam.width * 0.5) / this.camTargetZoom;
+    const halfViewH = (cam.height * 0.5) / this.camTargetZoom;
+    const minCenterX = this.mapOriginX + halfViewW - 32;
+    const maxCenterX = this.mapOriginX + totalW - halfViewW + 32;
+    if (minCenterX >= maxCenterX) {
+      this.camTargetCenterX = this.mapOriginX + totalW * 0.5;
+    } else {
+      this.camTargetCenterX = Phaser.Math.Clamp(this.camTargetCenterX, minCenterX, maxCenterX);
+    }
+    const minCenterY = this.mapOriginY + halfViewH - 40;
+    const maxCenterY = this.mapOriginY + totalH - halfViewH + 40;
+    if (minCenterY >= maxCenterY) {
+      this.camTargetCenterY = this.mapOriginY + totalH * 0.5;
+    } else {
+      this.camTargetCenterY = Phaser.Math.Clamp(this.camTargetCenterY, minCenterY, maxCenterY);
+    }
   }
 
   private cancelCameraAutoFocus(): void {
@@ -11592,6 +12219,19 @@ export class BaseScene extends Phaser.Scene {
         return '【研究室】建造／接電中（按 +1日 加速），完工即入「研產」研發！';
       }
     }
+    if (step === 'factory') {
+      const hasFactory = this.roomSystem.rooms.some((r) => r.type === 'factory');
+      const hasPoweredFactory = this.roomSystem.rooms.some(
+        (r) => r.type === 'factory' && r.status === 'operational'
+      );
+      if (!hasFactory) {
+        return '開右上「建造」喺動力室旁起【工場】，之後先可以產彈！';
+      }
+      if (!hasPoweredFactory) {
+        return '【工場】建造／接電中（按 +1日 加速），完工即入「研產→專項生產」產彈！';
+      }
+      return '工場已通電！入「研產→專項生產」點擊【機關砲彈】啟動產彈！';
+    }
     return getOnboardingStepSpec(step).prompt;
   }
 
@@ -11611,14 +12251,18 @@ export class BaseScene extends Phaser.Scene {
     ) {
       this.onboardingSteps.research = true;
     }
+    if (this.productionSystem.queue.length > 0) {
+      this.onboardingSteps.factory = true;
+    }
 
     const nextStep = this.getCurrentOnboardingStep();
     if (nextStep !== null) {
       const stepIdx = ONBOARDING_STEP_ORDER.indexOf(nextStep) + 1;
+      const totalSteps = ONBOARDING_STEP_ORDER.length;
       const spec = getOnboardingStepSpec(nextStep);
-      this.lastMessage = `📘 新手引導 (${stepIdx}/4) ${spec.shortTitle}：${this.getOnboardingPrompt(nextStep)}`;
+      this.lastMessage = `📘 新手引導 (${stepIdx}/${totalSteps}) ${spec.shortTitle}：${this.getOnboardingPrompt(nextStep)}`;
       this.game.events.emit('cutscene:show', {
-        header: `■ 新手引導 (${stepIdx}/4) ${spec.shortTitle}`,
+        header: `■ 新手引導 (${stepIdx}/${totalSteps}) ${spec.shortTitle}`,
         lines: [spec.commsLine],
         durationMs: 2600,
       });
@@ -11790,8 +12434,8 @@ export class BaseScene extends Phaser.Scene {
       0
     );
 
-    // 1. 先鋒小怪 1 名
-    const scoutX = ox + (centerTx + 8.6) * tw;
+    // 1. 先鋒小怪 1 名（縮短接戰距離並加快進場移速，令第一波快速交火）
+    const scoutX = ox + (centerTx + 5.6) * tw;
     const scoutShadow = this.add
       .image(scoutX, groundY + 1, 'unit-shadow')
       .setOrigin(0.5, 0.5)
@@ -11830,8 +12474,8 @@ export class BaseScene extends Phaser.Scene {
       shield: 0,
       maxShield: 0,
       atk: 12,
-      speed: 40,
-      fireCooldownMs: 1150,
+      speed: 58,
+      fireCooldownMs: 950,
       rangePx: 145,
       motion: createProceduralMotionState(scoutSpr, scoutShadow, {
         isGiant: false,
@@ -11851,7 +12495,7 @@ export class BaseScene extends Phaser.Scene {
 
     // 2. 教學早期斥候分隊（保留教學斥候遭遇戰，但開局唔出巨型怪獸/巨機，等玩家先用英雄/士兵迎擊）
     const spec = EARLY_ONBOARDING_MONSTER;
-    const scout2X = ox + (centerTx + 9.8) * tw;
+    const scout2X = ox + (centerTx + 6.5) * tw;
     const scout2Shadow = this.add
       .image(scout2X, groundY + 1, 'unit-shadow')
       .setOrigin(0.5, 0.5)
@@ -11890,8 +12534,8 @@ export class BaseScene extends Phaser.Scene {
       shield: 0,
       maxShield: 0,
       atk: Math.min(16, spec.atk),
-      speed: 38,
-      fireCooldownMs: 1200,
+      speed: 54,
+      fireCooldownMs: 1000,
       rangePx: 155,
       motion: createProceduralMotionState(scout2Spr, scout2Shadow, {
         isGiant: false,
@@ -12135,7 +12779,7 @@ export class BaseScene extends Phaser.Scene {
 
   /**
    * M2（Phase C1）地面帶即時攻防戰：
-   * 敵軍列隊步入地面、地上砲台實彈自動開火、金剛狼與英雄小隊由中央基地裝甲入口步出迎擊！
+   * 敵軍列隊步入地面、地上砲台實彈自動開火、鋼爪俠與英雄小隊由中央基地裝甲入口步出迎擊！
    */
   private startLiveSurfaceWave(
     wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>,
@@ -12279,7 +12923,7 @@ export class BaseScene extends Phaser.Scene {
     const trooperDisplayW = Math.round((144 / 112) * trooperDisplayH);
     wave.enemies.forEach((e, idx) => {
       const isGiant = e.size === 'giant';
-      const spawnX = ox + (centerTx + 9.5 + idx * 0.9) * tw;
+      const spawnX = ox + (centerTx + (isFirstWaveRamp ? 4.6 : 6.8) + idx * 0.55) * tw;
       const shadow = this.add
         .image(spawnX, groundY + 1, 'unit-shadow')
         .setOrigin(0.5, 0.5)
@@ -12325,7 +12969,7 @@ export class BaseScene extends Phaser.Scene {
         Math.round(e.atk * (atkScale + eHeroTech.gunAtkPct * 0.5)) + eHeroTech.atkFlat
       );
       const unitSpeed = Math.round(
-        (isGiant ? 28 : 42) * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)
+        (isGiant ? 40 : 56) * effectiveSpeedMult * (1 + eHeroTech.moveSpeedPct)
       );
       const unitFireCd = Math.round(
         ((isFirstWaveRamp ? 1150 : 900) + idx * 320) * effectiveFireCdMult
@@ -12871,6 +13515,9 @@ export class BaseScene extends Phaser.Scene {
     this.assignEnemyTacticsForCurrentWave();
     this.playSurfaceDisguiseTransform(true);
     this.spawnSurfacePlayerForces(squad, entranceX, groundY, selection);
+    if (this.activeBattleGiants.size > 0) {
+      this.rebuildRoomVisuals();
+    }
 
     // 鏡頭平滑移至戰場：若有巨大兵器／怪獸參戰則自動取景框住雙方巨人，玩家輸入隨時接管
     if (this.liveHeroMech !== null || this.hasGiantEnemy()) {
@@ -13134,7 +13781,7 @@ export class BaseScene extends Phaser.Scene {
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const ox = this.mapOriginX;
 
-    // 修正分身 bug：金剛狼同派出去迎戰嘅警衛離開地底基地，戰鬥結束先返入基地！
+    // 修正分身 bug：鋼爪俠同派出去迎戰嘅警衛離開地底基地，戰鬥結束先返入基地！
     if (this.testUnit) this.testUnit.setVisible(false);
     if (this.wolverineShadow) this.wolverineShadow.setVisible(false);
     let hiddenGuards = 0;
@@ -13584,7 +14231,7 @@ export class BaseScene extends Phaser.Scene {
         sprite: spr,
         shadow,
         id: u.id,
-        name: vehicleSpec !== undefined ? `${vehicleSpec.vehicleName}(${u.name})` : isWolv ? '金剛狼' : u.name,
+        name: vehicleSpec !== undefined ? `${vehicleSpec.vehicleName}(${u.name})` : isWolv ? '鋼爪俠' : u.name,
         isWolverine: isWolv,
         isR1Hero: isR1Hero || isCustomHero,
         heroActionSpec: resolvedHeroActionSpec,
@@ -16965,6 +17612,9 @@ export class BaseScene extends Phaser.Scene {
    * 批22：依難度為本波敵軍分配戰術分工（輕鬆全 normal／普通少量分工／地獄全員分工）並建立頭頂簡短標籤
    */
   private assignEnemyTacticsForCurrentWave(): void {
+    const isChapter1FirstWave =
+      (this.missionId === 1 && this.wavesCleared === 0 && !this.liveWaveIsMidBoss) ||
+      this.liveWaveIsEarlyMonster;
     for (let i = 0; i < this.liveEnemies.length; i += 1) {
       const e = this.liveEnemies[i]!;
       if (e.combatUid === undefined) {
@@ -16973,7 +17623,9 @@ export class BaseScene extends Phaser.Scene {
       }
       if (e.tacticState) continue;
       const isStationary = Boolean(e.isOutpost || e.isTurretDefender || e.isEnemyFacility);
-      const role = assignTacticalRole(this.difficulty, i, e.isGiant, isStationary);
+      const role = isChapter1FirstWave
+        ? 'normal'
+        : assignTacticalRole(this.difficulty, i, e.isGiant, isStationary);
       e.tacticState = createEnemyTacticState(role);
 
       if (role !== 'normal') {
@@ -17752,12 +18404,13 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 地底入侵步兵血條與受傷基地人員血條（含陣營腳下輪廓環）
+    // 地底入侵步兵血條與受傷基地人員血條（含陣營腳下輪廓環＋頭頂醒目紅警定位箭頭）
     if (this.undergroundInvaderUnits.length > 0) {
+      const markerBob = Math.sin(this.simTimeMs * 0.012) * 3;
       for (const inv of this.undergroundInvaderUnits) {
         if (!inv.sprite.active || inv.hp <= 0) continue;
-        this.battleHpGraphics.lineStyle(1.5, PALETTE_HEX.CRIMSON_RED, 0.55);
-        this.battleHpGraphics.strokeEllipse(inv.sprite.x, inv.sprite.y + 1, 26, 8);
+        this.battleHpGraphics.lineStyle(2, PALETTE_HEX.CRIMSON_RED, 0.85);
+        this.battleHpGraphics.strokeEllipse(inv.sprite.x, inv.sprite.y + 1, 28, 9);
         const w = 26;
         const h = 4;
         const ratio = inv.maxHp > 0 ? inv.hp / inv.maxHp : 0;
@@ -17770,6 +18423,13 @@ export class BaseScene extends Phaser.Scene {
           ratio,
           color
         );
+        // 入侵者位置醒目定位箭頭（紅底金邊倒三角）
+        const tipY = Math.round(inv.sprite.y - 56 + markerBob);
+        const cx = Math.round(inv.sprite.x);
+        this.battleHpGraphics.fillStyle(PALETTE_HEX.CRIMSON_RED, 0.96);
+        this.battleHpGraphics.fillTriangle(cx - 6, tipY - 9, cx + 6, tipY - 9, cx, tipY);
+        this.battleHpGraphics.lineStyle(1, PALETTE_HEX.GOLD_BRIGHT, 0.95);
+        this.battleHpGraphics.strokeTriangle(cx - 6, tipY - 9, cx + 6, tipY - 9, cx, tipY);
       }
       for (const st of this.ambientStaff) {
         if (!st.sprite.active || !st.sprite.visible || st.hp <= 0) continue;
@@ -19001,7 +19661,17 @@ export class BaseScene extends Phaser.Scene {
           }
         }
       }
-      const target = this.liveEnemies[0];
+      let target: BaseScene['liveEnemies'][number] | undefined;
+      let nearestMechEnemyDist = Infinity;
+      for (let ei = 0; ei < this.liveEnemies.length; ei += 1) {
+        const cand = this.liveEnemies[ei];
+        if (!cand || cand.hp <= 0 || !cand.sprite.active) continue;
+        const d = Math.abs(cand.sprite.x - m.sprite.x);
+        if (d < nearestMechEnemyDist) {
+          nearestMechEnemyDist = d;
+          target = cand;
+        }
+      }
       let mechMoving = false;
       let mechDir: 1 | -1 = m.sprite.flipX ? -1 : 1;
       if (target && m.freezeMs <= 0) {
@@ -19409,7 +20079,17 @@ export class BaseScene extends Phaser.Scene {
       if (def.energy < 100) {
         def.energy = Math.min(100, def.energy + 6.5 * dt);
       }
-      const target = this.liveEnemies[0];
+      let target: BaseScene['liveEnemies'][number] | undefined;
+      let nearestDefEnemyDist = Infinity;
+      for (let ei = 0; ei < this.liveEnemies.length; ei += 1) {
+        const cand = this.liveEnemies[ei];
+        if (!cand || cand.hp <= 0 || !cand.sprite.active) continue;
+        const d = Math.abs(cand.sprite.x - def.sprite.x);
+        if (d < nearestDefEnemyDist) {
+          nearestDefEnemyDist = d;
+          target = cand;
+        }
+      }
       let defMoving = false;
       let defDir: 1 | -1 = def.motion.defaultFacesLeft
         ? def.sprite.flipX
@@ -19486,7 +20166,8 @@ export class BaseScene extends Phaser.Scene {
             );
       if (Math.abs(dist) > stopDist && !isProceduralAttackLocked(def.motion)) {
         defMoving = true;
-        def.sprite.x += defDir * def.speed * defSlowMult * weatherMoveMult * dt;
+        const engageSpeed = Math.max(def.speed, def.isMelee ? 92 : 80);
+        def.sprite.x += defDir * engageSpeed * defSlowMult * weatherMoveMult * dt;
         def.shadow.setPosition(def.sprite.x, groundY + 1);
       } else if (Math.abs(dist) <= stopDist) {
         if (
@@ -19879,6 +20560,25 @@ export class BaseScene extends Phaser.Scene {
             turnMoveMult *
             weatherMoveMult *
             dt;
+        } else if (!tacticalDecision.canFire || absDist > enemy.rangePx * 0.85) {
+          // 防止敵軍喺射程邊緣企定唔郁：未入有效射程即主動壓上接戰
+          enemyMoving = true;
+          const turnMoveMult = enemy.isGiant && enemy.motion.turnTimerMs > 0 ? 0.2 : 1;
+          enemy.sprite.x +=
+            enemyDir *
+            enemy.speed *
+            enemySlowMult *
+            turnMoveMult *
+            weatherMoveMult *
+            dt;
+        }
+        // 限制非固定敵軍於地面戰場邊界內，避免後撤出界導致無法接戰
+        const minEnemyX = ox + tw;
+        const maxEnemyX = ox + (this.mapSystem.width - 1.5) * tw;
+        if (enemy.sprite.x < minEnemyX) {
+          enemy.sprite.x = minEnemyX;
+        } else if (enemy.sprite.x > maxEnemyX) {
+          enemy.sprite.x = maxEnemyX;
         }
       }
       if (
@@ -20934,8 +21634,21 @@ export class BaseScene extends Phaser.Scene {
     if (wasCounterattack || wasEarlyMonster) {
       this.undergroundBreachDeferred = false;
       this.undergroundReinforceDeferred = false;
-    } else if (!victory) {
+      this.undergroundPostVictoryWavePending = false;
+      this.undergroundPostVictoryDelayMs = 0;
+      this.undergroundPostVictoryWarned = false;
+    } else if (victory) {
+      // 迎擊勝利後：若地面戰期間累積咗延後入侵，改以「新一波／另一波」延遲 7.5 秒登場＋預警訊息，唔好即刻無交代突破入口
+      if (this.undergroundBreachDeferred || this.undergroundReinforceDeferred) {
+        this.undergroundPostVictoryWavePending = true;
+        this.undergroundPostVictoryDelayMs = 7500;
+        this.undergroundPostVictoryWarned = false;
+      }
+    } else {
       // 地面入口被攻破：地面戰結束後立即銜接既有 deferred 地下入侵系統
+      this.undergroundPostVictoryWavePending = false;
+      this.undergroundPostVictoryDelayMs = 0;
+      this.undergroundPostVictoryWarned = false;
       if (!this.undergroundBreachTriggered) {
         this.undergroundBreachDeferred = true;
       } else if (
@@ -20990,6 +21703,7 @@ export class BaseScene extends Phaser.Scene {
       }
     }
     const giantCdNote = this.applyHellGiantCooldownsAfterBattle();
+    this.rebuildRoomVisuals();
 
     this.liveJet = null;
     this.liveHeroMech = null;
@@ -21035,7 +21749,7 @@ export class BaseScene extends Phaser.Scene {
         : '';
     const postBattleExtraNote = `${giantCdNote ? `｜${giantCdNote}` : ''}${medWarnNote}`;
 
-    // 戰鬥結束：金剛狼同警衛返入地底基地，恢復顯示
+    // 戰鬥結束：鋼爪俠同警衛返入地底基地，恢復顯示
     if (this.testUnit) this.testUnit.setVisible(true);
     if (this.wolverineShadow) this.wolverineShadow.setVisible(true);
     for (const st of this.ambientStaff) {
@@ -21048,11 +21762,15 @@ export class BaseScene extends Phaser.Scene {
     if (wasEarlyMonster) {
       if (victory) {
         this.economySystem.addFunds(1500);
+        this.economySystem.state.ammo = Math.min(
+          ECONOMY_LIMITS.MAX_AMMO,
+          this.economySystem.state.ammo + 10
+        );
         this.lastMessage = EARLY_ONBOARDING_MONSTER.victoryLine;
         this.game.events.emit('transition:stinger', {
           kind: 'victory',
           title: '★ FIRST VICTORY // 初陣大捷 ★',
-          subtitle: '成功擊退來襲怪獸（+1,500 萬）',
+          subtitle: '成功擊退來襲怪獸（+1,500 萬、繳獲彈藥 +10 發）',
         });
         this.game.events.emit('cutscene:show', {
           header: '★ FIRST VICTORY // 初陣捷報',
@@ -21063,10 +21781,14 @@ export class BaseScene extends Phaser.Scene {
         this.lastMessage = EARLY_ONBOARDING_MONSTER.retreatLine;
         this.game.events.emit('transition:stinger', {
           kind: 'defeat',
-          title: '✖ SQUAD RETREAT // 暫時撤退 ✖',
-          subtitle: '英雄小隊返回基地整補',
+          title: '✖ SCOUT RETREAT // 先遣撤離 ✖',
+          subtitle: '先遣怪獸偵察後撤離・隨時可按 [K] 主動出擊',
         });
-        this.game.events.emit('cutscene:show', EARLY_ONBOARDING_MONSTER.retreatLine);
+        this.game.events.emit('cutscene:show', {
+          header: '▲ 劇情通報 // 先遣怪獸撤離',
+          lines: [EARLY_ONBOARDING_MONSTER.retreatLine],
+          durationMs: 3400,
+        });
       }
       this.emitHudState();
       return;
@@ -21164,6 +21886,15 @@ export class BaseScene extends Phaser.Scene {
       );
       this.grantPlayerHeroTechPoints(pts);
       this.economySystem.addFunds(waveFunds);
+      const firstWaveAmmoBonus = this.missionId === 1 && this.wavesCleared === 1 ? 5 : 0;
+      if (firstWaveAmmoBonus > 0) {
+        this.economySystem.state.ammo = Math.min(
+          ECONOMY_LIMITS.MAX_AMMO,
+          this.economySystem.state.ammo + firstWaveAmmoBonus
+        );
+      }
+      const ammoBonusNote =
+        firstWaveAmmoBonus > 0 ? `、繳獲彈藥 +${firstWaveAmmoBonus} 發` : '';
       this.moraleBattleMod = Math.min(20, this.moraleBattleMod + 8);
       this.adjustMorale(6);
       this.recordAchievementProgress('first_battle_win', 1, 'add');
@@ -21198,10 +21929,10 @@ export class BaseScene extends Phaser.Scene {
         this.game.events.emit('transition:stinger', {
           kind: 'victory',
           title: '★ WAVE CLEARED // 防衛勝利 ★',
-          subtitle: `獲得 +${waveFunds.toLocaleString()} 萬、+${pts} 天賦點、士氣 +6`,
+          subtitle: `獲得 +${waveFunds.toLocaleString()} 萬${ammoBonusNote}、+${pts} 天賦點、士氣 +6`,
         });
         const aiMsg = this.enemyAISystem.recordWaveVictory(this.liveWaveIsMidBoss);
-        this.lastMessage = `🎉 地面防衛勝利！（+${waveFunds.toLocaleString()} 萬${diffRewardNote}，+${pts} 天賦點，士氣 +6，英雄返入基地）${aiMsg}${postBattleExtraNote}`;
+        this.lastMessage = `🎉 地面防衛勝利！（+${waveFunds.toLocaleString()} 萬${ammoBonusNote}${diffRewardNote}，+${pts} 天賦點，士氣 +6，英雄返入基地）${aiMsg}${postBattleExtraNote}`;
         this.game.events.emit('cutscene:show', `🏆 地面敵軍全數殲滅！秘密基地守住咗！（+${pts} 天賦點）`);
         if (
           this.gameMode === 'daily' &&
@@ -21347,6 +22078,7 @@ export class BaseScene extends Phaser.Scene {
       this.input.keyboard.on('keydown-M', guardKey(() => this.onRestStaff()));
       this.input.keyboard.on('keydown-U', guardKey(() => this.onTransformUnits()));
       this.input.keyboard.on('keydown-K', guardKey(() => this.onStartWaveBattle()));
+      this.input.keyboard.on('keydown-I', guardKey(() => this.onRallyUndergroundDefense()));
       this.input.keyboard.on('keydown-L', guardKey(() => this.onAssaultEnemyBase()));
       this.input.keyboard.on('keydown-C', guardKey(() => this.onTriggerSentaiFusion()));
       this.input.keyboard.on('keydown-Y', guardKey(() => this.onTriggerPairCombo()));
@@ -21787,6 +22519,9 @@ export class BaseScene extends Phaser.Scene {
           this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
         this.rebuildRoomVisuals();
         this.syncAmbientStaffPopulation();
+        // 起完房自動切返移動工具，避免誤連點再起同款房
+        this.currentTool = 'move';
+        this.updateTrapPlacementPreview(this.lastHoverCoord);
       }
       this.lastMessage = res.message;
       if (res.ok) {
@@ -22740,8 +23475,8 @@ export class BaseScene extends Phaser.Scene {
       this.economySystem.state.bankrupt = true;
       this.economySystem.state.bankruptReason =
         '司令室遭敵軍占領，秘密基地淪陷！防衛作戰失敗。';
-      this.simulationPaused = true;
       this.cleanupUndergroundInvasion();
+      this.enterDefeatPause();
       audioSystem.playSfx('alarm_critical');
       this.lastMessage = '✖ 司令室遭敵軍占領！秘密基地淪陷，作戰落敗！';
       this.game.events.emit('cutscene:show', '✖ 司令室遭敵軍占領！秘密基地淪陷！');
@@ -22985,8 +23720,15 @@ export class BaseScene extends Phaser.Scene {
     if (hangar && hangar.status === 'constructing' && hangar.remainingBuildHours > 0) {
       this.roomSystem.advanceBuildQueue(hangar.remainingBuildHours, this.mapSystem);
     }
-    // QA 截圖要運作中格納庫：隔籬起動力室供電（相鄰房間導電）
-    if (hangar && !this.roomSystem.rooms.some((r) => r.type === 'power')) {
+    // 先完工任何建造中嘅動力室並重算電力
+    for (const r of this.roomSystem.rooms) {
+      if (r.type === 'power' && r.status === 'constructing' && r.remainingBuildHours > 0) {
+        this.roomSystem.advanceBuildQueue(r.remainingBuildHours, this.mapSystem);
+      }
+    }
+    this.roomSystem.recomputePower(this.mapSystem);
+    // 若格納庫仍未通電，喺隔籬起動力室並即刻完工通電，確保 ensureHangar 後 hangarReady 必為 true
+    if (hangar && hangar.status !== 'operational') {
       const spots: Array<[number, number]> = [
         [hangar.tx + hangar.width, hangar.ty],
         [hangar.tx - 2, hangar.ty],
@@ -22994,7 +23736,7 @@ export class BaseScene extends Phaser.Scene {
         [hangar.tx, hangar.ty - 1],
       ];
       for (const [px, py] of spots) {
-        let ok = px >= 1 && py >= 1;
+        let ok = px >= 1 && py >= 1 && px + 1 < this.mapSystem.width - 1 && py < this.mapSystem.height - 1;
         for (let dx = 0; dx < 2 && ok; dx += 1) {
           const tile = this.mapSystem.getTile(px + dx, py);
           if (!tile || this.roomSystem.getRoomAt(px + dx, py) !== null) ok = false;
@@ -23015,17 +23757,36 @@ export class BaseScene extends Phaser.Scene {
           this.mapSystem,
           Math.max(this.economySystem.state.funds, ALL_ROOMS.power.cost)
         );
-        if (res.ok) break;
+        if (res.ok && res.affectedRoom) {
+          if (res.affectedRoom.status === 'constructing' && res.affectedRoom.remainingBuildHours > 0) {
+            this.roomSystem.advanceBuildQueue(res.affectedRoom.remainingBuildHours, this.mapSystem);
+          }
+          break;
+        }
+      }
+      this.roomSystem.recomputePower(this.mapSystem);
+    }
+    if (hangar) {
+      if (hangar.hp <= 0) {
+        hangar.hp = hangar.maxHp;
+      }
+      this.roomSystem.recomputePower(this.mapSystem);
+    }
+    if (hangar) {
+      this.giantWeaponSystem.units = this.giantWeaponSystem.units.filter(
+        (u) => u.hangarRoomId !== hangar.id
+      );
+      if (giantId !== 'none' && giantId !== '') {
+        const defIdByGiant: Record<string, string> = {
+          giant_g01: 'gw_robot_mk1',
+          giant_g02: 'gw_fighter_hawk',
+          giant_g03: 'gw_ship_radiant',
+          giant_g04: 'gw_justice_titan',
+        };
+        const targetDefId = defIdByGiant[giantId] ?? 'gw_robot_mk1';
+        this.giantWeaponSystem.acquireWeapon(targetDefId, [hangar], 999999);
       }
     }
-    this.roomSystem.recomputePower(this.mapSystem);
-    const giantIds = giantId === 'none' || giantId === '' ? [] : [giantId];
-    this.saveDeploySelection(this.faction, {
-      giantIds,
-      heroIds: [],
-      includeSentaiGroup: false,
-      includeSupportJet: false,
-    });
     this.rebuildRoomVisuals();
     this.syncAmbientStaffPopulation();
     this.emitHudState();

@@ -28,6 +28,7 @@ const LOADING_TIPS_ZH_HK: readonly string[] = [
  * 4 格像素動畫測試單位、32x32 正邪角色立繪與粒子特效材質。
  */
 export class BootScene extends Phaser.Scene {
+  private loadBgGrid: Phaser.GameObjects.Graphics | null = null;
   private loadContainer: Phaser.GameObjects.Container | null = null;
   private loadBarFill: Phaser.GameObjects.Graphics | null = null;
   private loadPercentText: Phaser.GameObjects.Text | null = null;
@@ -58,7 +59,7 @@ export class BootScene extends Phaser.Scene {
     this.load.image('room-art-interrogation', './assets/rooms/room-interrogation.png');
     this.load.image('room-art-aux_power', './assets/rooms/room-aux_power.png');
 
-    // 美術接入跟進：載入 4 種地下地質磚＋金剛狼單位 sprite＋路線 A 3 種基地人仔 4 格動作表
+    // 美術接入跟進：載入 4 種地下地質磚＋鋼爪俠單位 sprite＋路線 A 3 種基地人仔 4 格動作表
     this.load.image('tile-art-soft', './assets/tiles/tile-soil-soft.png');
     this.load.image('tile-art-hard', './assets/tiles/tile-soil-hard.png');
     this.load.image('tile-art-rock', './assets/tiles/tile-rock.png');
@@ -475,7 +476,7 @@ export class BootScene extends Phaser.Scene {
       }
     }
 
-    // 註冊金剛狼 4 動作表動畫（待機／奔跑／進攻揮爪／防守交叉爪）
+    // 註冊鋼爪俠 4 動作表動畫（待機／奔跑／進攻揮爪／防守交叉爪）
     if (this.textures.exists('wolverine-sheet')) {
       this.anims.create({
         key: 'wolv-idle',
@@ -925,24 +926,81 @@ export class BootScene extends Phaser.Scene {
     // 啟動時偵測低階裝置與軟體渲染器，自動決定初始畫質層級
     qualitySystem.detectDevice(this.game);
 
-    this.updateLoadingProgress(1, '系統初始化完成 — 進入秘密基地…');
+    this.updateLoadingProgress(1, '系統初始化完成 — 自動進入秘密基地…（點擊任意位置可立即進入）');
     if (this.loadTipTimer) {
       this.loadTipTimer.remove(false);
       this.loadTipTimer = null;
     }
 
-    const launchGame = (): void => {
-      if (!this.scene.isActive()) return;
-      this.scene.start('BaseScene');
-      this.scene.launch('UIScene');
+    let launched = false;
+    let fallbackTimerId: number | null = null;
+    let phaserFallbackTimer: Phaser.Time.TimerEvent | null = null;
+    const hideLoadingOverlay = (): void => {
+      if (this.loadContainer) {
+        this.tweens.killTweensOf(this.loadContainer);
+        this.loadContainer.setVisible(false).setAlpha(0);
+        this.loadContainer.destroy(true);
+        this.loadContainer = null;
+      }
+      if (this.loadBgGrid) {
+        this.loadBgGrid.setVisible(false).setAlpha(0);
+        this.loadBgGrid.destroy();
+        this.loadBgGrid = null;
+      }
+      if (this.cameras?.main) {
+        this.cameras.main.setVisible(false);
+      }
     };
+    const launchGame = (): void => {
+      if (launched) return;
+      launched = true;
+      if (fallbackTimerId !== null) {
+        window.clearTimeout(fallbackTimerId);
+        fallbackTimerId = null;
+      }
+      if (phaserFallbackTimer) {
+        phaserFallbackTimer.remove(false);
+        phaserFallbackTimer = null;
+      }
+      this.input.off('pointerdown', launchGame);
+      this.input.keyboard?.off('keydown', launchGame);
+      hideLoadingOverlay();
+      if (!this.scene.isActive('UIScene')) {
+        this.scene.launch('UIScene');
+      }
+      if (!this.scene.isActive('BaseScene')) {
+        this.scene.start('BaseScene');
+      } else {
+        this.scene.stop('BootScene');
+      }
+    };
+
+    // 保留點擊／按鍵 fallback：載入達 100% 後點擊任意位置可立即進入
+    this.input.on('pointerdown', launchGame);
+    this.input.keyboard?.on('keydown', launchGame);
+    // 雙重安全計時器 fallback：防止 headless／背景分頁或節流環境下 tween 延遲卡住（確保 2 秒內必自動進入）
+    phaserFallbackTimer = this.time.delayedCall(320, launchGame);
+    fallbackTimerId = window.setTimeout(launchGame, 420);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      if (fallbackTimerId !== null) {
+        window.clearTimeout(fallbackTimerId);
+        fallbackTimerId = null;
+      }
+      if (phaserFallbackTimer) {
+        phaserFallbackTimer.remove(false);
+        phaserFallbackTimer = null;
+      }
+      this.input.off('pointerdown', launchGame);
+      this.input.keyboard?.off('keydown', launchGame);
+      hideLoadingOverlay();
+    });
 
     if (this.loadContainer) {
       this.tweens.add({
         targets: this.loadContainer,
         alpha: 0,
-        duration: 240,
-        delay: 160,
+        duration: 160,
+        delay: 80,
         ease: 'Cubic.easeIn',
         onComplete: launchGame,
       });
@@ -959,6 +1017,7 @@ export class BootScene extends Phaser.Scene {
     const h = this.scale.height;
 
     const bgGrid = this.add.graphics();
+    this.loadBgGrid = bgGrid;
     bgGrid.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
     bgGrid.fillRect(0, 0, Math.max(2400, w), Math.max(1600, h));
     bgGrid.lineStyle(1, PALETTE_HEX.DEEP_NAVY, 0.55);
@@ -1470,7 +1529,7 @@ export class BootScene extends Phaser.Scene {
 
   /**
    * 基地巡邏／工作小人精靈（4 格行走動畫：作業員橙藍裝、研究員白袍、警衛深藍裝，18x24 像素）
-   * 同時生成腳底陰影（unit-shadow）與金剛狼鋼爪斬擊特效（fx-claw-slash）。
+   * 同時生成腳底陰影（unit-shadow）與鋼爪俠鋼爪斬擊特效（fx-claw-slash）。
    */
   private createAmbientStaffTextures(): void {
     const specs: Array<{
@@ -1566,7 +1625,7 @@ export class BootScene extends Phaser.Scene {
     sg.generateTexture('unit-shadow', 28, 8);
     sg.destroy();
 
-    // 金剛狼三連鋼爪斬擊光弧
+    // 鋼爪俠三連鋼爪斬擊光弧
     const cg = this.add.graphics();
     for (let i = 0; i < 3; i += 1) {
       const oy = i * 6;
@@ -1898,44 +1957,48 @@ export class BootScene extends Phaser.Scene {
   }
 
   /**
-   * 已挖掘但未起房嘅空房間（路線 A 統一工業鋼構走廊感：厚水泥樓板＋青灰鋼柱＋暖黃頂燈）
+   * 已挖掘空地（原始泥土洞穴／可建造空位）：明確區分於未挖掘泥岩與已建鋼構房間，
+   * 呈現無縫暖褐泥土洞穴質感，絕不畫矩形房間邊框或金屬虛線格，避免誤會為暗房間格仔。
    */
   private createExcavatedTile(): void {
     const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
     const g = this.add.graphics();
 
-    // 暗鋼鐵後牆
-    g.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+    // 無縫暖棕泥土洞穴底色（無黑色矩形外框，相鄰空地自然連成一片洞穴）
+    g.fillStyle(0x281b12, 1);
     g.fillRect(0, 0, w, h);
-    // 凹陷壁板框
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 0.45);
-    g.fillRect(6, 9, w - 12, h - 18);
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.35);
-    g.fillRect(8, 11, w - 16, h - 22);
-    // 左右鋼骨立柱
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.fillRect(0, 4, 4, h - 10);
-    g.fillRect(w - 4, 4, 4, h - 10);
-    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.7);
-    g.fillRect(1, 5, 1, h - 12);
-    g.fillRect(w - 3, 5, 1, h - 12);
-    // 厚重天花鋼樑＋暖黃頂燈
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-    g.fillRect(0, 0, w, 4);
-    g.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
-    g.fillRect(0, 4, w, 2);
-    g.fillStyle(PALETTE_HEX.AMBER_ORANGE, 0.9);
-    g.fillRect(Math.floor(w / 2) - 8, 6, 16, 2);
-    g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
-    g.fillRect(Math.floor(w / 2) - 5, 6, 10, 1);
-    // 厚重水泥樓板
-    g.fillStyle(PALETTE_HEX.STEEL_GRAY, 1);
-    g.fillRect(0, h - 6, w, 4);
-    g.fillStyle(PALETTE_HEX.SILVER_MIST, 0.8);
-    g.fillRect(0, h - 6, w, 1);
-    g.fillStyle(PALETTE_HEX.VOID_BLACK, 1);
-    g.fillRect(0, h - 2, w, 2);
+
+    // 柔和有機土層暈染斑塊（洞壁凹凸泥土層次）
+    g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.55);
+    g.fillEllipse(w * 0.28, h * 0.34, w * 0.56, h * 0.42);
+    g.fillEllipse(w * 0.74, h * 0.58, w * 0.48, h * 0.38);
+    g.fillStyle(0x1f140d, 0.48);
+    g.fillEllipse(w * 0.52, h * 0.24, w * 0.44, h * 0.28);
+
+    // 自然鋤頭鑿痕與散落小土粒／碎石（泥土洞穴感）
+    g.fillStyle(PALETTE_HEX.EARTH_MID, 0.32);
+    g.fillRect(9, 14, 14, 2);
+    g.fillRect(11, 16, 8, 1);
+    g.fillRect(42, 26, 15, 2);
+    g.fillRect(20, 42, 18, 2);
+    g.fillRect(50, 46, 11, 2);
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 0.24);
+    g.fillRect(16, 28, 3, 2);
+    g.fillRect(36, 18, 2, 2);
+    g.fillRect(55, 36, 3, 2);
+    g.fillRect(28, 52, 3, 2);
+
+    // 不規則自然夯土洞底（起伏碎土丘，非鋼構地板線）
+    g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.9);
+    g.fillRect(0, h - 5, w, 5);
+    g.fillStyle(PALETTE_HEX.EARTH_MID, 0.48);
+    g.fillRect(4, h - 6, 18, 2);
+    g.fillRect(30, h - 5, 22, 2);
+    g.fillRect(58, h - 6, 12, 2);
+    g.fillStyle(PALETTE_HEX.EARTH_LIGHT, 0.22);
+    g.fillRect(10, h - 4, 4, 1);
+    g.fillRect(41, h - 3, 5, 1);
 
     g.generateTexture('tile-excavated', w, h);
     g.destroy();
