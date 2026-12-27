@@ -142,26 +142,42 @@ export function isWeatherId(value: unknown): value is WeatherId {
   return value === 'sunny' || value === 'rain' || value === 'fog' || value === 'typhoon';
 }
 
+/**
+ * 批22：市民滿意度對地上設施收入嘅線性倍率（0.70x–1.30x 封底封頂，高恐慌時溫和下修仍保底 0.70x）
+ */
+export function computeSatisfactionIncomeMult(
+  satisfaction: number,
+  panic: number
+): number {
+  const sat = clamp100(satisfaction);
+  const pan = clamp100(panic);
+  const linearBase = 0.7 + (sat / 100) * 0.6;
+  const panicDrag = pan > 50 ? ((pan - 50) / 50) * 0.14 : 0;
+  const clamped = Math.max(0.7, Math.min(1.3, linearBase - panicDrag));
+  return Number(clamped.toFixed(2));
+}
+
 export function getCitizenMoodMeta(
   satisfaction: number,
   panic: number
 ): { label: string; color: string; incomeMult: number; supportDelta: number } {
+  const incomeMult = computeSatisfactionIncomeMult(satisfaction, panic);
   if (panic >= 70) {
-    return { label: '全城恐慌', color: '#c9363d', incomeMult: 0.75, supportDelta: -3 };
+    return { label: '全城恐慌', color: '#c9363d', incomeMult, supportDelta: -3 };
   }
   if (panic >= 45) {
-    return { label: '人心惶惶', color: '#d96b27', incomeMult: 0.88, supportDelta: -1 };
+    return { label: '人心惶惶', color: '#d96b27', incomeMult, supportDelta: -1 };
   }
   if (satisfaction >= 80 && panic <= 25) {
-    return { label: '安居樂業', color: '#3ea85b', incomeMult: 1.2, supportDelta: 2 };
+    return { label: '安居樂業', color: '#3ea85b', incomeMult, supportDelta: 2 };
   }
   if (satisfaction >= 60) {
-    return { label: '平穩繁榮', color: '#38b6d9', incomeMult: 1.08, supportDelta: 1 };
+    return { label: '平穩繁榮', color: '#38b6d9', incomeMult, supportDelta: 1 };
   }
   if (satisfaction < 35) {
-    return { label: '怨聲載道', color: '#d96b27', incomeMult: 0.85, supportDelta: -2 };
+    return { label: '怨聲載道', color: '#d96b27', incomeMult, supportDelta: -2 };
   }
-  return { label: '尚算平靜', color: '#aebbc9', incomeMult: 1.0, supportDelta: 0 };
+  return { label: '尚算平靜', color: '#aebbc9', incomeMult, supportDelta: 0 };
 }
 
 export class WeatherCitizenNewsSystem {
@@ -208,12 +224,13 @@ export class WeatherCitizenNewsSystem {
   }
 
   /**
-   * 天氣 × 市民情緒對地上設施每日收入嘅綜合倍率
+   * 天氣 × 市民滿意度對地上設施每日收入嘅綜合倍率（封底 0.55x、封頂 1.45x 防經濟崩潰或膨脹）
    */
   public getCombinedSurfaceIncomeMult(): number {
     const wMult = WEATHER_SPECS[this.currentWeather].surfaceIncomeMult;
     const cMult = getCitizenMoodMeta(this.satisfaction, this.panic).incomeMult;
-    return Number((wMult * cMult).toFixed(2));
+    const clamped = Math.max(0.55, Math.min(1.45, wMult * cMult));
+    return Number(clamped.toFixed(2));
   }
 
   public pushNews(
@@ -509,11 +526,40 @@ export class WeatherCitizenNewsSystem {
     }
   }
 
+  /**
+   * 批22：怪獸／敵軍破壞城市地上設施或入口時直接影響市民滿意度與恐慌，並觸發號外新聞
+   */
+  public onCityDamaged(
+    day: number,
+    facilityName: string,
+    destroyed: boolean,
+    isMonsterAttack = false
+  ): void {
+    const satDrop = destroyed ? (isMonsterAttack ? 8 : 6) : 2;
+    const rawPanicGain = destroyed ? (isMonsterAttack ? 12 : 9) : 3;
+    const panicGain = this.hasBroadcastPr
+      ? Math.max(1, Math.round(rawPanicGain * 0.72))
+      : rawPanicGain;
+
+    this.satisfaction = clamp100(this.satisfaction - satDrop);
+    this.panic = clamp100(this.panic + panicGain);
+
+    if (destroyed) {
+      const mult = this.getCombinedSurfaceIncomeMult();
+      this.pushNews(
+        day,
+        'battle',
+        `【災情快報】${isMonsterAttack ? '怪獸' : '敵軍'}摧毀地上【${facilityName}】！市民滿意度跌至 ${this.satisfaction}（地上收入倍率 ×${mult.toFixed(2)}）！`,
+        true
+      );
+    }
+  }
+
   public getHudSnapshot(): WeatherCitizenNewsHudSnapshot {
     const weather = WEATHER_SPECS[this.currentWeather];
     const forecastWeather = WEATHER_SPECS[this.forecastWeather];
     const mood = getCitizenMoodMeta(this.satisfaction, this.panic);
-    const combinedSurfaceIncomeMult = Number((weather.surfaceIncomeMult * mood.incomeMult).toFixed(2));
+    const combinedSurfaceIncomeMult = this.getCombinedSurfaceIncomeMult();
     return {
       weather,
       forecastWeather,

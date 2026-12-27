@@ -201,6 +201,7 @@ import {
   triggerProceduralSpecialBurst,
 } from '../graphics/proceduralAnim';
 import { RoomMicroMotionRenderer } from '../graphics/roomMicroMotion';
+import { RoomLightingOverlay } from '../graphics/roomLighting';
 import {
   ensurePainterlyRoomTextures,
   getPainterlyRoomTextureKey,
@@ -280,6 +281,22 @@ import {
   RoomInstance,
   RoomSystem,
 } from '../systems/roomSystem';
+import {
+  assignTacticalRole,
+  createEnemyTacticState,
+  EnemyTacticState,
+  resolveEnemyTacticalDecision,
+  selectFocusTargetId,
+  TACTICAL_ROLE_META,
+  TacticalRole,
+  TacticalTargetCandidate,
+} from '../systems/tacticsAI';
+import { ComboSystem, ComboSystemSnapshot } from '../systems/comboSystem';
+import {
+  evaluateTrapCombo,
+  evaluateTrapComboForPlacement,
+  TrapComboId,
+} from '../systems/trapCombo';
 import {
   exportSaveFile,
   hasSavedGame,
@@ -918,6 +935,8 @@ interface QaSurfaceUnitSnapshot {
   textureKey: string | null;
   fireCooldownMs?: number;
   attackCount?: number;
+  tacticRole?: TacticalRole;
+  tacticTargetId?: string | null;
 }
 
 interface QaCommandRoomSnapshot {
@@ -1013,6 +1032,33 @@ interface QaStateSnapshot {
       jetAmmo: number;
     };
   };
+  roomLighting: {
+    enabled: boolean;
+    litRoomCount: number;
+    activeDustCount: number;
+    parallaxEnabled: boolean;
+  };
+  tacticsRoles: Array<{
+    id: string;
+    role: TacticalRole;
+    targetId: string | null;
+  }>;
+  heroCombo: ComboSystemSnapshot;
+  citizenEconomy: {
+    satisfaction: number;
+    panic: number;
+    citizenIncomeMult: number;
+    combinedSurfaceIncomeMult: number;
+    projectedSurfaceBase: number;
+  };
+  trapCombos: Array<{
+    id: number;
+    type: TrapId;
+    tx: number;
+    ty: number;
+    combos: readonly TrapComboId[];
+    label: string;
+  }>;
 }
 
 interface BaseSceneQaHook {
@@ -1035,6 +1081,10 @@ interface BaseSceneQaHook {
   occupyCommandRoom: () => QaStateSnapshot;
   skipOnboarding: () => QaStateSnapshot;
   triggerOrigPresentation: (kind: string) => boolean;
+  setDifficulty: (difficulty: DifficultyId) => QaStateSnapshot;
+  setCitizenSatisfaction: (satisfaction: number, panic?: number) => QaStateSnapshot;
+  triggerHeroComboTest: () => QaStateSnapshot;
+  setupTrapComboTest: () => QaStateSnapshot;
 }
 /** 效能上限與物件池常數（目標穩定 60fps、熱迴圈零配置） */
 const MAX_POOLED_FX = 40;
@@ -1102,8 +1152,14 @@ export class BaseScene extends Phaser.Scene {
   private surfaceSkyTile: Phaser.GameObjects.TileSprite | null = null;
   private surfaceObjectLayer!: Phaser.GameObjects.Container;
   private roomVisualLayer!: Phaser.GameObjects.Container;
+  private roomLighting!: RoomLightingOverlay;
   private roomMicroMotion!: RoomMicroMotionRenderer;
   private roomParticlePool!: PixelParticlePool;
+  private comboSystem: ComboSystem = new ComboSystem();
+  private nextEnemyCombatUid = 1;
+  private readonly tacticCandidatesBuf: TacticalTargetCandidate[] = [];
+  private trapPreviewGraphics!: Phaser.GameObjects.Graphics;
+  private trapPreviewLabel!: Phaser.GameObjects.Text;
   private staffLayer!: Phaser.GameObjects.Container;
   private undergroundInvaderLayer!: Phaser.GameObjects.Container;
   private surfaceBattleLayer!: Phaser.GameObjects.Container;
@@ -1240,6 +1296,9 @@ export class BaseScene extends Phaser.Scene {
     frenzyRemainingMs?: number;
     weakPartHits?: number;
     isSummonedMinion?: boolean;
+    combatUid?: number;
+    tacticState?: EnemyTacticState;
+    tacticBadge?: Phaser.GameObjects.Text;
   }> = [];
   private liveDefenders: Array<{
     sprite: Phaser.GameObjects.Sprite;
@@ -1299,6 +1358,9 @@ export class BaseScene extends Phaser.Scene {
     applyHeroTechEffects?: boolean;
     attackWeaknessTypes?: readonly BossWeaknessType[];
     fromGiantMech?: boolean;
+    attackerHeroId?: string;
+    attackerHeroName?: string;
+    attackerHeroAtk?: number;
   }> = [];
   private projectileKindsFired: Record<ProjectileKind, number> = {
     missile: 0,
@@ -1900,8 +1962,16 @@ export class BaseScene extends Phaser.Scene {
     ensurePainterlyRoomTextures(this);
     this.roomVisualLayer = this.add.container(0, 0);
     this.roomVisualLayer.setDepth(4000);
+    this.roomLighting = new RoomLightingOverlay(
+      this,
+      this.mapOriginX,
+      this.mapOriginY,
+      this.mapSystem.width
+    );
     this.roomMicroMotion = new RoomMicroMotionRenderer(this, 4110);
     this.roomParticlePool = new PixelParticlePool(this, 64, 4120);
+    this.comboSystem.reset();
+    this.nextEnemyCombatUid = 1;
 
     this.onboardingWorldHighlight = this.add.graphics().setDepth(4500);
 
@@ -1997,6 +2067,9 @@ export class BaseScene extends Phaser.Scene {
       this.cleanupUndergroundInvasion();
       this.cleanupAllOrigPresentations();
       this.clearDyingUnits();
+      this.roomLighting?.destroy();
+      this.trapPreviewGraphics?.destroy();
+      this.trapPreviewLabel?.destroy();
       this.roomMicroMotion?.destroy();
       this.roomParticlePool?.destroy();
       this.battleParticlePool?.destroy();
@@ -2069,6 +2142,7 @@ export class BaseScene extends Phaser.Scene {
       profile.roomMicroMotionEnabled && this.visualEffectsEnabled,
       profile.roomMicroMotionIntervalMs
     );
+    this.roomLighting?.setQuality(profile, this.visualEffectsEnabled);
     if (!profile.glowEnabled) {
       for (let i = 0; i < this.liveEnemies.length; i += 1) {
         this.liveEnemies[i]?.sprite.postFX?.clear();
@@ -2188,6 +2262,7 @@ export class BaseScene extends Phaser.Scene {
         this.undergroundReinforceDeferred;
       if (this.visualEffectsEnabled) {
         this.roomMicroMotion.update(delta, this.simTimeMs, this.roomParticlePool, underAlert);
+        this.roomLighting?.update(delta);
       }
       this.roomParticlePool.update(delta);
 
@@ -3857,6 +3932,7 @@ export class BaseScene extends Phaser.Scene {
   private readonly onToolSelect = (tool: BaseToolMode): void => {
     this.cancelSurfaceMode(true);
     this.currentTool = tool;
+    this.updateTrapPlacementPreview(this.lastHoverCoord);
     audioSystem.playSfx('click');
     this.emitHudState();
   };
@@ -7666,10 +7742,12 @@ export class BaseScene extends Phaser.Scene {
   ): void {
     const parkedGiantId = this.resolveHangarDisplayGiantId(room, hangarIndex);
     // 不畫底板／格紋／停泊台矩形；房間圖本身已是真空庫圖
-    // 腳底貼房圖前景地台面（約房高 91%，hazard stripe 上方少少）；
-    // 機體內容高統一約房高 72% 避免頂天花，按實測內容 bbox 正規化確保四機同高置中。
-    const floorY = centerY + boxH * 0.41;
-    const targetMechContentH = boxH * 0.72;
+    // 腳底貼房圖前景地台面前緣（房圖 hazard stripe 頂邊約房高 94.6%，
+    // 腳底定 93.5% 貼住 stripe 上方地台面；舊版 91% 腳下仲有成段地板，
+    // 加陰影太細太淡，用戶兩次睇出凌空，2026-12-27 退回真修）。
+    // 機體內容高統一約房高 70% 避免頂天花，按實測內容 bbox 正規化確保四機同高置中。
+    const floorY = centerY + boxH * 0.435;
+    const targetMechContentH = boxH * 0.7;
     const maxMechContentW = boxW * 0.56;
 
     if (parkedGiantId === null) {
@@ -7726,7 +7804,9 @@ export class BaseScene extends Phaser.Scene {
         const contentCenterX = bbox.x + bbox.width / 2;
         mechImg.setPosition(
           centerX - (contentCenterX - bbox.frameWidth / 2) * fitScale,
-          floorY + (bbox.frameHeight - (bbox.y + bbox.height)) * fitScale
+          // 腳底沉 1.5px 入地台面：bbox 底邊含半透明邊緣像素，
+          // 唔沉會留髮絲縫，放大睇就係懸空
+          floorY + 1.5 + (bbox.frameHeight - (bbox.y + bbox.height)) * fitScale
         );
         mechContentW = bbox.width * fitScale;
         shadowW = mechContentW * 0.82;
@@ -7747,11 +7827,19 @@ export class BaseScene extends Phaser.Scene {
         mechImg.setTint(statusTint);
       }
 
-      // 接觸陰影中心同腳底線重疊（高度細，腳壓住陰影上半），避免凌空感
-      const contactShadow = this.add
-        .ellipse(centerX, floorY, shadowW, 5, 0x000000, 0.48)
+      // 接觸陰影三層疊加：外層柔邊＋核心＋腳底最暗壓痕，中心貼腳底線稍下，
+      // 腳壓住陰影上半。舊版單層 5px 高 alpha 0.48 喺深色地板上近乎隱形，
+      // 冇陰影錨定就係凌空感主因（2026-12-27 用戶退回）。
+      const shadowOuter = this.add
+        .ellipse(centerX, floorY + 1.5, shadowW * 1.28, 11, 0x000000, 0.34)
         .setOrigin(0.5, 0.5);
-      this.roomVisualLayer.add(contactShadow);
+      const shadowCore = this.add
+        .ellipse(centerX, floorY + 1, shadowW, 7.5, 0x000000, 0.55)
+        .setOrigin(0.5, 0.5);
+      const shadowPress = this.add
+        .ellipse(centerX, floorY + 0.5, shadowW * 0.62, 4.5, 0x000000, 0.62)
+        .setOrigin(0.5, 0.5);
+      this.roomVisualLayer.add([shadowOuter, shadowCore, shadowPress]);
       this.roomVisualLayer.add(mechImg);
 
       // 機體兩側維修人員（staff-variety-sheet 不存在或非 6x8 完整表則安全略過）
@@ -7771,7 +7859,7 @@ export class BaseScene extends Phaser.Scene {
         const leftStaffX =
           centerX - Math.min(boxW * 0.37, Math.max(boxW * 0.31, mechHalfW + 10));
         const leftShadow = this.add
-          .ellipse(leftStaffX, floorY, 12, 3, 0x000000, 0.45)
+          .ellipse(leftStaffX, floorY + 0.5, 15, 4, 0x000000, 0.58)
           .setOrigin(0.5, 0.5);
         const leftEngineer = this.add
           .image(leftStaffX, floorY + staffFootOffsetY, STAFF_VARIETY_SHEET_KEY, 18)
@@ -7798,7 +7886,7 @@ export class BaseScene extends Phaser.Scene {
         const stripeCol = isDimmed ? 0x7c6f46 : PALETTE_HEX.GOLD_BRIGHT;
 
         const liftShadow = this.add
-          .ellipse(rightStaffX, floorY, baseW + 4, 3.5, 0x000000, 0.42)
+          .ellipse(rightStaffX, floorY + 0.5, baseW + 7, 4.5, 0x000000, 0.55)
           .setOrigin(0.5, 0.5);
         const liftGfx = this.add.graphics();
         // 底座
@@ -7852,7 +7940,7 @@ export class BaseScene extends Phaser.Scene {
         liftGfx.fillRect(rightStaffX - deckW / 2, liftTopY, deckW, 1.2);
 
         const rightShadow = this.add
-          .ellipse(rightStaffX, liftTopY, 12, 2.5, 0x000000, 0.42)
+          .ellipse(rightStaffX, liftTopY + 0.5, 14, 3.5, 0x000000, 0.55)
           .setOrigin(0.5, 0.5);
         const rightJanitor = this.add
           .image(rightStaffX, liftTopY + staffFootOffsetY, STAFF_VARIETY_SHEET_KEY, 30)
@@ -7891,6 +7979,19 @@ export class BaseScene extends Phaser.Scene {
       const maxCharges = trap.maxCharges ?? getTrapMaxCharges(trap.type, lv);
       const depleted = charges <= 0;
       const pos = crossTileToWorld(trap.tx, trap.ty, this.mapOriginX, this.mapOriginY);
+      const trapCombo = evaluateTrapCombo(trap, this.roomSystem.traps);
+      if (trapCombo.active && !depleted) {
+        const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+        const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+        const trapW = (TRAP_DEFS[trap.type]?.width ?? 1) * tw;
+        const haloCx = this.mapOriginX + trap.tx * tw + trapW * 0.5;
+        const haloGfx = this.add.graphics();
+        haloGfx.fillStyle(trapCombo.glowColor, 0.16);
+        haloGfx.fillRoundedRect(haloCx - trapW * 0.5 + 3, pos.y - th * 0.5 + 3, trapW - 6, th - 6, 5);
+        haloGfx.lineStyle(2, trapCombo.glowColor, 0.85);
+        haloGfx.strokeRoundedRect(haloCx - trapW * 0.5 + 3, pos.y - th * 0.5 + 3, trapW - 6, th - 6, 5);
+        this.roomVisualLayer.add(haloGfx);
+      }
       const img = this.add.image(pos.x, pos.y, `trap-${trap.type}`);
       img.setOrigin(0.5, 0.5);
       if (depleted) {
@@ -7920,6 +8021,26 @@ export class BaseScene extends Phaser.Scene {
         .setOrigin(0.5, 0)
         .setResolution(2);
       this.roomVisualLayer.add(trapLbl);
+
+      if (trapCombo.active && !depleted) {
+        const comboTag = this.add
+          .text(
+            pos.x,
+            pos.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 4,
+            trapCombo.shortTag,
+            {
+              fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+              fontSize: '8px',
+              fontStyle: 'bold',
+              color: PALETTE.GOLD_BRIGHT,
+              backgroundColor: 'rgba(13, 14, 21, 0.86)',
+              padding: { x: 2, y: 0 },
+            }
+          )
+          .setOrigin(0.5, 1)
+          .setResolution(2);
+        this.roomVisualLayer.add(comboTag);
+      }
     }
 
     let hangarOrdinal = 0;
@@ -8107,6 +8228,11 @@ export class BaseScene extends Phaser.Scene {
       this.mapOriginX,
       this.mapOriginY
     );
+    this.roomLighting?.syncRooms(
+      this.roomSystem.rooms,
+      this.mapOriginX,
+      this.mapOriginY
+    );
   }
 
   private spawnTreasureEffect(tx: number, ty: number): void {
@@ -8135,6 +8261,72 @@ export class BaseScene extends Phaser.Scene {
     this.targetMarker.setOrigin(0.5, 0.5);
     this.targetMarker.setVisible(false);
     this.targetMarker.setDepth(8999);
+
+    this.trapPreviewGraphics = this.add.graphics().setDepth(9005);
+    this.trapPreviewLabel = this.add
+      .text(0, 0, '', {
+        fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+        backgroundColor: 'rgba(13, 14, 21, 0.9)',
+        padding: { x: 4, y: 2 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(9006)
+      .setResolution(2)
+      .setVisible(false);
+  }
+
+  /**
+   * 批22：陷阱建造／放置時即時預覽相鄰陷阱組合光暈與連線提示
+   */
+  private updateTrapPlacementPreview(tile: TileCoord | null): void {
+    if (!this.trapPreviewGraphics || !this.trapPreviewLabel) return;
+    this.trapPreviewGraphics.clear();
+    this.trapPreviewLabel.setVisible(false);
+
+    if (!tile || !this.currentTool.startsWith('trap:')) return;
+    const trapType = this.currentTool.slice(5) as TrapId;
+    const tileData = this.mapSystem.getTile(tile.tx, tile.ty);
+    if (!tileData || tileData.geology !== 'excavated') return;
+    if (this.roomSystem.getRoomAt(tile.tx, tile.ty) !== null) return;
+    if (this.roomSystem.getTrapAt(tile.tx, tile.ty) !== null) return;
+
+    const preview = evaluateTrapComboForPlacement(
+      trapType,
+      tile.tx,
+      tile.ty,
+      this.roomSystem.traps
+    );
+    if (!preview.active) return;
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const pos = crossTileToWorld(tile.tx, tile.ty, this.mapOriginX, this.mapOriginY);
+    const trapW = (TRAP_DEFS[trapType]?.width ?? 1) * tw;
+    const cx = this.mapOriginX + tile.tx * tw + trapW * 0.5;
+    const g = this.trapPreviewGraphics;
+
+    g.fillStyle(preview.glowColor, 0.22);
+    g.fillRoundedRect(cx - trapW * 0.5 + 2, pos.y - th * 0.5 + 2, trapW - 4, th - 4, 5);
+    g.lineStyle(2.5, preview.glowColor, 0.95);
+    g.strokeRoundedRect(cx - trapW * 0.5 + 2, pos.y - th * 0.5 + 2, trapW - 4, th - 4, 5);
+
+    for (let i = 0; i < preview.partnerTrapIds.length; i += 1) {
+      const partner = this.roomSystem.getTrapById(preview.partnerTrapIds[i]!);
+      if (!partner) continue;
+      const pPos = crossTileToWorld(partner.tx, partner.ty, this.mapOriginX, this.mapOriginY);
+      g.lineStyle(2.5, preview.glowColor, 0.85);
+      g.lineBetween(cx, pos.y, pPos.x, pPos.y);
+      g.lineStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.9);
+      g.strokeCircle(pPos.x, pPos.y, 16);
+    }
+
+    this.trapPreviewLabel
+      .setText(`✨ ${preview.shortTag} ${preview.label}`)
+      .setPosition(cx, pos.y - th * 0.5 - 4)
+      .setVisible(true);
   }
 
   /**
@@ -9366,7 +9558,29 @@ export class BaseScene extends Phaser.Scene {
           trapVisualDirty = true;
           const trapDef = TRAP_DEFS[steppedTrap.type];
           audioSystem.playSfx('trap');
-          this.spawnSparkBurst(inv.x, inv.y - 16, res.kind === 'instakill');
+          this.spawnSparkBurst(inv.x, inv.y - 16, res.kind === 'instakill' || Boolean(res.comboLabel));
+          if (res.comboLabel) {
+            this.spawnStatusPopup(
+              inv.x,
+              inv.y - 62,
+              `✨ 陷阱組合：${res.comboLabel}!`,
+              PALETTE.GOLD_BRIGHT
+            );
+          }
+          // 連鎖爆炸濺射（damage+damage 或三連陷阱組合）
+          if (res.splashDamage && res.splashDamage > 0 && res.splashRadiusPx && res.splashRadiusPx > 0) {
+            this.spawnUndergroundDeathFx(inv.x, inv.y);
+            for (let si = 0; si < this.undergroundInvaderUnits.length; si += 1) {
+              const other = this.undergroundInvaderUnits[si]!;
+              if (other === inv || other.hp <= 0 || other.ty !== inv.ty) continue;
+              if (Math.abs(other.x - inv.x) <= res.splashRadiusPx) {
+                other.hp = Math.max(0, other.hp - res.splashDamage);
+                other.targetRef.hp = other.hp;
+                this.spawnDamageNumber(other.x, other.y - 38, res.splashDamage, 'crit');
+                this.spawnSparkBurst(other.x, other.y - 18, true);
+              }
+            }
+          }
 
           if (res.kind === 'capture') {
             inv.surrendered = true;
@@ -11698,6 +11912,8 @@ export class BaseScene extends Phaser.Scene {
     });
 
     // 3. 派出我方英雄小隊迎擊（教學階段唔強出巨機／戰機）
+    this.comboSystem.reset();
+    this.assignEnemyTacticsForCurrentWave();
     const tutorialHeroIds = squad.slice(0, 3).map((u) => u.id);
     this.spawnSurfacePlayerForces(squad, entranceX, groundY, {
       giantIds: [],
@@ -12006,6 +12222,7 @@ export class BaseScene extends Phaser.Scene {
     this.sentaiPreFusionMechState = null;
     this.giantLoadoutSwitchCooldownMs = 0;
     this.resetPairComboCooldowns();
+    this.comboSystem.reset();
     if (this.comboFxGraphics) this.comboFxGraphics.clear();
     if (this.battleLaserGraphics) this.battleLaserGraphics.clear();
     this.clearActiveBeams();
@@ -12650,6 +12867,8 @@ export class BaseScene extends Phaser.Scene {
     }
 
     // 2–4. 派出我方英雄小隊、支援戰機與巨大機器人（依編成選擇派出）
+    this.comboSystem.reset();
+    this.assignEnemyTacticsForCurrentWave();
     this.playSurfaceDisguiseTransform(true);
     this.spawnSurfacePlayerForces(squad, entranceX, groundY, selection);
 
@@ -16512,6 +16731,9 @@ export class BaseScene extends Phaser.Scene {
     attackWeaknessTypes?: readonly BossWeaknessType[];
     pelletCount?: number;
     fromGiantMech?: boolean;
+    attackerHeroId?: string;
+    attackerHeroName?: string;
+    attackerHeroAtk?: number;
   }): void {
     const {
       kind,
@@ -16526,6 +16748,9 @@ export class BaseScene extends Phaser.Scene {
       applyHeroTechEffects,
       attackWeaknessTypes,
       fromGiantMech,
+      attackerHeroId,
+      attackerHeroName,
+      attackerHeroAtk,
     } = params;
     const dx = targetX - x;
     const dy = targetY - y;
@@ -16572,6 +16797,9 @@ export class BaseScene extends Phaser.Scene {
           applyHeroTechEffects,
           attackWeaknessTypes,
           fromGiantMech,
+          attackerHeroId,
+          attackerHeroName,
+          attackerHeroAtk,
         });
         firedAny = true;
       }
@@ -16615,6 +16843,9 @@ export class BaseScene extends Phaser.Scene {
         applyHeroTechEffects,
         attackWeaknessTypes,
         fromGiantMech,
+        attackerHeroId,
+        attackerHeroName,
+        attackerHeroAtk,
       });
       this.recordProjectileFired('missile');
       return;
@@ -16651,6 +16882,9 @@ export class BaseScene extends Phaser.Scene {
         applyHeroTechEffects,
         attackWeaknessTypes,
         fromGiantMech,
+        attackerHeroId,
+        attackerHeroName,
+        attackerHeroAtk,
       });
       this.recordProjectileFired('homing');
       return;
@@ -16688,6 +16922,9 @@ export class BaseScene extends Phaser.Scene {
         applyHeroTechEffects,
         attackWeaknessTypes,
         fromGiantMech,
+        attackerHeroId,
+        attackerHeroName,
+        attackerHeroAtk,
       });
       this.recordProjectileFired('tracer');
       return;
@@ -16717,8 +16954,205 @@ export class BaseScene extends Phaser.Scene {
       applyHeroTechEffects,
       attackWeaknessTypes,
       fromGiantMech,
+      attackerHeroId,
+      attackerHeroName,
+      attackerHeroAtk,
     });
     this.recordProjectileFired('orb');
+  }
+
+  /**
+   * 批22：依難度為本波敵軍分配戰術分工（輕鬆全 normal／普通少量分工／地獄全員分工）並建立頭頂簡短標籤
+   */
+  private assignEnemyTacticsForCurrentWave(): void {
+    for (let i = 0; i < this.liveEnemies.length; i += 1) {
+      const e = this.liveEnemies[i]!;
+      if (e.combatUid === undefined) {
+        e.combatUid = this.nextEnemyCombatUid;
+        this.nextEnemyCombatUid += 1;
+      }
+      if (e.tacticState) continue;
+      const isStationary = Boolean(e.isOutpost || e.isTurretDefender || e.isEnemyFacility);
+      const role = assignTacticalRole(this.difficulty, i, e.isGiant, isStationary);
+      e.tacticState = createEnemyTacticState(role);
+
+      if (role !== 'normal') {
+        const meta = TACTICAL_ROLE_META[role];
+        const yOff = e.isGiantMonster ? 174 : e.isGiant ? 148 : e.isR1Villain ? 78 : 66;
+        const badge = this.add
+          .text(e.sprite.x, e.sprite.y - yOff, meta.shortLabel, {
+            fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", monospace',
+            fontSize: '10px',
+            fontStyle: 'bold',
+            color: meta.colorCss,
+            backgroundColor: 'rgba(13, 14, 21, 0.88)',
+            padding: { x: 3, y: 1 },
+          })
+          .setOrigin(0.5, 1)
+          .setDepth(4985)
+          .setResolution(2);
+        this.surfaceBattleLayer.add(badge);
+        e.tacticBadge = badge;
+      }
+    }
+  }
+
+  private areHeroesPairComboPartners(idA: string, idB: string): boolean {
+    for (let i = 0; i < HERO_PAIR_COMBOS.length; i += 1) {
+      const c = HERO_PAIR_COMBOS[i]!;
+      if (
+        (c.memberIds[0] === idA && c.memberIds[1] === idB) ||
+        (c.memberIds[0] === idB && c.memberIds[1] === idA)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 批22：英雄連攜技結算——兩名英雄短時間攻擊同一目標累積連攜值，滿即觸發額外傷害＋「連攜技!」橫幅＋雙人特效線
+   */
+  private handleHeroComboHit(
+    heroId: string,
+    heroName: string,
+    heroAtk: number,
+    target: BaseScene['liveEnemies'][number]
+  ): void {
+    if (!this.liveBattleActive || target.hp <= 0 || !target.sprite.active) return;
+    if (target.combatUid === undefined) {
+      target.combatUid = this.nextEnemyCombatUid;
+      this.nextEnemyCombatUid += 1;
+    }
+
+    // 判斷是否有與該目標最近攻擊者構成 HERO_PAIR_COMBOS 羈絆
+    const snapBefore = this.comboSystem.getSnapshot();
+    const prevTracker = snapBefore.activeTrackers.find((t) => t.targetUid === target.combatUid);
+    const isPartner =
+      prevTracker !== undefined &&
+      prevTracker.lastHeroId !== heroId &&
+      this.areHeroesPairComboPartners(prevTracker.lastHeroId, heroId);
+
+    const evt = this.comboSystem.recordHeroHit({
+      heroId,
+      heroName,
+      heroAtk,
+      targetUid: target.combatUid,
+      nowMs: this.simTimeMs,
+      isPairComboPartner: isPartner,
+    });
+    if (!evt) return;
+
+    const bonusDealt = this.applyHeroTechHitToEnemy(
+      target,
+      evt.bonusDamage,
+      false,
+      null,
+      undefined,
+      true
+    );
+
+    const groundY = this.getSurfaceGroundY();
+    const hitY = target.isEnemyFacility
+      ? target.sprite.y - 24
+      : target.flying
+        ? target.sprite.y - 26
+        : groundY - (target.isGiant ? 66 : 28);
+
+    this.spawnDamageNumber(target.sprite.x, hitY - 22, bonusDealt, 'crit');
+    this.spawnStatusPopup(target.sprite.x, hitY - 40, `★ ${evt.bannerTitle} +${bonusDealt}`, PALETTE.GOLD_BRIGHT);
+    this.battleParticlePool.spawnSpecialBurst(
+      target.sprite.x,
+      hitY,
+      PALETTE_HEX.GOLD_BRIGHT,
+      PALETTE_HEX.CYBER_CYAN,
+      target.isGiant
+    );
+    audioSystem.playSfx('special');
+
+    // 雙人能量充能連動 pair_combo
+    const defA = this.liveDefenders.find((d) => d.id === evt.heroAId && d.hp > 0 && d.sprite.active);
+    const defB = this.liveDefenders.find((d) => d.id === evt.heroBId && d.hp > 0 && d.sprite.active);
+    if (defA) defA.energy = Math.min(100, defA.energy + 15);
+    if (defB) defB.energy = Math.min(100, defB.energy + 15);
+
+    // 雙人特效線與閃光（繪製於既有 comboFxGraphics）
+    const g = this.comboFxGraphics;
+    g.clear();
+    const ax = defA ? defA.sprite.x : target.sprite.x - 110;
+    const ay = defA ? defA.sprite.y - 28 : hitY;
+    const bx = defB ? defB.sprite.x : target.sprite.x - 70;
+    const by = defB ? defB.sprite.y - 28 : hitY - 12;
+    g.lineStyle(7, PALETTE_HEX.GOLD_BRIGHT, 0.55);
+    g.lineBetween(ax, ay, target.sprite.x, hitY);
+    g.lineStyle(7, PALETTE_HEX.CYBER_CYAN, 0.55);
+    g.lineBetween(bx, by, target.sprite.x, hitY);
+    g.lineStyle(2.5, PALETTE_HEX.PURE_WHITE, 0.96);
+    g.lineBetween(ax, ay, target.sprite.x, hitY);
+    g.lineBetween(bx, by, target.sprite.x, hitY);
+    g.lineStyle(3.5, PALETTE_HEX.GOLD_BRIGHT, 0.92);
+    g.strokeCircle(target.sprite.x, hitY, 34);
+    this.time.delayedCall(280, () => {
+      if (this.scene.isActive()) g.clear();
+    });
+
+    // 非阻斷式頂部橫幅「連攜技!」
+    const vw = this.scale.width;
+    const banner = this.trackOrigPresentationObject(
+      this.add
+        .container(vw * 0.5, 114)
+        .setScrollFactor(0)
+        .setDepth(9646)
+        .setAlpha(0)
+        .setScale(0.85)
+    );
+    const bg = this.add.graphics();
+    bg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.9);
+    bg.fillRoundedRect(-170, -24, 340, 48, 6);
+    bg.lineStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.96);
+    bg.strokeRoundedRect(-170, -24, 340, 48, 6);
+    const titleTxt = this.add
+      .text(0, -8, `⚡ ${evt.bannerTitle} ⚡`, {
+        fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+        stroke: PALETTE.VOID_BLACK,
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0.5)
+      .setResolution(2);
+    const subTxt = this.add
+      .text(0, 12, evt.subtitle, {
+        fontFamily: '"Microsoft JhengHei", "PingFang HK", "Noto Sans TC", sans-serif',
+        fontSize: '11px',
+        color: PALETTE.CYBER_CYAN,
+      })
+      .setOrigin(0.5, 0.5)
+      .setResolution(2);
+    banner.add([bg, titleTxt, subTxt]);
+    this.tweens.add({
+      targets: banner,
+      alpha: 1,
+      scaleX: 1,
+      scaleY: 1,
+      duration: 140,
+      ease: 'Back.easeOut',
+      onComplete: () => {
+        if (!banner.active) return;
+        this.tweens.add({
+          targets: banner,
+          alpha: 0,
+          y: 92,
+          delay: 680,
+          duration: 240,
+          ease: 'Cubic.easeIn',
+          onComplete: () => {
+            if (banner.active) banner.destroy();
+          },
+        });
+      },
+    });
   }
 
   private spawnChainLightningArc(
@@ -17225,6 +17659,11 @@ export class BaseScene extends Phaser.Scene {
         if (e.freezeMs > 0 || e.slowMs > 0) {
           this.battleHpGraphics.fillStyle(PALETTE_HEX.CYBER_CYAN, 1);
           this.battleHpGraphics.fillRect(barX - 5, barY, 3, 3);
+        }
+        if (e.tacticState && e.tacticState.role !== 'normal') {
+          const tMeta = TACTICAL_ROLE_META[e.tacticState.role];
+          this.battleHpGraphics.fillStyle(tMeta.colorHex, 1);
+          this.battleHpGraphics.fillCircle(barX - 6, barY + Math.floor(h * 0.5), 3);
         }
       }
 
@@ -18110,6 +18549,13 @@ export class BaseScene extends Phaser.Scene {
       this.spawnSparkBurst(target.x, groundY - 34, true);
       this.spawnSurfaceExplosion(target.x, groundY - 26, this.surfaceEntranceHp <= 0);
       if (this.surfaceEntranceHp <= 0) {
+        const hasMonster = this.liveEnemies.some((e) => e.isGiantMonster && e.hp > 0);
+        this.weatherCitizenNews.onCityDamaged(
+          Math.floor(this.gameHours / 24) + 1,
+          target.name,
+          true,
+          hasMonster
+        );
         const loss = Math.min(this.economySystem.state.funds, target.loss);
         if (loss > 0) {
           this.economySystem.addFunds(-loss);
@@ -18153,6 +18599,13 @@ export class BaseScene extends Phaser.Scene {
       if (loss > 0) {
         this.economySystem.addFunds(-loss);
       }
+      const hasMonster = this.liveEnemies.some((e) => e.isGiantMonster && e.hp > 0);
+      this.weatherCitizenNews.onCityDamaged(
+        Math.floor(this.gameHours / 24) + 1,
+        target.name,
+        true,
+        hasMonster
+      );
       this.adjustMorale(-3);
       audioSystem.playSfx('explosion');
       const pop = this.add
@@ -19103,6 +19556,7 @@ export class BaseScene extends Phaser.Scene {
               def,
               def.weaknessTypes
             );
+            this.handleHeroComboHit(def.id, def.name, def.atk, target);
             const isHeroSpecialHit = def.isWolverine || def.isR1Hero;
             this.spawnDamageNumber(
               target.sprite.x,
@@ -19184,6 +19638,7 @@ export class BaseScene extends Phaser.Scene {
                 def,
                 def.weaknessTypes
               );
+              this.handleHeroComboHit(def.id, def.name, def.atk, target);
               this.spawnDamageNumber(target.sprite.x, aimY - 12, dealt, 'player');
               const isStationary = Boolean(
                 target.isOutpost || target.isTurretDefender || target.isEnemyFacility
@@ -19213,6 +19668,9 @@ export class BaseScene extends Phaser.Scene {
                 pelletCount: 3,
                 applyHeroTechEffects: true,
                 attackWeaknessTypes: def.weaknessTypes,
+                attackerHeroId: def.id,
+                attackerHeroName: def.name,
+                attackerHeroAtk: def.atk,
               });
             }
           }
@@ -19267,7 +19725,7 @@ export class BaseScene extends Phaser.Scene {
       }
     }
 
-    // 3. 敵軍推進與反擊光彈（含巨大怪獸 Boss 攻擊防禦者／巨大機器人／地面設施／入口）
+    // 3. 敵軍推進與反擊光彈（含批22 敵 AI 分工佯攻／包抄／集火＋巨大怪獸 Boss 攻擊）
     let entranceBreached = false;
     const activeHeroMech =
       this.liveHeroMech &&
@@ -19291,7 +19749,46 @@ export class BaseScene extends Phaser.Scene {
       );
       this.emitHudState();
     }
+
+    // 批22：收集我方存活目標清單供戰術分工決策（零配置重用 buffer）
+    this.tacticCandidatesBuf.length = 0;
+    for (let di = 0; di < this.liveDefenders.length; di += 1) {
+      const cand = this.liveDefenders[di]!;
+      if (cand.fusedHidden || cand.hp <= 0 || !cand.sprite.active) continue;
+      this.tacticCandidatesBuf.push({
+        id: cand.id,
+        x: cand.sprite.x,
+        hp: cand.hp,
+        maxHp: cand.maxHp,
+        def: cand.def,
+        isMelee: cand.isMelee,
+        isMech: false,
+      });
+    }
+    if (activeHeroMech) {
+      this.tacticCandidatesBuf.push({
+        id: activeHeroMech.id,
+        x: activeHeroMech.sprite.x,
+        hp: activeHeroMech.hp,
+        maxHp: activeHeroMech.maxHp,
+        def: 40,
+        isMelee: activeHeroMech.isMeleeBias,
+        isMech: true,
+      });
+    }
+    const squadFocusTargetId = selectFocusTargetId(this.tacticCandidatesBuf);
+
     for (const enemy of this.liveEnemies) {
+      if (enemy.tacticBadge && enemy.tacticBadge.active) {
+        const bOff = enemy.isGiantMonster
+          ? 174
+          : enemy.isGiant
+            ? 148
+            : enemy.isR1Villain
+              ? 78
+              : 66;
+        enemy.tacticBadge.setPosition(enemy.sprite.x, enemy.sprite.y - bOff);
+      }
       if (enemy.freezeMs > 0) {
         this.syncGiantWalkAnimation(
           enemy.sprite,
@@ -19305,31 +19802,45 @@ export class BaseScene extends Phaser.Scene {
       }
       const enemySlowMult = enemy.slowMs > 0 ? Math.max(0.35, 1 - enemy.slowPct) : 1;
       enemy.fireCooldownMs = Math.max(0, enemy.fireCooldownMs - delta * enemySlowMult);
-      let nearestDef: BaseScene['liveDefenders'][number] | undefined;
-      for (let di = 0; di < this.liveDefenders.length; di += 1) {
-        const cand = this.liveDefenders[di]!;
-        if (!cand.fusedHidden && cand.hp > 0 && cand.sprite.active) {
-          nearestDef = cand;
-          break;
-        }
-      }
-      let targetX = entranceX;
-      let hasPlayerTarget = false;
-      if (nearestDef && activeHeroMech) {
-        const defDist = Math.abs(enemy.sprite.x - nearestDef.sprite.x);
-        const mechDist = Math.abs(enemy.sprite.x - activeHeroMech.sprite.x);
-        targetX = mechDist < defDist ? activeHeroMech.sprite.x : nearestDef.sprite.x;
-        hasPlayerTarget = true;
-      } else if (nearestDef) {
-        targetX = nearestDef.sprite.x;
-        hasPlayerTarget = true;
-      } else if (activeHeroMech) {
-        targetX = activeHeroMech.sprite.x;
-        hasPlayerTarget = true;
-      }
       const isStationary = Boolean(
         enemy.isOutpost || enemy.isTurretDefender || enemy.isEnemyFacility
       );
+      if (!enemy.tacticState) {
+        enemy.tacticState = createEnemyTacticState('normal');
+      }
+
+      const tacticalDecision = resolveEnemyTacticalDecision({
+        state: enemy.tacticState,
+        enemyX: enemy.sprite.x,
+        enemyRangePx: enemy.rangePx,
+        candidates: this.tacticCandidatesBuf,
+        focusTargetId: squadFocusTargetId,
+        entranceX,
+        deltaMs: delta,
+      });
+
+      let nearestDef: BaseScene['liveDefenders'][number] | undefined;
+      if (tacticalDecision.targetId) {
+        for (let di = 0; di < this.liveDefenders.length; di += 1) {
+          const cand = this.liveDefenders[di]!;
+          if (!cand.fusedHidden && cand.hp > 0 && cand.sprite.active && cand.id === tacticalDecision.targetId) {
+            nearestDef = cand;
+            break;
+          }
+        }
+      }
+      if (!nearestDef && (!activeHeroMech || tacticalDecision.targetId !== activeHeroMech.id)) {
+        for (let di = 0; di < this.liveDefenders.length; di += 1) {
+          const cand = this.liveDefenders[di]!;
+          if (!cand.fusedHidden && cand.hp > 0 && cand.sprite.active) {
+            nearestDef = cand;
+            break;
+          }
+        }
+      }
+
+      let targetX = tacticalDecision.targetX;
+      const hasPlayerTarget = this.tacticCandidatesBuf.length > 0;
       const surfFacilityTarget =
         !hasPlayerTarget && isBaseDefenseWave && !isStationary
           ? this.resolveSurfaceFacilityTarget(enemy.sprite.x)
@@ -19349,13 +19860,26 @@ export class BaseScene extends Phaser.Scene {
       if (
         !isStationary &&
         enemy.speed > 0 &&
-        (surfFacilityTarget ? absDist > stopDistForEnemy : dist > stopDistForEnemy) &&
         !isProceduralAttackLocked(enemy.motion)
       ) {
-        enemyMoving = true;
-        const turnMoveMult = enemy.isGiant && enemy.motion.turnTimerMs > 0 ? 0.2 : 1;
-        const moveDir = surfFacilityTarget ? enemyDir : -1;
-        enemy.sprite.x += moveDir * enemy.speed * enemySlowMult * turnMoveMult * weatherMoveMult * dt;
+        if (surfFacilityTarget) {
+          if (absDist > stopDistForEnemy) {
+            enemyMoving = true;
+            const turnMoveMult = enemy.isGiant && enemy.motion.turnTimerMs > 0 ? 0.2 : 1;
+            enemy.sprite.x += enemyDir * enemy.speed * enemySlowMult * turnMoveMult * weatherMoveMult * dt;
+          }
+        } else if (tacticalDecision.desiredMoveDir !== 0) {
+          enemyMoving = true;
+          const turnMoveMult = enemy.isGiant && enemy.motion.turnTimerMs > 0 ? 0.2 : 1;
+          enemy.sprite.x +=
+            tacticalDecision.desiredMoveDir *
+            enemy.speed *
+            tacticalDecision.speedMult *
+            enemySlowMult *
+            turnMoveMult *
+            weatherMoveMult *
+            dt;
+        }
       }
       if (
         !isStationary &&
@@ -19784,6 +20308,14 @@ export class BaseScene extends Phaser.Scene {
               null,
               p.attackWeaknessTypes
             );
+            if (p.attackerHeroId && p.attackerHeroName) {
+              this.handleHeroComboHit(
+                p.attackerHeroId,
+                p.attackerHeroName,
+                p.attackerHeroAtk ?? p.damage,
+                e
+              );
+            }
             this.spawnDamageNumber(
               e.sprite.x,
               p.sprite.y - 12,
@@ -20052,6 +20584,13 @@ export class BaseScene extends Phaser.Scene {
     for (let i = this.liveEnemies.length - 1; i >= 0; i -= 1) {
       const e = this.liveEnemies[i]!;
       if (e.hp <= 0) {
+        if (e.tacticBadge && e.tacticBadge.active) {
+          e.tacticBadge.destroy();
+          e.tacticBadge = undefined;
+        }
+        if (e.combatUid !== undefined) {
+          this.comboSystem.removeTarget(e.combatUid);
+        }
         if (e.isGiantMonster) {
           this.recordAchievementProgress('defeat_boss', 1, 'add');
         }
@@ -20387,6 +20926,7 @@ export class BaseScene extends Phaser.Scene {
     this.sentaiPreFusionMechState = null;
     this.giantLoadoutSwitchCooldownMs = 0;
     this.resetPairComboCooldowns();
+    this.comboSystem.reset();
     if (this.comboFxGraphics) this.comboFxGraphics.clear();
     if (this.battleLaserGraphics) this.battleLaserGraphics.clear();
     this.clearActiveBeams();
@@ -20924,6 +21464,7 @@ export class BaseScene extends Phaser.Scene {
           this.hoverMarker.setPosition(pos.x, pos.y);
           this.hoverMarker.setVisible(true);
           this.lastHoverCoord = tile;
+          this.updateTrapPlacementPreview(tile);
           if (now - this.lastHoverEmitAtMs >= HOVER_HUD_THROTTLE_MS) {
             this.lastHoverEmitAtMs = now;
             this.emitHudState();
@@ -20932,6 +21473,7 @@ export class BaseScene extends Phaser.Scene {
       } else if (this.lastHoverCoord !== null) {
         this.hoverMarker.setVisible(false);
         this.lastHoverCoord = null;
+        this.updateTrapPlacementPreview(null);
         if (now - this.lastHoverEmitAtMs >= HOVER_HUD_THROTTLE_MS) {
           this.lastHoverEmitAtMs = now;
           this.emitHudState();
@@ -21133,6 +21675,7 @@ export class BaseScene extends Phaser.Scene {
   private selectTool(tool: BaseToolMode): void {
     if (this.inBattle) return;
     this.currentTool = tool;
+    this.updateTrapPlacementPreview(this.lastHoverCoord);
     this.emitHudState();
   }
 
@@ -21979,6 +22522,8 @@ export class BaseScene extends Phaser.Scene {
         textureKey: e.sprite.texture?.key ?? null,
         fireCooldownMs: Math.round(e.fireCooldownMs),
         attackCount: e.attackCount ?? 0,
+        tacticRole: e.tacticState?.role ?? 'normal',
+        tacticTargetId: e.tacticState?.lockedTargetId ?? null,
       });
     }
 
@@ -22137,6 +22682,42 @@ export class BaseScene extends Phaser.Scene {
           jetAmmo: SUPPORT_JET_AMMO_COST,
         },
       },
+      roomLighting: (() => {
+        const diag = this.roomLighting?.getDiagnostics();
+        return {
+          enabled: diag?.enabled ?? false,
+          litRoomCount: diag?.litRoomCount ?? 0,
+          activeDustCount: diag?.activeDustCount ?? 0,
+          parallaxEnabled: diag?.parallaxEnabled ?? false,
+        };
+      })(),
+      tacticsRoles: enemySurfaceUnits.map((u) => ({
+        id: u.id,
+        role: u.tacticRole ?? 'normal',
+        targetId: u.tacticTargetId ?? null,
+      })),
+      heroCombo: this.comboSystem.getSnapshot(),
+      citizenEconomy: (() => {
+        const wcnSnap = this.weatherCitizenNews.getHudSnapshot();
+        return {
+          satisfaction: wcnSnap.satisfaction,
+          panic: wcnSnap.panic,
+          citizenIncomeMult: wcnSnap.citizenIncomeMult,
+          combinedSurfaceIncomeMult: wcnSnap.combinedSurfaceIncomeMult,
+          projectedSurfaceBase: qaProj.surfaceBase,
+        };
+      })(),
+      trapCombos: this.roomSystem.traps.map((t) => {
+        const c = evaluateTrapCombo(t, this.roomSystem.traps);
+        return {
+          id: t.id,
+          type: t.type,
+          tx: t.tx,
+          ty: t.ty,
+          combos: c.combos,
+          label: c.label,
+        };
+      }),
     };
   }
 
@@ -22472,6 +23053,7 @@ export class BaseScene extends Phaser.Scene {
       const vIdx = this.liveEnemies.length;
       const spawnX = ox + (centerTx + 9.5 + vIdx * 0.85) * tw;
       this.spawnExpandedVillainEnemy(villainDef, spawnX, groundY, vIdx, 1, 1);
+      this.assignEnemyTacticsForCurrentWave();
       return;
     }
 
@@ -22650,6 +23232,62 @@ export class BaseScene extends Phaser.Scene {
       },
       triggerOrigPresentation: (kind: string): boolean => {
         return this.triggerOrigPresentationForQa(kind);
+      },
+      setDifficulty: (difficulty: DifficultyId): QaStateSnapshot => {
+        if (isDifficultyId(difficulty)) {
+          this.difficulty = difficulty;
+          this.persistDifficulty(difficulty);
+          this.emitHudState();
+        }
+        return this.getQaStateSnapshot();
+      },
+      setCitizenSatisfaction: (satisfaction: number, panic?: number): QaStateSnapshot => {
+        this.weatherCitizenNews.satisfaction = Phaser.Math.Clamp(Math.round(satisfaction), 0, 100);
+        if (typeof panic === 'number' && Number.isFinite(panic)) {
+          this.weatherCitizenNews.panic = Phaser.Math.Clamp(Math.round(panic), 0, 100);
+        }
+        this.emitHudState();
+        return this.getQaStateSnapshot();
+      },
+      triggerHeroComboTest: (): QaStateSnapshot => {
+        if (!this.liveBattleActive) {
+          return this.getQaStateSnapshot();
+        }
+        const target = this.liveEnemies.find((e) => e.hp > 0 && e.sprite.active);
+        const defs = this.liveDefenders.filter((d) => !d.fusedHidden && d.hp > 0 && d.sprite.active);
+        if (target && defs.length >= 2) {
+          const heroA = defs[0]!;
+          const heroB = defs[1]!;
+          for (let step = 0; step < 3; step += 1) {
+            this.simTimeMs += 200;
+            this.handleHeroComboHit(heroA.id, heroA.name, heroA.atk, target);
+            this.simTimeMs += 200;
+            this.handleHeroComboHit(heroB.id, heroB.name, heroB.atk, target);
+          }
+        }
+        return this.getQaStateSnapshot();
+      },
+      setupTrapComboTest: (): QaStateSnapshot => {
+        // 於 B1 已開挖連續 3 格放置 damage + capture + instakill 驗證三連組合
+        const ty = 1;
+        const startTx = Math.max(2, Math.floor(this.mapSystem.width / 2) - 4);
+        const types: readonly TrapId[] = ['damage_trap', 'capture_trap', 'instakill_trap'];
+        let offset = 0;
+        for (let i = 0; i < types.length; i += 1) {
+          const tx = startTx + offset;
+          const tile = this.mapSystem.getTile(tx, ty);
+          if (tile && tile.geology !== 'excavated') {
+            this.mapSystem.dig(tx, ty);
+            this.refreshTileVisual(tx, ty);
+          }
+          if (this.roomSystem.getRoomAt(tx, ty) === null && this.roomSystem.getTrapAt(tx, ty) === null) {
+            this.roomSystem.buildTrap(types[i]!, tx, ty, this.mapSystem, 999999);
+          }
+          offset += TRAP_DEFS[types[i]!].width;
+        }
+        this.rebuildRoomVisuals();
+        this.emitHudState();
+        return this.getQaStateSnapshot();
       },
     };
     this.qaHookRef = hook;

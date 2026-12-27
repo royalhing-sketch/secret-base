@@ -13,6 +13,7 @@ import {
   TrapId,
 } from '../data/rooms';
 import { MapSystem } from './mapSystem';
+import { evaluateTrapCombo, type TrapComboId } from './trapCombo';
 
 export const MAX_UNDERGROUND_ROOMS = 60; // 設計文件 §5.2
 export const MAX_TRAPS = 20; // 設計文件 §5.2：陷阱合計 20
@@ -58,6 +59,11 @@ export interface TrapTriggerResult {
   remainingCharges: number;
   maxCharges: number;
   level: number;
+  /** 批22：相鄰陷阱組合加成結果（additive optional） */
+  comboIds?: readonly TrapComboId[];
+  comboLabel?: string;
+  splashDamage?: number;
+  splashRadiusPx?: number;
 }
 
 export interface RoomActionResult {
@@ -318,8 +324,21 @@ export class RoomSystem {
     trap.charges = remaining;
     trap.cooldownMs = def.cooldownMs;
 
-    const dmg = getTrapDamage(trap.type, level);
-    const chance = getTrapTriggerChance(trap.type, level);
+    const combo = evaluateTrapCombo(trap, this.traps);
+    const dmg = Math.round(getTrapDamage(trap.type, level) * combo.damageMult);
+    const baseChance = getTrapTriggerChance(trap.type, level);
+    const splashDamage =
+      combo.chainSplashDamageRatio > 0
+        ? Math.max(10, Math.round(dmg * combo.chainSplashDamageRatio))
+        : 0;
+    const comboMeta = combo.active
+      ? {
+          comboIds: combo.combos,
+          comboLabel: combo.label,
+          splashDamage,
+          splashRadiusPx: combo.chainSplashRadiusPx,
+        }
+      : {};
 
     if (trap.type === 'damage_trap') {
       return {
@@ -330,10 +349,12 @@ export class RoomSystem {
         remainingCharges: remaining,
         maxCharges,
         level,
+        ...comboMeta,
       };
     }
 
     if (trap.type === 'capture_trap') {
+      const chance = Math.min(0.98, baseChance + combo.captureChanceBonus);
       const captured = rng() < chance;
       return {
         triggered: true,
@@ -343,9 +364,11 @@ export class RoomSystem {
         remainingCharges: remaining,
         maxCharges,
         level,
+        ...comboMeta,
       };
     }
 
+    const chance = Math.min(0.98, baseChance + combo.instakillChanceBonus);
     const killed = rng() < chance;
     return {
       triggered: true,
@@ -355,6 +378,7 @@ export class RoomSystem {
       remainingCharges: remaining,
       maxCharges,
       level,
+      ...comboMeta,
     };
   }
 

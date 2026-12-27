@@ -287,16 +287,16 @@ export class WeatherNewsOverlay {
     this.snapshot = snap;
     const compact = this.lastScreenW < 760;
     const pillLabel = compact
-      ? `${snap.weather.icon}${snap.weather.label}｜滿${snap.satisfaction} 恐${snap.panic}`
-      : `${snap.weather.icon} ${snap.weather.label}｜${snap.citizenMoodLabel} 滿意${snap.satisfaction} 恐慌${snap.panic}`;
+      ? `${snap.weather.icon}${snap.weather.label}｜滿${snap.satisfaction} ×${snap.combinedSurfaceIncomeMult.toFixed(2)}`
+      : `${snap.weather.icon} ${snap.weather.label}｜滿意${snap.satisfaction} 恐慌${snap.panic} 收入×${snap.combinedSurfaceIncomeMult.toFixed(2)}`;
     this.statusPillText.setText(pillLabel);
     this.statusPillText.setColor(
       snap.panic >= 60 ? PALETTE.CRIMSON_RED : snap.weather.accentCss
     );
 
     const pillW = Math.min(
-      compact ? 195 : 295,
-      Math.max(compact ? 148 : 220, Math.ceil(this.statusPillText.width + 18))
+      compact ? 215 : 345,
+      Math.max(compact ? 158 : 240, Math.ceil(this.statusPillText.width + 18))
     );
     this.statusPillBg.setSize(pillW, TICKER_HEIGHT - 6);
     if (this.statusPillBg.input?.hitArea instanceof Phaser.Geom.Rectangle) {
@@ -418,7 +418,7 @@ export class WeatherNewsOverlay {
       ? '放送局維穩：運作中（減緩恐慌升幅）'
       : '放送局維穩：未建造（建醫院／放送局可大幅降恐慌）';
     this.citizenDetailText.setText(
-      `地上收入綜合倍率：×${snap.combinedSurfaceIncomeMult.toFixed(2)}（天氣 ×${w.surfaceIncomeMult.toFixed(2)} × 市民 ×${snap.citizenIncomeMult.toFixed(2)}）｜${prText}`
+      `地上收入倍率：×${snap.combinedSurfaceIncomeMult.toFixed(2)}（滿意線性 ×${snap.citizenIncomeMult.toFixed(2)} [0.70–1.30] × 天氣 ×${w.surfaceIncomeMult.toFixed(2)}）｜勝仗・地上設施↑ 敗仗・城市遭毀↓｜${prText}`
     );
 
     for (let i = 0; i < this.newsRowTexts.length; i += 1) {
