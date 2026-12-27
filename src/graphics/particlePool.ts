@@ -181,39 +181,85 @@ export class PixelParticlePool {
     }
   }
 
-  /** 受擊火花飛濺粒子（帶擊退方向性） */
+  /** 受擊火花飛濺粒子（帶擊退方向性＋批22 強化亮芯與熱火花飛散） */
   public spawnHitSparks(
     x: number,
     y: number,
     knockbackDir: number,
     heavy = false
   ): void {
-    const count = this.scaleCount(heavy ? 9 : 5);
     const baseDir = knockbackDir === 0 ? 1 : knockbackDir;
+
+    // 命中亮芯閃點（零配置物件池）
+    const flash = this.acquireSlot();
+    if (flash) {
+      flash.shape = 'diamond';
+      flash.x = x;
+      flash.y = y;
+      flash.vx = baseDir * 14;
+      flash.vy = -8;
+      flash.gravity = 0;
+      flash.drag = 0.84;
+      flash.lifeMs = heavy ? 145 : 105;
+      flash.maxLifeMs = flash.lifeMs;
+      flash.size = heavy ? 8 : 5.5;
+      flash.endSize = 1;
+      flash.color = PALETTE_HEX.PURE_WHITE;
+      flash.secondaryColor = PALETTE_HEX.GOLD_BRIGHT;
+      flash.alpha = 0.96;
+      flash.wobblePhase = 0;
+      flash.wobbleAmp = 0;
+      flash.pullStrength = 0;
+    }
+
+    if (heavy) {
+      const ring = this.acquireSlot();
+      if (ring) {
+        ring.shape = 'ring';
+        ring.x = x;
+        ring.y = y;
+        ring.vx = 0;
+        ring.vy = 0;
+        ring.gravity = 0;
+        ring.drag = 1;
+        ring.lifeMs = 190;
+        ring.maxLifeMs = 190;
+        ring.size = 4;
+        ring.endSize = 20;
+        ring.color = PALETTE_HEX.GOLD_BRIGHT;
+        ring.secondaryColor = PALETTE_HEX.PURE_WHITE;
+        ring.alpha = 0.82;
+        ring.wobblePhase = 0;
+        ring.wobbleAmp = 0;
+        ring.pullStrength = 0;
+      }
+    }
+
+    const count = this.scaleCount(heavy ? 13 : 8);
     for (let i = 0; i < count; i += 1) {
       const s = this.acquireSlot();
       if (!s) break;
-      const angle = (this.nextRand() - 0.5) * 2.2;
-      const speed = (heavy ? 95 : 70) + this.nextRand() * 115;
-      s.shape = i % 3 === 0 ? 'streak' : 'pixel';
+      const angle = (this.nextRand() - 0.5) * 2.4;
+      const speed = (heavy ? 115 : 82) + this.nextRand() * (heavy ? 145 : 120);
+      s.shape = i % 2 === 0 ? 'streak' : i % 5 === 0 ? 'diamond' : 'pixel';
       s.x = x + (this.nextRand() - 0.5) * 6;
       s.y = y + (this.nextRand() - 0.5) * 8;
       s.vx = Math.cos(angle) * speed * baseDir;
-      s.vy = Math.sin(angle) * speed - 45;
-      s.gravity = 290;
-      s.drag = 0.94;
-      s.lifeMs = 170 + this.nextRand() * 190;
+      s.vy = Math.sin(angle) * speed - 52;
+      s.gravity = 310;
+      s.drag = 0.93;
+      s.lifeMs = (heavy ? 200 : 170) + this.nextRand() * 200;
       s.maxLifeMs = s.lifeMs;
-      s.size = heavy ? 3 : 2;
+      s.size = heavy ? 3.2 : 2.2;
       s.endSize = 1;
       s.color =
-        i % 3 === 0
+        i % 4 === 0
           ? PALETTE_HEX.PURE_WHITE
           : i % 2 === 0
             ? PALETTE_HEX.GOLD_BRIGHT
             : PALETTE_HEX.AMBER_ORANGE;
       s.secondaryColor = PALETTE_HEX.CRIMSON_RED;
-      s.alpha = 0.95;
+      s.alpha = 0.96;
       s.wobblePhase = 0;
       s.wobbleAmp = 0;
       s.pullStrength = 0;
