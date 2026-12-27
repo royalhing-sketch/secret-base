@@ -1,3 +1,4 @@
+import { BALANCE_CONFIG } from '../data/balance';
 import type { FactionId } from '../data/goods';
 import {
   findExpandedUnitById,
@@ -284,7 +285,7 @@ export class PersonnelSystem {
     for (const u of this.roster) {
       if (!u.active) continue;
       if (u.category === 'doctor' || u.category === 'worker') {
-        total += Math.floor(u.hireCost / 10);
+        total += Math.floor(u.hireCost * BALANCE_CONFIG.economy.personnelPayrollRatio);
       }
     }
     return total;
@@ -354,7 +355,7 @@ export class PersonnelSystem {
     const operationalMedicalRooms = rooms.filter(
       (r) => r.type === 'medical' && r.status === 'operational'
     ).length;
-    const clampedEff = Math.max(0.1, Math.min(1, Number.isFinite(medicalEff) ? medicalEff : 1));
+    const clampedEff = Math.max(0.1, Math.min(1.5, Number.isFinite(medicalEff) ? medicalEff : 1));
     const hpPerHour =
       operationalMedicalRooms > 0
         ? Math.round(Math.max(0.8, 2.5 * operationalMedicalRooms * clampedEff) * 10) / 10
@@ -426,7 +427,7 @@ export class PersonnelSystem {
       (r) => r.type === 'medical' && r.status === 'operational'
     ).length;
     const restEff = Math.max(0.25, Math.min(1, efficiency?.restEff ?? 1));
-    const medicalEff = Math.max(0.1, Math.min(1, efficiency?.medicalEff ?? 1));
+    const medicalEff = Math.max(0.1, Math.min(1.5, efficiency?.medicalEff ?? 1));
     // 有運作中保健室：每日額外診治回血（隨保健室數及醫護效率提升）；冇保健室只靠極慢自然回復
     const dailyMedicalBonus =
       operationalMedicalRooms > 0
@@ -485,12 +486,13 @@ export class PersonnelSystem {
       if (!unit) continue;
       unit.hp = Math.max(1, Math.min(unit.maxHp, res.hp));
       if (victory && res.survived && unit.level < 99) {
-        unit.level += 2;
-        unit.maxHp = Math.min(999, unit.maxHp + 16);
-        unit.hp = Math.min(unit.maxHp, unit.hp + 20);
-        unit.atk = Math.min(999, unit.atk + 8);
-        unit.def = Math.min(999, unit.def + 5);
-        unit.special = Math.min(999, unit.special + 10);
+        const g = BALANCE_CONFIG.heroVictoryGrowth;
+        unit.level = Math.min(99, unit.level + g.level);
+        unit.maxHp = Math.min(999, unit.maxHp + g.maxHp);
+        unit.hp = Math.min(unit.maxHp, unit.hp + g.postBattleHeal);
+        unit.atk = Math.min(999, unit.atk + g.atk);
+        unit.def = Math.min(999, unit.def + g.def);
+        unit.special = Math.min(999, unit.special + g.special);
       }
     }
   }

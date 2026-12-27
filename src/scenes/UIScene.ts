@@ -51,7 +51,9 @@ import {
   TechNodeDef as HeroTechNodeDef,
 } from '../data/heroTechTree';
 import {
+  ACHIEVEMENT_CATEGORY_LABELS,
   ACHIEVEMENT_DEFS,
+  AchievementCategory,
   AchievementSaveState,
   createDefaultAchievementState,
   CUSTOM_HERO_COLORS,
@@ -79,6 +81,7 @@ import {
 } from '../data/units';
 import {
   getGiantMonsterSheetFrame,
+  getGiantMonsterVariantVisual,
   getGiantRobotSheetFrame,
   getR1HeroSheetFrame,
   getR1VillainSheetFrame,
@@ -126,6 +129,18 @@ import type {
 } from './BaseScene';
 import type { GeologyType, StructureType } from '../systems/mapSystem';
 import type { SurfaceFacilityId, TurretId } from '../data/rooms';
+import { BOND_DEFINITIONS } from '../systems/bondSystem';
+import {
+  EQUIPMENT_CATEGORIES,
+  EQUIPMENT_CATEGORY_ORDER,
+  EquipmentCategory,
+  formatEquipmentComparisonText,
+  getEquipmentByCategory,
+  getEquipmentById,
+  getEquipmentPrereqName,
+  getEquippedItem,
+  isEquipmentPrereqMet,
+} from '../data/equipment';
 import {
   HIRING_ROLE_DEFS,
   HIRING_ROLE_ORDER,
@@ -134,12 +149,30 @@ import {
   STAFF_CAP_PER_ROOM,
 } from '../systems/staffHiring';
 import {
+  SPY_FUNDING_CONFIGS,
+  SPY_FUNDING_ORDER,
+  SPY_MISSION_DEFS,
+  SPY_MISSION_ORDER,
+  type SpyFundingTier,
+  type SpyHudSnapshot,
+  type SpyMissionType,
+} from '../systems/spySystem';
+import {
+  MAX_ONSEN_ENHANCE_LEVEL,
+  RECRUIT_POOL_SIZE,
+  RECRUIT_RARITIES,
+  TRAINING_COURSE_ORDER,
+  TRAINING_COURSES,
+  type TrainingCourseId,
+} from '../systems/lifeSystem';
+import {
   BossIntroOverlay,
   type BossIntroPayload,
   ChapterTransitionOverlay,
   type DialogueShowPayload,
   PortraitDialogueOverlay,
 } from '../ui/storyPresentation';
+import { WeatherNewsOverlay } from '../ui/weatherNewsOverlay';
 
 const GEOLOGY_LABELS: Record<GeologyType, string> = {
   soft: '軟土（可挖）',
@@ -158,8 +191,8 @@ const STRUCTURE_LABELS: Record<StructureType, string> = {
 
 type RightTabId = 'build' | 'surface' | 'research' | 'giants' | 'strategy' | 'manage';
 type BuildSubTabId = 'rooms' | 'defense';
-type ResearchSubTabId = 'tree' | 'legacy';
-type ManageSubTabId = 'hiring' | 'overview';
+type ResearchSubTabId = 'tree' | 'equipment' | 'legacy';
+type ManageSubTabId = 'hiring' | 'overview' | 'bonds' | 'life';
 type UiFontPreset = 'S' | 'M' | 'L';
 type TopBarTier = 'wide' | 'medium' | 'narrow';
 type SaveOverlayMode = 'save' | 'load';
@@ -408,6 +441,7 @@ export class UIScene extends Phaser.Scene {
   private heroTechTreeMaskGfx!: Phaser.GameObjects.Graphics;
   private heroTechTreeGraphGfx!: Phaser.GameObjects.Graphics;
   private heroTechTreeHeaderPointsText!: Phaser.GameObjects.Text;
+  private weatherNewsOverlay!: WeatherNewsOverlay;
   private heroTechTreeViewToggleRect!: Phaser.GameObjects.Rectangle;
   private heroTechTreeViewToggleText!: Phaser.GameObjects.Text;
   private heroTechTreeResetBtnRect!: Phaser.GameObjects.Rectangle;
@@ -493,10 +527,29 @@ export class UIScene extends Phaser.Scene {
   private researchSubTab: ResearchSubTabId = 'tree';
   private researchSubTreeBtn!: Phaser.GameObjects.Rectangle;
   private researchSubTreeTxt!: Phaser.GameObjects.Text;
+  private researchSubEquipBtn!: Phaser.GameObjects.Rectangle;
+  private researchSubEquipTxt!: Phaser.GameObjects.Text;
   private researchSubLegacyBtn!: Phaser.GameObjects.Rectangle;
   private researchSubLegacyTxt!: Phaser.GameObjects.Text;
   private manageTechTreeContainer!: Phaser.GameObjects.Container;
+  private equipmentContainer!: Phaser.GameObjects.Container;
   private legacyResearchContainer!: Phaser.GameObjects.Container;
+  private activeEquipCategory: EquipmentCategory = 'hero';
+  private selectedEquipmentId = 'eq_hero_overdrive';
+  private equipCatBtnRects = new Map<EquipmentCategory, Phaser.GameObjects.Rectangle>();
+  private equipCatBtnTexts = new Map<EquipmentCategory, Phaser.GameObjects.Text>();
+  private equipCurrentText!: Phaser.GameObjects.Text;
+  private equipUnequipBtnRect!: Phaser.GameObjects.Rectangle;
+  private equipUnequipBtnText!: Phaser.GameObjects.Text;
+  private equipCardSlots: Array<{
+    rect: Phaser.GameObjects.Rectangle;
+    text: Phaser.GameObjects.Text;
+    itemId: string;
+  }> = [];
+  private equipDetailText!: Phaser.GameObjects.Text;
+  private equipActionBtnRect!: Phaser.GameObjects.Rectangle;
+  private equipActionBtnText!: Phaser.GameObjects.Text;
+  private equipOverviewText!: Phaser.GameObjects.Text;
   private manageTechTreeLinesGraphics!: Phaser.GameObjects.Graphics;
   private manageTechNodeRects = new Map<string, Phaser.GameObjects.Rectangle>();
   private manageTechNodeTexts = new Map<string, Phaser.GameObjects.Text>();
@@ -511,8 +564,46 @@ export class UIScene extends Phaser.Scene {
   private manageSubHiringTxt!: Phaser.GameObjects.Text;
   private manageSubOverviewBtn!: Phaser.GameObjects.Rectangle;
   private manageSubOverviewTxt!: Phaser.GameObjects.Text;
+  private manageSubBondsBtn!: Phaser.GameObjects.Rectangle;
+  private manageSubBondsTxt!: Phaser.GameObjects.Text;
   private manageHiringContainer!: Phaser.GameObjects.Container;
   private manageOverviewContainer!: Phaser.GameObjects.Container;
+  private manageBondsContainer!: Phaser.GameObjects.Container;
+  private bondsSummaryText!: Phaser.GameObjects.Text;
+  private bondRows = new Map<
+    string,
+    {
+      bg: Phaser.GameObjects.Rectangle;
+      titleText: Phaser.GameObjects.Text;
+      statusText: Phaser.GameObjects.Text;
+      membersText: Phaser.GameObjects.Text;
+      bonusText: Phaser.GameObjects.Text;
+      progressText: Phaser.GameObjects.Text;
+      barGfx: Phaser.GameObjects.Graphics;
+    }
+  >();
+  private manageSubLifeBtn!: Phaser.GameObjects.Rectangle;
+  private manageSubLifeTxt!: Phaser.GameObjects.Text;
+  private manageLifeContainer!: Phaser.GameObjects.Container;
+  private lifeSelectedUnitIdx = 0;
+  private lifeSelectedUnitId: string | null = null;
+  private lifeTrainingInfoText!: Phaser.GameObjects.Text;
+  private lifeTrainingQueueText!: Phaser.GameObjects.Text;
+  private lifeMascotInfoText!: Phaser.GameObjects.Text;
+  private lifeMascotBtn!: Phaser.GameObjects.Rectangle;
+  private lifeMascotBtnText!: Phaser.GameObjects.Text;
+  private lifeRecruitHeaderText!: Phaser.GameObjects.Text;
+  private lifeRecruitRows: Array<{
+    titleText: Phaser.GameObjects.Text;
+    summaryText: Phaser.GameObjects.Text;
+    hireBtn: Phaser.GameObjects.Rectangle;
+    hireBtnText: Phaser.GameObjects.Text;
+    candidateId: string | null;
+    canHire: boolean;
+  }> = [];
+  private lifeOnsenInfoText!: Phaser.GameObjects.Text;
+  private lifeOnsenBtn!: Phaser.GameObjects.Rectangle;
+  private lifeOnsenBtnText!: Phaser.GameObjects.Text;
   private hiringSummaryText!: Phaser.GameObjects.Text;
   private hiringShortageText!: Phaser.GameObjects.Text;
   private hiringRoleRows = new Map<
@@ -554,7 +645,31 @@ export class UIScene extends Phaser.Scene {
   private assaultBtnText!: Phaser.GameObjects.Text;
   private raidBtnReady = false;
   private assaultBtnReady = false;
+  private spyEntryBtnRect!: Phaser.GameObjects.Rectangle;
+  private spyEntryBtnText!: Phaser.GameObjects.Text;
   private evilOpsGroup!: Phaser.GameObjects.Container;
+
+  // 間諜情報局獨立彈窗（批20）
+  private spyOverlay!: Phaser.GameObjects.Container;
+  private selectedSpyFunding: SpyFundingTier = 'standard';
+  private spyStatusText!: Phaser.GameObjects.Text;
+  private spyDefenseText!: Phaser.GameObjects.Text;
+  private spyTrainBtnRect!: Phaser.GameObjects.Rectangle;
+  private spyTrainBtnText!: Phaser.GameObjects.Text;
+  private spyFundingBtns: Array<{
+    tier: SpyFundingTier;
+    rect: Phaser.GameObjects.Rectangle;
+    text: Phaser.GameObjects.Text;
+  }> = [];
+  private spyMissionCards: Array<{
+    missionType: SpyMissionType;
+    rect: Phaser.GameObjects.Rectangle;
+    titleText: Phaser.GameObjects.Text;
+    oddsText: Phaser.GameObjects.Text;
+    descText: Phaser.GameObjects.Text;
+  }> = [];
+  private spyIntelText!: Phaser.GameObjects.Text;
+  private spyReportText!: Phaser.GameObjects.Text;
 
   private rightPanel!: Phaser.GameObjects.Container;
   private drawerViewportContainer!: Phaser.GameObjects.Container;
@@ -688,13 +803,23 @@ export class UIScene extends Phaser.Scene {
   // 成就系統（Achievements）
   private achievementsOverlay!: Phaser.GameObjects.Container;
   private achievementsHeaderText!: Phaser.GameObjects.Text;
+  private achievementsFilterContainer!: Phaser.GameObjects.Container;
   private achievementsListContainer!: Phaser.GameObjects.Container;
+  private achievementsPageContainer!: Phaser.GameObjects.Container;
+  private achievementCategoryFilter: 'all' | AchievementCategory = 'all';
+  private achievementPage = 0;
   private currentAchievements: AchievementSaveState = createDefaultAchievementState();
   private achievementToast!: Phaser.GameObjects.Container;
   private achievementToastTitle!: Phaser.GameObjects.Text;
   private achievementToastDesc!: Phaser.GameObjects.Text;
   private achievementToastQueue: Array<{ title: string; description: string }> = [];
   private achievementToastActive = false;
+
+  // 手機橫屏建議提示與抽屜觸控捲動
+  private landscapePromptOverlay!: Phaser.GameObjects.Container;
+  private portraitPromptDismissed = false;
+  private drawerTouchScrollPointerId: number | null = null;
+  private drawerTouchScrollLastY = 0;
 
   // 拍照模式（Photo Mode）
   private photoModeBar!: Phaser.GameObjects.Container;
@@ -854,6 +979,7 @@ export class UIScene extends Phaser.Scene {
     this.createTopStatusBar();
     this.createRightTabbedPanel();
     this.createBottomToolAndLogDock();
+    this.weatherNewsOverlay = new WeatherNewsOverlay(this);
     this.createOnboardingChecklistHud();
     this.createInvasionAlarmBanner();
     this.createCombatComboBar();
@@ -867,12 +993,14 @@ export class UIScene extends Phaser.Scene {
     this.createCustomHeroOverlay();
     this.createAchievementsOverlay();
     this.createAchievementToast();
+    this.createLandscapePromptOverlay();
     this.createPhotoModeBar();
     this.createHeroTechTreeOverlay();
     this.createReplayOverlay();
     this.createBankruptOverlay();
     this.createMissionClearOverlay();
     this.createEventChoiceOverlay();
+    this.createSpyOverlay();
     this.createDeployOverlay();
     this.createWaveWarningBanner();
     this.createStingerOverlay();
@@ -1020,6 +1148,10 @@ export class UIScene extends Phaser.Scene {
         this.cancelDeployOverlay();
         return;
       }
+      if (this.weatherNewsOverlay?.isModalOpen()) {
+        this.weatherNewsOverlay.closeModal();
+        return;
+      }
       if (this.settingsOverlay?.visible) {
         this.settingsOverlay.setVisible(false);
         this.registry.set('pointerOverUI', false);
@@ -1073,7 +1205,11 @@ export class UIScene extends Phaser.Scene {
         this.renderState(this.lastHudState);
       }
     };
+    const onOrientationChange = (): void => {
+      this.time.delayedCall(120, onScaleResize);
+    };
     this.scale.on('resize', onScaleResize);
+    window.addEventListener('orientationchange', onOrientationChange);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       if (this.qualityUnsubscribe) {
@@ -1081,6 +1217,7 @@ export class UIScene extends Phaser.Scene {
         this.qualityUnsubscribe = null;
       }
       this.scale.off('resize', onScaleResize);
+      window.removeEventListener('orientationchange', onOrientationChange);
       this.game.events.off('special:closeup', onSpecialCloseup);
       this.game.events.off('special:closeupEnd', onSpecialCloseupEnd);
       this.game.events.off('event:prompt', onEventPrompt);
@@ -1128,6 +1265,7 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('combo:cutin', onComboCutin);
       this.destroyCustomHeroInput();
       this.destroyReplaySeedInput();
+      this.weatherNewsOverlay?.destroy();
       this.game.events.off('hud:update', onHudUpdate);
       this.game.events.off('cutscene:show', onCutsceneShow);
       this.game.events.off('achievement:unlocked', onAchievementUnlocked);
@@ -1144,6 +1282,26 @@ export class UIScene extends Phaser.Scene {
     this.chapterTransitionOverlay?.update(delta);
     this.portraitDialogueOverlay?.update(delta);
     this.bossIntroOverlay?.update(delta);
+    this.weatherNewsOverlay?.update(delta);
+
+    const anyModalVisible = Boolean(
+      this.achievementsOverlay?.visible ||
+        this.settingsOverlay?.visible ||
+        this.codexOverlay?.visible ||
+        this.tutorialOverlay?.visible ||
+        this.saveOverlay?.visible ||
+        this.deployOverlay?.visible ||
+        this.eventOverlay?.visible ||
+        this.customHeroOverlay?.visible ||
+        this.replayOverlay?.visible ||
+        this.heroTechTreeOverlay?.visible ||
+        this.bankruptOverlay?.visible ||
+        this.clearOverlay?.visible ||
+        this.landscapePromptOverlay?.visible
+    );
+    if (this.registry.get('uiModalOpen') !== anyModalVisible) {
+      this.registry.set('uiModalOpen', anyModalVisible);
+    }
 
     if (this.settingsOverlay?.visible && time - this.lastSettingsFpsRefreshMs >= 500) {
       this.lastSettingsFpsRefreshMs = time;
@@ -1435,6 +1593,7 @@ export class UIScene extends Phaser.Scene {
           obj === this.bankruptOverlay ||
           obj === this.clearOverlay ||
           obj === this.eventOverlay ||
+          obj === this.spyOverlay ||
           obj === this.deployOverlay ||
           obj === this.specialBanner ||
           obj === this.combatComboBar ||
@@ -1442,6 +1601,7 @@ export class UIScene extends Phaser.Scene {
           obj === this.customHeroOverlay ||
           obj === this.achievementsOverlay ||
           obj === this.achievementToast ||
+          obj === this.landscapePromptOverlay ||
           obj === this.photoModeBar ||
           obj === this.photoTooltip ||
           obj === this.heroTechTreeOverlay ||
@@ -2650,6 +2810,43 @@ export class UIScene extends Phaser.Scene {
       }
     );
 
+    // 觸控垂直拖動捲動抽屜內容（手機／平板操作）
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (!pointer.wasTouch || !this.drawerOpen || !this.rightPanel.visible || this.heroTechTreeOverlay?.visible) {
+        return;
+      }
+      const sx = this.rightPanel.scaleX || 1;
+      const sy = this.rightPanel.scaleY || 1;
+      const rx = this.rightPanel.x;
+      const ry = this.rightPanel.y + DRAWER_VIEW_Y * sy;
+      const rw = DRAWER_W * sx;
+      const rh = DRAWER_VIEW_H * sy;
+      if (pointer.x >= rx && pointer.x <= rx + rw && pointer.y >= ry && pointer.y <= ry + rh) {
+        this.drawerTouchScrollPointerId = pointer.id;
+        this.drawerTouchScrollLastY = pointer.y;
+      }
+    });
+    this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (!pointer.wasTouch || this.drawerTouchScrollPointerId !== pointer.id) return;
+      if (!this.drawerOpen || !this.rightPanel.visible) {
+        this.drawerTouchScrollPointerId = null;
+        return;
+      }
+      const dy = this.drawerTouchScrollLastY - pointer.y;
+      if (Math.abs(dy) >= 2) {
+        const sy = this.rightPanel.scaleY || 1;
+        this.scrollActiveDrawerBy(dy / sy);
+        this.drawerTouchScrollLastY = pointer.y;
+      }
+    });
+    const endDrawerTouchScroll = (pointer: Phaser.Input.Pointer): void => {
+      if (this.drawerTouchScrollPointerId === pointer.id) {
+        this.drawerTouchScrollPointerId = null;
+      }
+    };
+    this.input.on('pointerup', endDrawerTouchScroll);
+    this.input.on('pointerupoutside', endDrawerTouchScroll);
+
     this.buildTabBuild();
     this.buildTabSurface();
     this.buildTabResearch();
@@ -2665,13 +2862,20 @@ export class UIScene extends Phaser.Scene {
       case 'surface':
         return 708;
       case 'research':
-        return this.researchSubTab === 'tree' ? 758 : 708;
+        return this.researchSubTab === 'tree'
+          ? 758
+          : this.researchSubTab === 'equipment'
+            ? 768
+            : 708;
       case 'manage':
-        return this.manageSubTab === 'hiring' ? 736 : 786;
+        if (this.manageSubTab === 'hiring') return 736;
+        if (this.manageSubTab === 'bonds') return 976;
+        if (this.manageSubTab === 'life') return 866;
+        return 786;
       case 'giants':
         return 734;
       case 'strategy':
-        return this.evilOpsGroup?.visible ? 1036 : 856;
+        return this.evilOpsGroup?.visible ? 1090 : 910;
       default:
         return DRAWER_VIEW_H;
     }
@@ -3452,8 +3656,9 @@ export class UIScene extends Phaser.Scene {
   private switchResearchSubTab(sub: ResearchSubTabId): void {
     this.researchSubTab = sub;
     if (this.manageTechTreeContainer) this.manageTechTreeContainer.setVisible(sub === 'tree');
+    if (this.equipmentContainer) this.equipmentContainer.setVisible(sub === 'equipment');
     if (this.legacyResearchContainer) this.legacyResearchContainer.setVisible(sub === 'legacy');
-    if (this.researchSubTreeBtn && this.researchSubLegacyBtn) {
+    if (this.researchSubTreeBtn && this.researchSubEquipBtn && this.researchSubLegacyBtn) {
       this.researchSubTreeBtn.setFillStyle(
         sub === 'tree' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
         1
@@ -3461,6 +3666,14 @@ export class UIScene extends Phaser.Scene {
       this.setCrispTextColor(
         this.researchSubTreeTxt,
         sub === 'tree' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
+      this.researchSubEquipBtn.setFillStyle(
+        sub === 'equipment' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      this.setCrispTextColor(
+        this.researchSubEquipTxt,
+        sub === 'equipment' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
       );
       this.researchSubLegacyBtn.setFillStyle(
         sub === 'legacy' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
@@ -3473,6 +3686,9 @@ export class UIScene extends Phaser.Scene {
     }
     this.tabScrollOffsets.set('research', 0);
     this.applyActiveDrawerScroll();
+    if (sub === 'equipment' && this.lastHudState) {
+      this.renderEquipmentUI(this.lastHudState);
+    }
   }
 
   private buildTabResearch(): void {
@@ -3490,8 +3706,8 @@ export class UIScene extends Phaser.Scene {
     });
     c.add(this.researchSummaryText);
 
-    // 子分頁切換：科技樹 vs 傳統項目與工場生產
-    this.researchSubTreeBtn = this.add.rectangle(12, 134, 202, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
+    // 子分頁切換：科技樹 vs 裝備模組 vs 專項研究與生產
+    this.researchSubTreeBtn = this.add.rectangle(12, 134, 132, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.researchSubTreeBtn.setOrigin(0, 0);
     this.researchSubTreeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.researchSubTreeBtn);
@@ -3500,9 +3716,9 @@ export class UIScene extends Phaser.Scene {
       this.switchResearchSubTab('tree');
     });
     this.researchSubTreeTxt = this.add
-      .text(113, 154, '🌳 研究科技樹', {
+      .text(78, 154, '🌳 科技樹', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '14px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -3510,7 +3726,26 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(this.researchSubTreeBtn, this.researchSubTreeTxt, c, PALETTE_HEX.CYBER_CYAN);
     c.add(this.researchSubTreeTxt);
 
-    this.researchSubLegacyBtn = this.add.rectangle(222, 134, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    this.researchSubEquipBtn = this.add.rectangle(150, 134, 136, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    this.researchSubEquipBtn.setOrigin(0, 0);
+    this.researchSubEquipBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.researchSubEquipBtn);
+    this.researchSubEquipBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.switchResearchSubTab('equipment');
+    });
+    this.researchSubEquipTxt = this.add
+      .text(218, 154, '⚙ 裝備模組', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add(this.researchSubEquipBtn);
+    this.attachButtonBevel(this.researchSubEquipBtn, this.researchSubEquipTxt, c, PALETTE_HEX.AMBER_ORANGE);
+    c.add(this.researchSubEquipTxt);
+
+    this.researchSubLegacyBtn = this.add.rectangle(292, 134, 132, 40, PALETTE_HEX.SLATE_BLUE, 1);
     this.researchSubLegacyBtn.setOrigin(0, 0);
     this.researchSubLegacyBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.researchSubLegacyBtn);
@@ -3519,9 +3754,9 @@ export class UIScene extends Phaser.Scene {
       this.switchResearchSubTab('legacy');
     });
     this.researchSubLegacyTxt = this.add
-      .text(323, 154, '🔬 專項研究／生產', {
+      .text(358, 154, '🔬 專項生產', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
+        fontSize: '14px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -3634,6 +3869,188 @@ export class UIScene extends Phaser.Scene {
     this.manageTechTreeContainer.add(this.manageTechBonusesText);
     c.add(this.manageTechTreeContainer);
 
+    // ===== 子頁 2：升級裝備橫擴模組（英雄／巨機／砲台，各 4 件，可裝備／卸下／數值比較） =====
+    this.equipmentContainer = this.add.container(0, 182);
+    const catXs = [12, 150, 292];
+    const catWs = [132, 136, 132];
+    EQUIPMENT_CATEGORY_ORDER.forEach((catId, idx) => {
+      const meta = EQUIPMENT_CATEGORIES[catId];
+      const bx = catXs[idx] ?? 12;
+      const bw = catWs[idx] ?? 132;
+      const r = this.add.rectangle(bx, 0, bw, 38, PALETTE_HEX.SLATE_BLUE, 1);
+      r.setOrigin(0, 0);
+      r.setInteractive({ useHandCursor: true });
+      this.bindUiHover(r);
+      r.on('pointerdown', () => {
+        audioSystem.playSfx('click');
+        this.activeEquipCategory = catId;
+        const catItems = getEquipmentByCategory(catId);
+        const equippedId = this.lastHudState?.equipment?.equipped[catId];
+        this.selectedEquipmentId = equippedId ?? catItems[0]?.id ?? this.selectedEquipmentId;
+        if (this.lastHudState) {
+          this.renderEquipmentUI(this.lastHudState);
+        }
+      });
+      const txt = this.add
+        .text(bx + bw / 2, 19, `${meta.icon} ${meta.shortLabel}`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14px',
+          color: PALETTE.PURE_WHITE,
+        })
+        .setOrigin(0.5, 0.5);
+      this.equipmentContainer.add(r);
+      this.attachButtonBevel(r, txt, this.equipmentContainer, meta.accentHex);
+      this.equipmentContainer.add(txt);
+      this.equipCatBtnRects.set(catId, r);
+      this.equipCatBtnTexts.set(catId, txt);
+    });
+
+    // 目前裝備狀態條＋快速卸下掣
+    const curWell = this.add.graphics();
+    this.drawRecessedWell(curWell, 12, 46, 322, 44, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.equipmentContainer.add(curWell);
+    this.equipCurrentText = this.add.text(20, 56, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
+      color: PALETTE.GOLD_BRIGHT,
+      wordWrap: { width: 306 },
+    });
+    this.equipmentContainer.add(this.equipCurrentText);
+
+    this.equipUnequipBtnRect = this.add.rectangle(340, 46, 84, 44, PALETTE_HEX.CRIMSON_RED, 1);
+    this.equipUnequipBtnRect.setOrigin(0, 0);
+    this.equipUnequipBtnRect.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.equipUnequipBtnRect);
+    this.equipUnequipBtnRect.on('pointerdown', () => {
+      this.game.events.emit('equipment:unequip', this.activeEquipCategory);
+    });
+    this.equipUnequipBtnText = this.add
+      .text(382, 68, '卸下', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    this.equipmentContainer.add(this.equipUnequipBtnRect);
+    this.attachButtonBevel(
+      this.equipUnequipBtnRect,
+      this.equipUnequipBtnText,
+      this.equipmentContainer,
+      PALETTE_HEX.GOLD_BRIGHT
+    );
+    this.equipmentContainer.add(this.equipUnequipBtnText);
+
+    // 4 件裝備卡片（2×2 網格）
+    this.equipCardSlots = [];
+    for (let i = 0; i < 4; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = col === 0 ? 12 : 223;
+      const cy = 98 + row * 70;
+      const rect = this.add.rectangle(cx, cy, 201, 62, PALETTE_HEX.DEEP_NAVY, 1);
+      rect.setOrigin(0, 0);
+      rect.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.9);
+      rect.setInteractive({ useHandCursor: true });
+      this.bindUiHover(rect);
+      const slotIdx = i;
+      rect.on('pointerdown', () => {
+        const slot = this.equipCardSlots[slotIdx];
+        if (!slot || !slot.itemId) return;
+        if (this.selectedEquipmentId === slot.itemId) {
+          const eqState = this.lastHudState?.equipment;
+          const isUnlocked = Boolean(eqState?.unlockedIds.includes(slot.itemId));
+          const isEquipped = eqState?.equipped[this.activeEquipCategory] === slot.itemId;
+          if (isEquipped) {
+            this.game.events.emit('equipment:unequip', this.activeEquipCategory);
+          } else if (isUnlocked) {
+            this.game.events.emit('equipment:equip', slot.itemId);
+          } else {
+            this.game.events.emit('equipment:unlock', slot.itemId);
+          }
+        } else {
+          this.selectedEquipmentId = slot.itemId;
+          audioSystem.playSfx('click');
+          if (this.lastHudState) {
+            this.renderEquipmentUI(this.lastHudState);
+          }
+        }
+      });
+      const txt = this.add
+        .text(cx + 100, cy + 31, '', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '13px',
+          color: PALETTE.PURE_WHITE,
+          align: 'center',
+          lineSpacing: 4,
+          wordWrap: { width: 192 },
+        })
+        .setOrigin(0.5, 0.5);
+      this.equipmentContainer.add([rect, txt]);
+      this.equipCardSlots.push({ rect, text: txt, itemId: '' });
+    }
+
+    // 數值比較與詳細說明區
+    const equipDetailWell = this.add.graphics();
+    this.drawRecessedWell(equipDetailWell, 12, 240, 412, 206, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.equipmentContainer.add(equipDetailWell);
+    this.equipDetailText = this.add.text(20, 248, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
+    });
+    this.equipmentContainer.add(this.equipDetailText);
+
+    // 主動作掣：研發並裝備／裝備／卸下
+    this.equipActionBtnRect = this.add.rectangle(12, 454, 412, 44, PALETTE_HEX.GOLD_BRIGHT, 1);
+    this.equipActionBtnRect.setOrigin(0, 0);
+    this.equipActionBtnRect.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.equipActionBtnRect);
+    this.equipActionBtnRect.on('pointerdown', () => {
+      const item = getEquipmentById(this.selectedEquipmentId);
+      if (!item) return;
+      const eqState = this.lastHudState?.equipment;
+      const isUnlocked = Boolean(eqState?.unlockedIds.includes(item.id));
+      const isEquipped = eqState?.equipped[item.category] === item.id;
+      if (isEquipped) {
+        this.game.events.emit('equipment:unequip', item.category);
+      } else if (isUnlocked) {
+        this.game.events.emit('equipment:equip', item.id);
+      } else {
+        this.game.events.emit('equipment:unlock', item.id);
+      }
+    });
+    this.equipActionBtnText = this.add
+      .text(218, 476, '研發並裝備', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+    this.equipmentContainer.add(this.equipActionBtnRect);
+    this.attachButtonBevel(
+      this.equipActionBtnRect,
+      this.equipActionBtnText,
+      this.equipmentContainer,
+      PALETTE_HEX.CYBER_CYAN
+    );
+    this.equipmentContainer.add(this.equipActionBtnText);
+
+    // 三類裝備總覽
+    const equipOverviewWell = this.add.graphics();
+    this.drawRecessedWell(equipOverviewWell, 12, 506, 412, 68, PALETTE_HEX.VOID_BLACK, 0.9, false);
+    this.equipmentContainer.add(equipOverviewWell);
+    this.equipOverviewText = this.add.text(20, 514, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.EMERALD_GREEN,
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
+    });
+    this.equipmentContainer.add(this.equipOverviewText);
+    c.add(this.equipmentContainer);
+
     // ===== 子頁 2：傳統專項研究與工場生產排程（保留原有功能） =====
     this.legacyResearchContainer = this.add.container(0, 182);
     RESEARCH_CATALOG.forEach((p, idx) => {
@@ -3700,7 +4117,14 @@ export class UIScene extends Phaser.Scene {
     this.manageSubTab = sub;
     if (this.manageHiringContainer) this.manageHiringContainer.setVisible(sub === 'hiring');
     if (this.manageOverviewContainer) this.manageOverviewContainer.setVisible(sub === 'overview');
-    if (this.manageSubHiringBtn && this.manageSubOverviewBtn) {
+    if (this.manageBondsContainer) this.manageBondsContainer.setVisible(sub === 'bonds');
+    if (this.manageLifeContainer) this.manageLifeContainer.setVisible(sub === 'life');
+    if (
+      this.manageSubHiringBtn &&
+      this.manageSubOverviewBtn &&
+      this.manageSubBondsBtn &&
+      this.manageSubLifeBtn
+    ) {
       this.manageSubHiringBtn.setFillStyle(
         sub === 'hiring' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
         1
@@ -3717,6 +4141,22 @@ export class UIScene extends Phaser.Scene {
         this.manageSubOverviewTxt,
         sub === 'overview' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
       );
+      this.manageSubBondsBtn.setFillStyle(
+        sub === 'bonds' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      this.setCrispTextColor(
+        this.manageSubBondsTxt,
+        sub === 'bonds' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
+      this.manageSubLifeBtn.setFillStyle(
+        sub === 'life' ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      this.setCrispTextColor(
+        this.manageSubLifeTxt,
+        sub === 'life' ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE
+      );
     }
     this.tabScrollOffsets.set('manage', 0);
     this.applyActiveDrawerScroll();
@@ -3725,8 +4165,8 @@ export class UIScene extends Phaser.Scene {
   private buildTabManage(): void {
     const c = this.add.container(0, 0);
 
-    // 管理子分頁切換：人員聘用 vs 士氣與帳簿
-    this.manageSubHiringBtn = this.add.rectangle(12, 2, 202, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
+    // 管理子分頁切換：聘用 vs 帳簿 vs 羈絆 vs 生活（四掣並排）
+    this.manageSubHiringBtn = this.add.rectangle(12, 2, 100, 40, PALETTE_HEX.GOLD_BRIGHT, 1);
     this.manageSubHiringBtn.setOrigin(0, 0);
     this.manageSubHiringBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.manageSubHiringBtn);
@@ -3735,10 +4175,10 @@ export class UIScene extends Phaser.Scene {
       this.switchManageSubTab('hiring');
     });
     this.manageSubHiringTxt = this.add
-      .text(113, 22, '👥 人員聘用', {
+      .text(62, 22, '👥 聘用', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
+        fontSize: '14.5px',
         color: PALETTE.VOID_BLACK,
       })
       .setOrigin(0.5, 0.5);
@@ -3751,7 +4191,7 @@ export class UIScene extends Phaser.Scene {
     );
     c.add(this.manageSubHiringTxt);
 
-    this.manageSubOverviewBtn = this.add.rectangle(222, 2, 202, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    this.manageSubOverviewBtn = this.add.rectangle(116, 2, 100, 40, PALETTE_HEX.SLATE_BLUE, 1);
     this.manageSubOverviewBtn.setOrigin(0, 0);
     this.manageSubOverviewBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(this.manageSubOverviewBtn);
@@ -3760,10 +4200,10 @@ export class UIScene extends Phaser.Scene {
       this.switchManageSubTab('overview');
     });
     this.manageSubOverviewTxt = this.add
-      .text(323, 22, '📊 士氣與帳簿', {
+      .text(166, 22, '📊 帳簿', {
         fontFamily: UI_FONT_FAMILY,
         fontStyle: UI_FONT_WEIGHT,
-        fontSize: '15px',
+        fontSize: '14.5px',
         color: PALETTE.PURE_WHITE,
       })
       .setOrigin(0.5, 0.5);
@@ -3775,6 +4215,55 @@ export class UIScene extends Phaser.Scene {
       PALETTE_HEX.GOLD_BRIGHT
     );
     c.add(this.manageSubOverviewTxt);
+
+    this.manageSubBondsBtn = this.add.rectangle(220, 2, 100, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    this.manageSubBondsBtn.setOrigin(0, 0);
+    this.manageSubBondsBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.manageSubBondsBtn);
+    this.manageSubBondsBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.switchManageSubTab('bonds');
+    });
+    this.manageSubBondsTxt = this.add
+      .text(270, 22, '🤝 羈絆', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add(this.manageSubBondsBtn);
+    this.attachButtonBevel(
+      this.manageSubBondsBtn,
+      this.manageSubBondsTxt,
+      c,
+      PALETTE_HEX.EMERALD_GREEN
+    );
+    c.add(this.manageSubBondsTxt);
+    this.manageSubLifeBtn = this.add.rectangle(324, 2, 100, 40, PALETTE_HEX.SLATE_BLUE, 1);
+    this.manageSubLifeBtn.setOrigin(0, 0);
+    this.manageSubLifeBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.manageSubLifeBtn);
+    this.manageSubLifeBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.switchManageSubTab('life');
+    });
+    this.manageSubLifeTxt = this.add
+      .text(374, 22, '♨ 生活', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    c.add(this.manageSubLifeBtn);
+    this.attachButtonBevel(
+      this.manageSubLifeBtn,
+      this.manageSubLifeTxt,
+      c,
+      PALETTE_HEX.EMERALD_GREEN
+    );
+    c.add(this.manageSubLifeTxt);
 
     // ===== 子頁 1：人員聘用介面（全繁體中文・香港用語，沿用 uifix 大字體尺寸） =====
     this.manageHiringContainer = this.add.container(0, 48);
@@ -4045,9 +4534,539 @@ export class UIScene extends Phaser.Scene {
     this.manageOverviewContainer.add(this.ledgerText);
     c.add(this.manageOverviewContainer);
 
+    // ===== 子頁 3：英雄／員工羈絆系統 =====
+    this.manageBondsContainer = this.add.container(0, 48);
+    const bondsSummaryWell = this.add.graphics();
+    this.drawRecessedWell(bondsSummaryWell, 12, 0, 412, 82, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageBondsContainer.add(bondsSummaryWell);
+
+    this.bondsSummaryText = this.add.text(20, 8, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontStyle: UI_FONT_WEIGHT,
+      fontSize: '13px',
+      color: PALETTE.GOLD_BRIGHT,
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
+    });
+    this.manageBondsContainer.add(this.bondsSummaryText);
+
+    this.bondRows.clear();
+    BOND_DEFINITIONS.forEach((def, idx) => {
+      const ry = 90 + idx * 102;
+      const rowC = this.add.container(12, ry);
+      const bg = this.add
+        .rectangle(0, 0, 412, 96, PALETTE_HEX.DEEP_NAVY, 0.94)
+        .setOrigin(0, 0)
+        .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
+
+      const titleText = this.add.text(10, 7, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.GOLD_BRIGHT,
+      });
+
+      const statusText = this.add
+        .text(402, 8, '', {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '12px',
+          color: PALETTE.SILVER_MIST,
+        })
+        .setOrigin(1, 0);
+
+      const membersText = this.add.text(10, 27, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12px',
+        color: PALETTE.PURE_WHITE,
+        wordWrap: { width: 392 },
+      });
+
+      const bonusText = this.add.text(10, 47, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '12px',
+        color: PALETTE.CYBER_CYAN,
+        wordWrap: { width: 392 },
+      });
+
+      const barGfx = this.add.graphics();
+      const progressText = this.add
+        .text(402, 74, '', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '11.5px',
+          color: PALETTE.SILVER_MIST,
+        })
+        .setOrigin(1, 0);
+
+      rowC.add([bg, titleText, statusText, membersText, bonusText, barGfx, progressText]);
+      this.manageBondsContainer.add(rowC);
+      this.bondRows.set(def.id, {
+        bg,
+        titleText,
+        statusText,
+        membersText,
+        bonusText,
+        progressText,
+        barGfx,
+      });
+    });
+    c.add(this.manageBondsContainer);
+
+    // ===== 子頁 4：批21 四合一生活系統（訓練 / 吉祥物 / 招募池 / 地面溫泉強化） =====
+    this.manageLifeContainer = this.add.container(0, 48);
+
+    // (1) 訓練場區塊 (y = 0..216)
+    const trainWell = this.add.graphics();
+    this.drawRecessedWell(trainWell, 12, 0, 412, 214, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageLifeContainer.add(trainWell);
+
+    this.manageLifeContainer.add(
+      this.add.text(20, 8, '🏋 訓練場（提升屬性・時間／資金／疲勞取捨）', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+    );
+
+    const prevUnitBtn = this.add
+      .rectangle(20, 34, 92, 30, PALETTE_HEX.SLATE_BLUE, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(prevUnitBtn);
+    prevUnitBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      const count = this.lastHudState?.life?.units.length ?? 0;
+      if (count > 0) {
+        this.lifeSelectedUnitIdx = (this.lifeSelectedUnitIdx - 1 + count) % count;
+        if (this.lastHudState) this.renderLifeUI(this.lastHudState);
+      }
+    });
+    const prevUnitTxt = this.add
+      .text(66, 49, '◀ 上一位', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    this.manageLifeContainer.add([prevUnitBtn, prevUnitTxt]);
+
+    const nextUnitBtn = this.add
+      .rectangle(324, 34, 92, 30, PALETTE_HEX.SLATE_BLUE, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(nextUnitBtn);
+    nextUnitBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      const count = this.lastHudState?.life?.units.length ?? 0;
+      if (count > 0) {
+        this.lifeSelectedUnitIdx = (this.lifeSelectedUnitIdx + 1) % count;
+        if (this.lastHudState) this.renderLifeUI(this.lastHudState);
+      }
+    });
+    const nextUnitTxt = this.add
+      .text(370, 49, '下一位 ▶', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    this.manageLifeContainer.add([nextUnitBtn, nextUnitTxt]);
+
+    this.lifeTrainingInfoText = this.add.text(20, 70, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 4,
+      wordWrap: { width: 396 },
+    });
+    this.manageLifeContainer.add(this.lifeTrainingInfoText);
+
+    TRAINING_COURSE_ORDER.forEach((courseId: TrainingCourseId, idx: number) => {
+      const def = TRAINING_COURSES[courseId];
+      const bx = 20 + idx * 134;
+      const btn = this.add
+        .rectangle(bx, 118, 128, 46, PALETTE_HEX.SLATE_BLUE, 1)
+        .setOrigin(0, 0)
+        .setInteractive({ useHandCursor: true });
+      this.bindUiHover(btn);
+      btn.on('pointerdown', () => {
+        if (!this.lifeSelectedUnitId) return;
+        this.game.events.emit('life:train', {
+          unitId: this.lifeSelectedUnitId,
+          courseId,
+        });
+      });
+      const txt = this.add
+        .text(bx + 64, 141, `${def.name}\n${def.cost}萬/${def.durationHours}h 累+${def.fatigueGain}`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '11.5px',
+          color: PALETTE.PURE_WHITE,
+          align: 'center',
+          lineSpacing: 3,
+        })
+        .setOrigin(0.5, 0.5);
+      this.manageLifeContainer.add(btn);
+      this.attachButtonBevel(btn, txt, this.manageLifeContainer, PALETTE_HEX.CYBER_CYAN);
+      this.manageLifeContainer.add(txt);
+    });
+
+    this.lifeTrainingQueueText = this.add.text(20, 170, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12px',
+      color: PALETTE.CYBER_CYAN,
+      lineSpacing: 4,
+      wordWrap: { width: 396 },
+    });
+    this.manageLifeContainer.add(this.lifeTrainingQueueText);
+
+    // (2) 基地吉祥物區塊 (y = 224..324)
+    const mascotWell = this.add.graphics();
+    this.drawRecessedWell(mascotWell, 12, 224, 412, 100, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageLifeContainer.add(mascotWell);
+
+    this.lifeMascotInfoText = this.add.text(20, 232, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 4,
+      wordWrap: { width: 268 },
+    });
+    this.manageLifeContainer.add(this.lifeMascotInfoText);
+
+    this.lifeMascotBtn = this.add
+      .rectangle(296, 250, 120, 48, PALETTE_HEX.GOLD_BRIGHT, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.lifeMascotBtn);
+    this.lifeMascotBtn.on('pointerdown', () => {
+      this.game.events.emit('life:mascotInteract');
+    });
+    this.lifeMascotBtnText = this.add
+      .text(356, 274, '🐾 摸頭互動\n士氣 +4', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '12.5px',
+        color: PALETTE.VOID_BLACK,
+        align: 'center',
+        lineSpacing: 3,
+      })
+      .setOrigin(0.5, 0.5);
+    this.manageLifeContainer.add(this.lifeMascotBtn);
+    this.attachButtonBevel(
+      this.lifeMascotBtn,
+      this.lifeMascotBtnText,
+      this.manageLifeContainer,
+      PALETTE_HEX.EMERALD_GREEN
+    );
+    this.manageLifeContainer.add(this.lifeMascotBtnText);
+
+    // (3) 招募池區塊 (y = 334..628)
+    this.lifeRecruitHeaderText = this.add.text(16, 338, '📋 招募池', {
+      fontFamily: UI_FONT_FAMILY,
+      fontStyle: UI_FONT_WEIGHT,
+      fontSize: '14px',
+      color: PALETTE.GOLD_BRIGHT,
+    });
+    this.manageLifeContainer.add(this.lifeRecruitHeaderText);
+
+    const refreshPoolBtn = this.add
+      .rectangle(306, 332, 118, 32, PALETTE_HEX.SLATE_BLUE, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(refreshPoolBtn);
+    refreshPoolBtn.on('pointerdown', () => {
+      this.game.events.emit('life:recruitRefresh');
+    });
+    const refreshPoolTxt = this.add
+      .text(365, 348, '🔄 刷新 300萬', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    this.manageLifeContainer.add(refreshPoolBtn);
+    this.attachButtonBevel(
+      refreshPoolBtn,
+      refreshPoolTxt,
+      this.manageLifeContainer,
+      PALETTE_HEX.CYBER_CYAN
+    );
+    this.manageLifeContainer.add(refreshPoolTxt);
+
+    this.lifeRecruitRows = [];
+    for (let i = 0; i < RECRUIT_POOL_SIZE; i += 1) {
+      const ry = 372 + i * 84;
+      const rowC = this.add.container(12, ry);
+      const rowBg = this.add
+        .rectangle(0, 0, 412, 76, PALETTE_HEX.DEEP_NAVY, 0.94)
+        .setOrigin(0, 0)
+        .setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
+      const titleText = this.add.text(10, 8, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13.5px',
+        color: PALETTE.PURE_WHITE,
+      });
+      const summaryText = this.add.text(10, 32, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12px',
+        color: PALETTE.SILVER_MIST,
+        wordWrap: { width: 276 },
+      });
+      const hireBtn = this.add
+        .rectangle(296, 18, 108, 40, PALETTE_HEX.GOLD_BRIGHT, 1)
+        .setOrigin(0, 0)
+        .setInteractive({ useHandCursor: true });
+      this.bindUiHover(hireBtn);
+      const hireBtnText = this.add
+        .text(350, 38, '聘用', {
+          fontFamily: UI_FONT_FAMILY,
+          fontStyle: UI_FONT_WEIGHT,
+          fontSize: '13px',
+          color: PALETTE.VOID_BLACK,
+          align: 'center',
+        })
+        .setOrigin(0.5, 0.5);
+
+      const entry = {
+        titleText,
+        summaryText,
+        hireBtn,
+        hireBtnText,
+        candidateId: null as string | null,
+        canHire: false,
+      };
+      hireBtn.on('pointerdown', () => {
+        if (!entry.canHire || !entry.candidateId) return;
+        this.game.events.emit('life:recruitHire', entry.candidateId);
+      });
+      rowC.add([rowBg, titleText, summaryText, hireBtn]);
+      this.attachButtonBevel(hireBtn, hireBtnText, rowC, PALETTE_HEX.GOLD_BRIGHT);
+      rowC.add(hireBtnText);
+      this.manageLifeContainer.add(rowC);
+      this.lifeRecruitRows.push(entry);
+    }
+
+    // (4) 地面溫泉設施強化區塊 (y = 632..804)
+    const onsenWell = this.add.graphics();
+    this.drawRecessedWell(onsenWell, 12, 632, 412, 174, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.manageLifeContainer.add(onsenWell);
+
+    this.lifeOnsenInfoText = this.add.text(20, 640, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 5,
+      wordWrap: { width: 396 },
+    });
+    this.manageLifeContainer.add(this.lifeOnsenInfoText);
+
+    this.lifeOnsenBtn = this.add
+      .rectangle(20, 754, 396, 40, PALETTE_HEX.EMERALD_GREEN, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.lifeOnsenBtn);
+    this.lifeOnsenBtn.on('pointerdown', () => {
+      this.game.events.emit('life:upgradeOnsen');
+    });
+    this.lifeOnsenBtnText = this.add
+      .text(218, 774, '♨ 開鑿／升級地面溫泉設施', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13.5px',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+    this.manageLifeContainer.add(this.lifeOnsenBtn);
+    this.attachButtonBevel(
+      this.lifeOnsenBtn,
+      this.lifeOnsenBtnText,
+      this.manageLifeContainer,
+      PALETTE_HEX.GOLD_BRIGHT
+    );
+    this.manageLifeContainer.add(this.lifeOnsenBtnText);
+
+    c.add(this.manageLifeContainer);
+
     this.switchManageSubTab(this.manageSubTab);
     this.drawerViewportContainer.add(c);
     this.tabContainers.set('manage', c);
+  }
+
+  private renderEquipmentUI(state: HudStatePayload): void {
+    const eqState = state.equipment;
+    if (!eqState || !this.equipmentContainer) return;
+
+    const cat = this.activeEquipCategory;
+    const catMeta = EQUIPMENT_CATEGORIES[cat];
+    const items = getEquipmentByCategory(cat);
+
+    // 確保選中項目屬於目前分類
+    if (!items.some((i) => i.id === this.selectedEquipmentId)) {
+      this.selectedEquipmentId = eqState.equipped[cat] ?? items[0]?.id ?? '';
+    }
+
+    // 1. 分類按鈕高亮
+    for (const cid of EQUIPMENT_CATEGORY_ORDER) {
+      const rect = this.equipCatBtnRects.get(cid);
+      const txt = this.equipCatBtnTexts.get(cid);
+      if (!rect || !txt) continue;
+      const active = cid === cat;
+      rect.setFillStyle(active ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE, 1);
+      this.setCrispTextColor(txt, active ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+    }
+
+    // 2. 目前裝備狀態條＋快速卸下掣
+    const currentItem = getEquippedItem(eqState, cat);
+    this.setTextIfChanged(
+      this.equipCurrentText,
+      currentItem
+        ? `${catMeta.icon} 目前${catMeta.shortLabel}裝備：${currentItem.icon} ${currentItem.name}（${currentItem.roleTag}）`
+        : `${catMeta.icon} 目前${catMeta.shortLabel}裝備：未裝備（預設數值）`
+    );
+    this.equipUnequipBtnRect.setFillStyle(
+      currentItem ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.STEEL_GRAY,
+      currentItem ? 1 : 0.65
+    );
+    this.setCrispTextColor(
+      this.equipUnequipBtnText,
+      currentItem ? PALETTE.PURE_WHITE : PALETTE.SILVER_MIST
+    );
+
+    // 3. 4 張裝備卡片
+    const unlockedSet = new Set(eqState.unlockedIds);
+    for (let i = 0; i < this.equipCardSlots.length; i += 1) {
+      const slot = this.equipCardSlots[i]!;
+      const item = items[i];
+      if (!item) {
+        slot.itemId = '';
+        slot.rect.setVisible(false);
+        slot.text.setVisible(false);
+        continue;
+      }
+      slot.itemId = item.id;
+      slot.rect.setVisible(true);
+      slot.text.setVisible(true);
+
+      const isEquipped = currentItem?.id === item.id;
+      const isUnlocked = unlockedSet.has(item.id);
+      const prereqMet = isEquipmentPrereqMet(item, state.techTree.unlockedIds);
+      const isSelected = this.selectedEquipmentId === item.id;
+
+      if (isEquipped) {
+        slot.rect.setFillStyle(0x14452f, 1);
+        slot.rect.setStrokeStyle(
+          isSelected ? 2 : 1.5,
+          isSelected ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.EMERALD_GREEN,
+          1
+        );
+        slot.text.setColor(PALETTE.EMERALD_GREEN);
+        slot.text.setText(`✓ ${item.icon} ${item.name}\n[${item.roleTag}] 裝備中`);
+      } else if (isUnlocked) {
+        slot.rect.setFillStyle(0x1a3a52, 1);
+        slot.rect.setStrokeStyle(
+          isSelected ? 2 : 1,
+          isSelected ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.CYBER_CYAN,
+          1
+        );
+        slot.text.setColor(PALETTE.PURE_WHITE);
+        slot.text.setText(`★ ${item.icon} ${item.name}\n[${item.roleTag}] 已解鎖・免費換裝`);
+      } else if (prereqMet) {
+        const canAfford =
+          state.funds >= item.fundsCost && state.techTree.researchPoints >= item.rpCost;
+        slot.rect.setFillStyle(canAfford ? PALETTE_HEX.SLATE_BLUE : PALETTE_HEX.DEEP_NAVY, 1);
+        slot.rect.setStrokeStyle(
+          isSelected ? 2 : 1,
+          isSelected ? PALETTE_HEX.GOLD_BRIGHT : canAfford ? PALETTE_HEX.AMBER_ORANGE : PALETTE_HEX.STEEL_GRAY,
+          1
+        );
+        slot.text.setColor(canAfford ? PALETTE.GOLD_BRIGHT : PALETTE.SILVER_MIST);
+        slot.text.setText(`${item.icon} ${item.name}\n${item.fundsCost}萬 / ${item.rpCost}RP`);
+      } else {
+        slot.rect.setFillStyle(PALETTE_HEX.DEEP_NAVY, 0.88);
+        slot.rect.setStrokeStyle(
+          isSelected ? 2 : 1,
+          isSelected ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.ROCK_DARK,
+          0.9
+        );
+        slot.text.setColor(PALETTE.STEEL_GRAY);
+        slot.text.setText(`🔒 ${item.name}\n需前置科技`);
+      }
+    }
+
+    // 4. 數值比較與詳細面板
+    const selected = getEquipmentById(this.selectedEquipmentId) ?? items[0];
+    if (selected) {
+      const isEquipped = currentItem?.id === selected.id;
+      const isUnlocked = unlockedSet.has(selected.id);
+      const prereqMet = isEquipmentPrereqMet(selected, state.techTree.unlockedIds);
+      const prereqName = getEquipmentPrereqName(selected);
+      const canAfford =
+        state.funds >= selected.fundsCost && state.techTree.researchPoints >= selected.rpCost;
+
+      const statusStr = isEquipped
+        ? '✅ 裝備中'
+        : isUnlocked
+          ? '★ 已擁有（可免費切換）'
+          : prereqMet
+            ? canAfford
+              ? '⚡ 可研發並裝備'
+              : '⚠ 資源未夠'
+            : `🔒 未達前置（需科技：${prereqName ?? '未知'}）`;
+
+      const costStr = isUnlocked
+        ? '已解鎖（切換免費）'
+        : `${selected.fundsCost.toLocaleString()} 萬 ＋ ${selected.rpCost} RP`;
+      const prereqStr = prereqName ? `${prereqName}${prereqMet ? ' (已達成)' : ' (未解鎖)'}` : '無';
+      const compareStr = formatEquipmentComparisonText(currentItem, selected, cat);
+
+      this.setTextIfChanged(
+        this.equipDetailText,
+        `【${selected.icon} ${selected.name}】〔${selected.roleTag}〕\n` +
+          `狀態：${statusStr}\n` +
+          `前置：${prereqStr}｜成本：${costStr}\n` +
+          `說明：${selected.description}\n` +
+          `📊 數值比較（目前 vs 選定）：\n${compareStr}`
+      );
+
+      if (isEquipped) {
+        this.equipActionBtnRect.setFillStyle(PALETTE_HEX.CRIMSON_RED, 1);
+        this.equipActionBtnText.setText(`卸下【${selected.name}】（回復預設）`);
+        this.setCrispTextColor(this.equipActionBtnText, PALETTE.PURE_WHITE);
+      } else if (isUnlocked) {
+        this.equipActionBtnRect.setFillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+        this.equipActionBtnText.setText(`裝備【${selected.name}】（免費切換）`);
+        this.setCrispTextColor(this.equipActionBtnText, PALETTE.VOID_BLACK);
+      } else if (!prereqMet) {
+        this.equipActionBtnRect.setFillStyle(PALETTE_HEX.STEEL_GRAY, 0.85);
+        this.equipActionBtnText.setText(`🔒 需先解鎖科技：${prereqName ?? '前置'}`);
+        this.setCrispTextColor(this.equipActionBtnText, PALETTE.SILVER_MIST);
+      } else if (!canAfford) {
+        this.equipActionBtnRect.setFillStyle(PALETTE_HEX.SLATE_BLUE, 0.9);
+        this.equipActionBtnText.setText(
+          `資源不足（需 ${selected.fundsCost}萬 / ${selected.rpCost}RP）`
+        );
+        this.setCrispTextColor(this.equipActionBtnText, PALETTE.SILVER_MIST);
+      } else {
+        this.equipActionBtnRect.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        this.equipActionBtnText.setText(
+          `研發並裝備【${selected.shortName}】（${selected.fundsCost}萬 / ${selected.rpCost}RP）`
+        );
+        this.setCrispTextColor(this.equipActionBtnText, PALETTE.VOID_BLACK);
+      }
+    }
+
+    // 5. 三類總覽
+    const heroEqName = getEquippedItem(eqState, 'hero')?.name ?? '無';
+    const giantEqName = getEquippedItem(eqState, 'giant')?.name ?? '無';
+    const turretEqName = getEquippedItem(eqState, 'turret')?.name ?? '無';
+    this.setTextIfChanged(
+      this.equipOverviewText,
+      `已解鎖 ${eqState.unlockedIds.length}/12 件｜存檔自動保存、戰鬥即時生效\n` +
+        `🦸英雄：${heroEqName}｜🤖巨機：${giantEqName}｜🔫砲台：${turretEqName}`
+    );
   }
 
   private renderManageTechTreeUI(state: HudStatePayload): void {
@@ -4227,8 +5246,102 @@ export class UIScene extends Phaser.Scene {
     );
   }
 
+  private renderBondsUI(state: HudStatePayload): void {
+    const bonds = state.bonds;
+    if (!bonds || !this.bondsSummaryText) return;
+
+    this.setCrispText(
+      this.bondsSummaryText,
+      `生效羈絆：${bonds.activeBondCount} / ${bonds.items.length} 組｜總羈絆等級：${bonds.totalLevels} / ${bonds.maxTotalLevels}\n` +
+        `目前總加成：${bonds.summaryText}\n` +
+        `提示：英雄同場出戰或員工同房工作每日累積進度，升級後於戰鬥與基地自動生效。`
+    );
+
+    for (const item of bonds.items) {
+      const row = this.bondRows.get(item.id);
+      if (!row) continue;
+
+      const lvTag =
+        item.level >= item.maxLevel
+          ? `Lv.${item.level} MAX`
+          : `Lv.${item.level}/${item.maxLevel} ${item.levelTitle}`;
+      this.setCrispText(row.titleText, `【${item.categoryLabel}】${item.name}  ${lvTag}`);
+      this.setCrispTextColor(
+        row.titleText,
+        item.level > 0 && item.isConditionActive
+          ? PALETTE.GOLD_BRIGHT
+          : item.level > 0
+            ? PALETTE.CYBER_CYAN
+            : PALETTE.PURE_WHITE
+      );
+
+      const statusLabel = item.isConditionActive
+        ? item.level > 0
+          ? '🟢 生效中'
+          : '🟡 累積中'
+        : '⚪ 待達成條件';
+      this.setCrispText(row.statusText, statusLabel);
+      this.setCrispTextColor(
+        row.statusText,
+        item.isConditionActive
+          ? item.level > 0
+            ? PALETTE.EMERALD_GREEN
+            : PALETTE.GOLD_BRIGHT
+          : PALETTE.SILVER_MIST
+      );
+
+      row.bg.setStrokeStyle(
+        1,
+        item.level > 0 && item.isConditionActive
+          ? PALETTE_HEX.EMERALD_GREEN
+          : item.isConditionActive
+            ? PALETTE_HEX.GOLD_BRIGHT
+            : PALETTE_HEX.STEEL_GRAY,
+        0.9
+      );
+
+      this.setCrispText(row.membersText, `${item.membersDesc}`);
+      const nextNote = item.nextBonusText ? `（下級：${item.nextBonusText}）` : '（已滿級）';
+      this.setCrispText(row.bonusText, `加成：${item.bonusText} ${nextNote}`);
+      this.setCrispTextColor(
+        row.bonusText,
+        item.level > 0 ? PALETTE.CYBER_CYAN : PALETTE.SILVER_MIST
+      );
+
+      const progStr =
+        item.nextThreshold !== null
+          ? `進度 ${item.points}/${item.nextThreshold} ${item.unitLabel}`
+          : `已滿級（累計 ${item.points} ${item.unitLabel}）`;
+      this.setCrispText(row.progressText, progStr);
+
+      const g = row.barGfx;
+      g.clear();
+      const bx = 10;
+      const by = 76;
+      const bw = 236;
+      const bh = 9;
+      g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.95);
+      g.fillRect(bx, by, bw, bh);
+      const fillW = Math.round((bw - 2) * item.progressPct);
+      const fillColor =
+        item.level >= item.maxLevel
+          ? PALETTE_HEX.GOLD_BRIGHT
+          : item.isConditionActive
+            ? PALETTE_HEX.EMERALD_GREEN
+            : PALETTE_HEX.CYBER_CYAN;
+      if (fillW > 0) {
+        g.fillStyle(fillColor, 1);
+        g.fillRect(bx + 1, by + 1, fillW, bh - 2);
+      }
+      g.lineStyle(1, PALETTE_HEX.STEEL_GRAY, 0.85);
+      g.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+    }
+  }
+
   private renderManageUI(state: HudStatePayload): void {
     this.renderHiringUI(state);
+    this.renderBondsUI(state);
+    this.renderLifeUI(state);
     const m = state.morale;
     const mFx = getMoraleEffect(m.value);
     this.moraleSummaryText.setColor(mFx.colorCss);
@@ -4321,6 +5434,140 @@ export class UIScene extends Phaser.Scene {
       }
     }
     this.ledgerText.setText(lines.join('\n'));
+  }
+
+  private renderLifeUI(state: HudStatePayload): void {
+    const life = state.life;
+    if (!life || !this.lifeTrainingInfoText) return;
+
+    // 1. 訓練場渲染
+    const units = life.units;
+    if (units.length === 0) {
+      this.lifeSelectedUnitId = null;
+      this.lifeTrainingInfoText.setText('暫無在役英雄或員工可供訓練。');
+    } else {
+      if (this.lifeSelectedUnitIdx >= units.length) {
+        this.lifeSelectedUnitIdx = 0;
+      }
+      const u = units[this.lifeSelectedUnitIdx]!;
+      this.lifeSelectedUnitId = u.id;
+      const roleTag = u.category === 'hero' ? '英雄' : u.category === 'doctor' ? '博士' : '員工';
+      const fatigueWarn = u.fatigue >= 80 ? ' ⚠過勞(需休整)' : u.fatigue >= 50 ? ' (微累)' : '';
+      const trainTag = u.isTraining ? ' 【訓練中】' : '';
+      this.lifeTrainingInfoText.setText(
+        `對象 (${this.lifeSelectedUnitIdx + 1}/${units.length})：[${roleTag}] ${u.name} Lv${u.level}${trainTag}\n` +
+          `屬性：血 ${u.hp}/${u.maxHp}｜攻 ${u.atk}｜防 ${u.def}｜必殺 ${u.special}｜疲勞 ${u.fatigue}%${fatigueWarn}`
+      );
+    }
+
+    if (life.trainingQueue.length === 0) {
+      this.lifeTrainingQueueText.setText(
+        `訓練位：0/${life.maxTrainingSlots}（空置中｜休整或溫泉可加速清疲勞）`
+      );
+    } else {
+      const qStr = life.trainingQueue
+        .map((t) => `【${t.unitName}】${TRAINING_COURSES[t.courseId].shortLabel} 尚餘 ${t.remainingHours.toFixed(1)}h`)
+        .join(' ｜ ');
+      this.lifeTrainingQueueText.setText(
+        `訓練位：${life.trainingQueue.length}/${life.maxTrainingSlots} — ${qStr}`
+      );
+    }
+
+    // 2. 基地吉祥物渲染
+    const m = life.mascot;
+    this.lifeMascotInfoText.setText(
+      `🐾 基地吉祥物：【${m.name}】（巡邏中）\n` +
+        `心情：${m.mood}/100｜士氣加成：+${m.passiveMoraleBonus}/日｜互動次數：${m.totalPets}\n` +
+        `提示：亦可直接喺基地地圖點擊吉祥物互動！`
+    );
+    if (m.canInteract) {
+      this.lifeMascotBtn.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+      this.lifeMascotBtnText.setColor(PALETTE.VOID_BLACK);
+      this.lifeMascotBtnText.setText('🐾 摸頭互動\n士氣 +4');
+    } else {
+      this.lifeMascotBtn.setFillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+      this.lifeMascotBtnText.setColor(PALETTE.SILVER_MIST);
+      this.lifeMascotBtnText.setText(`🐾 互動冷卻\n尚餘 ${Math.ceil(m.interactCooldownHours)}h`);
+    }
+
+    // 3. 招募池渲染
+    this.lifeRecruitHeaderText.setText(
+      `📋 招募池（自動刷新：${life.recruitRefreshInHours}h 後）`
+    );
+    for (let i = 0; i < this.lifeRecruitRows.length; i += 1) {
+      const row = this.lifeRecruitRows[i]!;
+      const cand = life.recruitPool[i];
+      if (!cand) {
+        row.candidateId = null;
+        row.canHire = false;
+        row.titleText.setText('— 暫無候選人 —');
+        row.summaryText.setText('');
+        row.hireBtnText.setText('—');
+        continue;
+      }
+      const rarityMeta = RECRUIT_RARITIES[cand.rarity];
+      row.candidateId = cand.id;
+      row.titleText.setColor(rarityMeta.colorCss);
+      row.titleText.setText(`[${cand.rarity} ${rarityMeta.label}] ${cand.name}`);
+      row.summaryText.setText(cand.summary);
+      if (cand.hired) {
+        row.canHire = false;
+        row.hireBtn.setFillStyle(PALETTE_HEX.STEEL_GRAY, 0.7);
+        row.hireBtnText.setColor(PALETTE.SILVER_MIST);
+        row.hireBtnText.setText('已聘用');
+      } else if (state.funds < cand.hireCost || state.bankrupt) {
+        row.canHire = false;
+        row.hireBtn.setFillStyle(PALETTE_HEX.SLATE_BLUE, 0.8);
+        row.hireBtnText.setColor(PALETTE.SILVER_MIST);
+        row.hireBtnText.setText(`${cand.hireCost.toLocaleString()}萬`);
+      } else {
+        row.canHire = true;
+        row.hireBtn.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 1);
+        row.hireBtnText.setColor(PALETTE.VOID_BLACK);
+        row.hireBtnText.setText(`聘用 ${cand.hireCost}萬`);
+      }
+    }
+
+    // 4. 地面溫泉強化渲染
+    const onsen = life.onsen;
+    const synergyTag =
+      onsen.surfaceOnsenCount > 0
+        ? `（地上溫泉 ×${onsen.surfaceOnsenCount} 協同收益 +50%）`
+        : '（建地上溫泉後觀光收益再 +50%）';
+    if (onsen.effectiveLevel <= 0) {
+      this.lifeOnsenInfoText.setText(
+        `♨ 地面溫泉設施強化：未啟用 (Lv0/${MAX_ONSEN_ENHANCE_LEVEL})\n` +
+          `開鑿後立即提供：每日觀光收入、英雄／員工回復、全體士氣與市民好感！\n` +
+          `效果隨等級提升（最高 Lv5），並與第3關地上溫泉設施疊加。`
+      );
+      this.lifeOnsenBtn.setFillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+      this.lifeOnsenBtnText.setColor(PALETTE.VOID_BLACK);
+      this.lifeOnsenBtnText.setText(
+        `♨ 開鑿秘密露天溫泉 Lv1（${(onsen.nextUpgradeCost ?? 1200).toLocaleString()} 萬）`
+      );
+    } else {
+      this.lifeOnsenInfoText.setText(
+        `♨ 地面溫泉設施強化：Lv${onsen.effectiveLevel}/${MAX_ONSEN_ENHANCE_LEVEL} ${synergyTag}\n` +
+          `• 溫泉收入：+${onsen.dailyIncomeBonus.toLocaleString()} 萬／日\n` +
+          `• 員工回復：英雄回血 +${onsen.hourlyHeroHeal}/h｜疲勞 -${onsen.hourlyFatigueRelief}/h｜反逆 -${onsen.dailyRebellionRelief}%/日\n` +
+          `• 士氣與好感：全體士氣 +${onsen.dailyMoraleBonus}/日｜市民好感(民意) +${onsen.dailyCitizenSupportBonus}/日`
+      );
+      if (onsen.nextUpgradeCost === null) {
+        this.lifeOnsenBtn.setFillStyle(PALETTE_HEX.STEEL_GRAY, 0.8);
+        this.lifeOnsenBtnText.setColor(PALETTE.GOLD_BRIGHT);
+        this.lifeOnsenBtnText.setText(`♨ 地面溫泉強化已達最高 Lv${MAX_ONSEN_ENHANCE_LEVEL}`);
+      } else {
+        const canAfford = !state.bankrupt && state.funds >= onsen.nextUpgradeCost;
+        this.lifeOnsenBtn.setFillStyle(
+          canAfford ? PALETTE_HEX.EMERALD_GREEN : PALETTE_HEX.SLATE_BLUE,
+          1
+        );
+        this.lifeOnsenBtnText.setColor(canAfford ? PALETTE.VOID_BLACK : PALETTE.SILVER_MIST);
+        this.lifeOnsenBtnText.setText(
+          `♨ 升級溫泉強化 Lv${onsen.enhanceLevel} → Lv${onsen.enhanceLevel + 1}（${onsen.nextUpgradeCost.toLocaleString()} 萬）`
+        );
+      }
+    }
   }
 
   private buildTabGiants(): void {
@@ -4774,7 +6021,31 @@ export class UIScene extends Phaser.Scene {
     this.attachButtonBevel(storyBtn, storyTxt, c, PALETTE_HEX.CYBER_CYAN);
     c.add(storyTxt);
 
-    this.evilOpsGroup = this.add.container(0, 854);
+    // 批20：間諜情報局入口按鈕（正義方／惡方通用）
+    const spyEntryBtn = this.add.rectangle(12, 852, 412, 46, PALETTE_HEX.DEEP_NAVY, 1);
+    spyEntryBtn.setOrigin(0, 0);
+    spyEntryBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(spyEntryBtn);
+    spyEntryBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.openSpyOverlay();
+    });
+    this.spyEntryBtnRect = spyEntryBtn;
+    const spyEntryTxt = this.add
+      .text(24, 875, '🕵️ 間諜情報局｜Lv.1｜待命', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.CYBER_CYAN,
+        letterSpacing: 0.3,
+      })
+      .setOrigin(0, 0.5);
+    this.spyEntryBtnText = spyEntryTxt;
+    c.add(spyEntryBtn);
+    this.attachButtonBevel(spyEntryBtn, spyEntryTxt, c, PALETTE_HEX.CYBER_CYAN);
+    c.add(spyEntryTxt);
+
+    this.evilOpsGroup = this.add.container(0, 908);
     this.evilOpsGroup.add(
       this.add.text(14, 0, '😈 惡方專屬作戰計劃（T9）', {
         fontFamily: UI_FONT_FAMILY,
@@ -5186,6 +6457,9 @@ export class UIScene extends Phaser.Scene {
     const mFrame = getGiantMonsterSheetFrame(unitId);
     if (mFrame !== undefined && this.textures.exists(GIANT_MONSTERS_SHEET_KEY)) {
       img.setTexture(GIANT_MONSTERS_SHEET_KEY, mFrame).setDisplaySize(size, size).setVisible(true);
+      const variant = getGiantMonsterVariantVisual(unitId);
+      if (variant) img.setTint(variant.tint);
+      else img.clearTint();
       return true;
     }
     const hFrame = getR1HeroSheetFrame(unitId);
@@ -6256,7 +7530,7 @@ export class UIScene extends Phaser.Scene {
     const giantHeader = this.add.text(
       -464,
       -268,
-      '★ 我方巨大機器人（G01–G04）                          ★ 敵方巨大怪獸 Boss（M01–M04）',
+      '★ 我方巨大機器人（G01–G04）                     ★ 敵方巨大怪獸 Boss（M01–M06，含2種變體）',
       {
         fontFamily: UI_FONT_FAMILY,
         fontSize: '15px',
@@ -6270,20 +7544,33 @@ export class UIScene extends Phaser.Scene {
       startX: number,
       isMonster: boolean
     ): void => {
+      const compact = list.length > 4;
+      const startY = compact ? -232 : -226;
+      const rowStep = compact ? 71 : 116;
+      const rowH = compact ? 65 : 104;
+      const rowHalfH = Math.round(rowH * 0.5);
+      const iconDim = compact ? 54 : 76;
+      const infoFontSize = compact ? '11.5px' : '14px';
+      const infoLineSpacing = compact ? 2.5 : 6;
       list.forEach((u, idx) => {
-        const y = -226 + idx * 116;
+        const y = startY + idx * rowStep;
+        const variantVisual = isMonster ? getGiantMonsterVariantVisual(u.id) : undefined;
         const rowBg = this.add.rectangle(
           startX + 228,
-          y + 46,
+          y + rowHalfH,
           456,
-          104,
+          rowH,
           isMonster ? PALETTE_HEX.DEEP_NAVY : PALETTE_HEX.SLATE_BLUE,
           0.65
         );
         rowBg.setStrokeStyle(
           1,
-          isMonster ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.GOLD_BRIGHT,
-          0.85
+          variantVisual
+            ? variantVisual.auraColor
+            : isMonster
+              ? PALETTE_HEX.CRIMSON_RED
+              : PALETTE_HEX.GOLD_BRIGHT,
+          0.88
         );
 
         const sheetKey = isMonster ? GIANT_MONSTERS_SHEET_KEY : GIANT_ROBOTS_SHEET_KEY;
@@ -6299,27 +7586,39 @@ export class UIScene extends Phaser.Scene {
             : 'hero-mech-0';
         const icon =
           frame !== undefined && this.textures.exists(sheetKey)
-            ? this.add.image(startX + 46, y + 46, sheetKey, frame).setDisplaySize(76, 76)
-            : this.add.image(startX + 46, y + 46, fallbackKey, 0).setDisplaySize(66, 70);
+            ? this.add.image(startX + 42, y + rowHalfH, sheetKey, frame).setDisplaySize(iconDim, iconDim)
+            : this.add.image(startX + 42, y + rowHalfH, fallbackKey, 0).setDisplaySize(iconDim - 6, iconDim);
+        if (variantVisual) {
+          icon.setTint(variantVisual.tint);
+        }
 
-        const roleTag = isMonster ? '怪獸Boss' : u.id === 'giant_g03' ? '五機合體' : '巨大英雄';
         const monsterBoss = isMonster ? getMonsterBossProfile(u.id) : undefined;
+        const roleTag = isMonster
+          ? monsterBoss?.isVariantFallback
+            ? '變體・fallback'
+            : '怪獸Boss'
+          : u.id === 'giant_g03'
+            ? '五機合體'
+            : '巨大英雄';
+        const partTag = monsterBoss?.weakPartName ? `｜部位：${monsterBoss.weakPartName}` : '';
+        const skillTag = monsterBoss?.signatureSkillSummary
+          ? `｜特技：${monsterBoss.signatureSkillSummary}`
+          : '';
         const extraLine = monsterBoss
-          ? `弱點：${formatBossWeaknesses(monsterBoss.weaknesses)} (+35%)`
+          ? `弱點：${formatBossWeaknesses(monsterBoss.weaknesses)}${partTag}${skillTag}`
           : `絕招：「${u.specialName ?? ''}」  ${u.flying ? '空戰可' : '陸戰型'}`;
         const info = this.add.text(
-          startX + 94,
-          y + 46,
-          `${u.name} [${roleTag}]\n` +
-            `HP ${u.maxHp}  攻 ${u.atk}  防 ${u.def}  必殺 ${u.special}\n` +
+          startX + 82,
+          y + rowHalfH,
+          `${u.name} [${roleTag}]  HP ${u.maxHp} 攻 ${u.atk} 防 ${u.def}\n` +
             extraLine,
           {
             fontFamily: UI_FONT_FAMILY,
-            fontSize: '14px',
+            fontSize: infoFontSize,
             color: PALETTE.PURE_WHITE,
-            lineSpacing: 6,
-            letterSpacing: 0.3,
-            wordWrap: { width: 352 },
+            lineSpacing: infoLineSpacing,
+            letterSpacing: 0.2,
+            wordWrap: { width: 368 },
           }
         ).setOrigin(0, 0.5);
         giantItems.push(rowBg, icon, info);
@@ -8338,7 +9637,7 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.achievementsHeaderText = this.add
-      .text(-416, -290, '🏆 成就系統（已解鎖 0 / 12）', {
+      .text(-416, -296, `🏆 秘密基地成就系統（已解鎖 0 / ${ACHIEVEMENT_DEFS.length}）`, {
         fontFamily: UI_FONT_FAMILY,
         fontSize: '19px',
         fontStyle: 'bold',
@@ -8346,9 +9645,11 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0, 0.5);
 
+    this.achievementsFilterContainer = this.add.container(0, 0);
     this.achievementsListContainer = this.add.container(0, 0);
+    this.achievementsPageContainer = this.add.container(0, 0);
 
-    const closeBtn = this.add.rectangle(0, 286, 196, 44, PALETTE_HEX.CYBER_CYAN, 1);
+    const closeBtn = this.add.rectangle(0, 286, 210, 46, PALETTE_HEX.CYBER_CYAN, 1);
     closeBtn.setInteractive({ useHandCursor: true });
     this.bindUiHover(closeBtn);
     closeBtn.on('pointerdown', () => {
@@ -8359,7 +9660,7 @@ export class UIScene extends Phaser.Scene {
     const closeTxt = this.add
       .text(0, 286, '關閉成就面板', {
         fontFamily: UI_FONT_FAMILY,
-        fontSize: '15.5px',
+        fontSize: '16px',
         fontStyle: 'bold',
         color: PALETTE.VOID_BLACK,
       })
@@ -8369,7 +9670,9 @@ export class UIScene extends Phaser.Scene {
       bg,
       chrome,
       this.achievementsHeaderText,
+      this.achievementsFilterContainer,
       this.achievementsListContainer,
+      this.achievementsPageContainer,
       closeBtn,
     ]);
     this.attachButtonBevel(closeBtn, closeTxt, this.achievementsOverlay, PALETTE_HEX.GOLD_BRIGHT);
@@ -8388,38 +9691,101 @@ export class UIScene extends Phaser.Scene {
 
   private refreshAchievementsOverlay(): void {
     if (!this.achievementsListContainer) return;
+    this.achievementsFilterContainer?.removeAll(true);
     this.achievementsListContainer.removeAll(true);
+    this.achievementsPageContainer?.removeAll(true);
 
-    let unlockedCount = 0;
+    let totalUnlocked = 0;
     for (const def of ACHIEVEMENT_DEFS) {
-      if (this.currentAchievements.unlocked[def.id]) unlockedCount += 1;
+      if (this.currentAchievements.unlocked[def.id]) totalUnlocked += 1;
     }
     this.achievementsHeaderText.setText(
-      `🏆 秘密基地成就系統（已解鎖 ${unlockedCount} / ${ACHIEVEMENT_DEFS.length}）`
+      `🏆 秘密基地成就系統（已解鎖 ${totalUnlocked} / ${ACHIEVEMENT_DEFS.length}）`
     );
 
-    ACHIEVEMENT_DEFS.forEach((def, idx) => {
+    const categories: Array<{ id: 'all' | AchievementCategory; label: string }> = [
+      { id: 'all', label: '全部' },
+      { id: 'build', label: ACHIEVEMENT_CATEGORY_LABELS.build },
+      { id: 'combat', label: ACHIEVEMENT_CATEGORY_LABELS.combat },
+      { id: 'economy', label: ACHIEVEMENT_CATEGORY_LABELS.economy },
+      { id: 'collection', label: ACHIEVEMENT_CATEGORY_LABELS.collection },
+    ];
+    const tabW = 158;
+    const tabGap = 12;
+    const startTabX = -420;
+    categories.forEach((cat, idx) => {
+      const items =
+        cat.id === 'all'
+          ? ACHIEVEMENT_DEFS
+          : ACHIEVEMENT_DEFS.filter((d) => d.category === cat.id);
+      const doneCnt = items.filter((d) => Boolean(this.currentAchievements.unlocked[d.id])).length;
+      const isSelected = this.achievementCategoryFilter === cat.id;
+      const bx = startTabX + idx * (tabW + tabGap) + tabW / 2;
+      const by = -256;
+      const btn = this.add.rectangle(
+        bx,
+        by,
+        tabW,
+        40,
+        isSelected ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      btn.setStrokeStyle(1.5, isSelected ? PALETTE_HEX.PURE_WHITE : PALETTE_HEX.STEEL_GRAY, 0.9);
+      btn.setInteractive({ useHandCursor: true });
+      this.bindUiHover(btn);
+      btn.on('pointerdown', () => {
+        audioSystem.playSfx('click');
+        this.achievementCategoryFilter = cat.id;
+        this.achievementPage = 0;
+        this.refreshAchievementsOverlay();
+      });
+      const txt = this.add
+        .text(bx, by, `${cat.label} ${doneCnt}/${items.length}`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: isSelected ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE,
+        })
+        .setOrigin(0.5, 0.5);
+      this.achievementsFilterContainer.add([btn, txt]);
+    });
+
+    const filtered =
+      this.achievementCategoryFilter === 'all'
+        ? ACHIEVEMENT_DEFS
+        : ACHIEVEMENT_DEFS.filter((d) => d.category === this.achievementCategoryFilter);
+    const pageSize = 8;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    if (this.achievementPage >= totalPages) {
+      this.achievementPage = totalPages - 1;
+    }
+    const pageItems = filtered.slice(
+      this.achievementPage * pageSize,
+      (this.achievementPage + 1) * pageSize
+    );
+
+    pageItems.forEach((def, idx) => {
       const col = idx % 2;
       const row = Math.floor(idx / 2);
       const x = -420 + col * 426;
-      const y = -256 + row * 84;
+      const y = -222 + row * 102;
       const isUnlocked = Boolean(this.currentAchievements.unlocked[def.id]);
       const rawProg = this.currentAchievements.progress[def.id] ?? 0;
       const clampedProg = Math.min(def.target, rawProg);
       const ratio = def.target > 0 ? clampedProg / def.target : 0;
 
       const cardG = this.add.graphics();
-      this.drawMetalPanel(cardG, x, y, 414, 76, {
+      this.drawMetalPanel(cardG, x, y, 414, 92, {
         baseColor: isUnlocked ? PALETTE_HEX.SLATE_BLUE : PALETTE_HEX.VOID_BLACK,
         alpha: isUnlocked ? 0.94 : 0.85,
         accentBorder: isUnlocked ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.STEEL_GRAY,
       });
       // 進度條底槽與填色
       cardG.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
-      cardG.fillRect(x + 12, y + 58, 260, 8);
+      cardG.fillRect(x + 12, y + 70, 260, 10);
       if (ratio > 0) {
         cardG.fillStyle(isUnlocked ? PALETTE_HEX.EMERALD_GREEN : PALETTE_HEX.CYBER_CYAN, 1);
-        cardG.fillRect(x + 12, y + 58, Math.round(260 * ratio), 8);
+        cardG.fillRect(x + 12, y + 70, Math.round(260 * ratio), 10);
       }
 
       const badge = this.add
@@ -8431,22 +9797,29 @@ export class UIScene extends Phaser.Scene {
         })
         .setOrigin(1, 0);
 
-      const titleTxt = this.add.text(x + 12, y + 8, `${isUnlocked ? '★' : '◇'} ${def.title}`, {
-        fontFamily: UI_FONT_FAMILY,
-        fontSize: '15px',
-        fontStyle: 'bold',
-        color: isUnlocked ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE,
-      });
+      const catTag = ACHIEVEMENT_CATEGORY_LABELS[def.category];
+      const titleTxt = this.add.text(
+        x + 12,
+        y + 9,
+        `${isUnlocked ? '★' : '◇'} [${catTag}] ${def.title}`,
+        {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: isUnlocked ? PALETTE.GOLD_BRIGHT : PALETTE.PURE_WHITE,
+        }
+      );
 
-      const descTxt = this.add.text(x + 12, y + 32, def.description, {
+      const descTxt = this.add.text(x + 12, y + 36, def.description, {
         fontFamily: UI_FONT_FAMILY,
         fontSize: '13px',
         color: PALETTE.SILVER_MIST,
+        wordWrap: { width: 390 },
       });
 
       const progStr = `${clampedProg.toLocaleString()}/${def.target.toLocaleString()}${def.unitLabel}`;
       const progTxt = this.add
-        .text(x + 402, y + 52, progStr, {
+        .text(x + 402, y + 65, progStr, {
           fontFamily: UI_FONT_FAMILY,
           fontSize: '13px',
           fontStyle: 'bold',
@@ -8456,7 +9829,150 @@ export class UIScene extends Phaser.Scene {
 
       this.achievementsListContainer.add([cardG, titleTxt, descTxt, badge, progTxt]);
     });
+
+    if (totalPages > 1) {
+      const py = 224;
+      const canPrev = this.achievementPage > 0;
+      const canNext = this.achievementPage < totalPages - 1;
+
+      const prevBtn = this.add.rectangle(
+        -150,
+        py,
+        142,
+        42,
+        canPrev ? PALETTE_HEX.SLATE_BLUE : PALETTE_HEX.VOID_BLACK,
+        canPrev ? 1 : 0.65
+      );
+      prevBtn.setStrokeStyle(1.5, canPrev ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.STEEL_GRAY, 0.9);
+      if (canPrev) {
+        prevBtn.setInteractive({ useHandCursor: true });
+        this.bindUiHover(prevBtn);
+        prevBtn.on('pointerdown', () => {
+          audioSystem.playSfx('click');
+          this.achievementPage = Math.max(0, this.achievementPage - 1);
+          this.refreshAchievementsOverlay();
+        });
+      }
+      const prevTxt = this.add
+        .text(-150, py, '◀ 上一頁', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
+          fontStyle: 'bold',
+          color: canPrev ? PALETTE.PURE_WHITE : PALETTE.STEEL_GRAY,
+        })
+        .setOrigin(0.5, 0.5);
+
+      const pageTxt = this.add
+        .text(0, py, `第 ${this.achievementPage + 1} / ${totalPages} 頁`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: PALETTE.GOLD_BRIGHT,
+        })
+        .setOrigin(0.5, 0.5);
+
+      const nextBtn = this.add.rectangle(
+        150,
+        py,
+        142,
+        42,
+        canNext ? PALETTE_HEX.SLATE_BLUE : PALETTE_HEX.VOID_BLACK,
+        canNext ? 1 : 0.65
+      );
+      nextBtn.setStrokeStyle(1.5, canNext ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.STEEL_GRAY, 0.9);
+      if (canNext) {
+        nextBtn.setInteractive({ useHandCursor: true });
+        this.bindUiHover(nextBtn);
+        nextBtn.on('pointerdown', () => {
+          audioSystem.playSfx('click');
+          this.achievementPage = Math.min(totalPages - 1, this.achievementPage + 1);
+          this.refreshAchievementsOverlay();
+        });
+      }
+      const nextTxt = this.add
+        .text(150, py, '下一頁 ▶', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
+          fontStyle: 'bold',
+          color: canNext ? PALETTE.PURE_WHITE : PALETTE.STEEL_GRAY,
+        })
+        .setOrigin(0.5, 0.5);
+
+      this.achievementsPageContainer.add([prevBtn, prevTxt, pageTxt, nextBtn, nextTxt]);
+    }
+
+    this.applyCrispToContainer(this.achievementsFilterContainer);
     this.applyCrispToContainer(this.achievementsListContainer);
+    this.applyCrispToContainer(this.achievementsPageContainer);
+  }
+
+  private createLandscapePromptOverlay(): void {
+    this.landscapePromptOverlay = this.add.container(0, 0);
+    this.landscapePromptOverlay.setDepth(10085);
+    this.landscapePromptOverlay.setVisible(false);
+
+    const bg = this.add.rectangle(0, 0, 2200, 2200, PALETTE_HEX.VOID_BLACK, 0.86);
+    bg.setInteractive();
+    this.bindUiHover(bg);
+
+    const cardW = 360;
+    const cardH = 260;
+    const chrome = this.add.graphics();
+    this.drawMetalPanel(chrome, -cardW / 2, -cardH / 2, cardW, cardH, {
+      baseColor: PALETTE_HEX.DEEP_NAVY,
+      alpha: 0.98,
+      rivets: true,
+      hazardTop: true,
+      hazardColor: PALETTE_HEX.CYBER_CYAN,
+      accentBorder: PALETTE_HEX.CYBER_CYAN,
+    });
+
+    const iconTxt = this.add
+      .text(0, -78, '📱 ⟳ 橫屏體驗更佳', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '21px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const bodyTxt = this.add
+      .text(
+        0,
+        -12,
+        '秘密基地地下視野較闊，建議將手機轉做橫向螢幕，\n拖動地圖同點選建築會更順手、按鈕更清晰！',
+        {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '14.5px',
+          color: PALETTE.PURE_WHITE,
+          align: 'center',
+          lineSpacing: 6,
+          wordWrap: { width: 320 },
+        }
+      )
+      .setOrigin(0.5, 0.5);
+
+    const dismissBtn = this.add.rectangle(0, 78, 228, 48, PALETTE_HEX.CYBER_CYAN, 1);
+    dismissBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(dismissBtn);
+    dismissBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.portraitPromptDismissed = true;
+      this.landscapePromptOverlay.setVisible(false);
+      this.registry.set('pointerOverUI', false);
+    });
+    const dismissTxt = this.add
+      .text(0, 78, '繼續直向遊玩', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.landscapePromptOverlay.add([bg, chrome, iconTxt, bodyTxt, dismissBtn]);
+    this.attachButtonBevel(dismissBtn, dismissTxt, this.landscapePromptOverlay, PALETTE_HEX.GOLD_BRIGHT);
+    this.landscapePromptOverlay.add(dismissTxt);
   }
 
   private createAchievementToast(): void {
@@ -8513,14 +10029,15 @@ export class UIScene extends Phaser.Scene {
     this.achievementToastActive = true;
     this.achievementToastTitle.setText(`🏆 成就解鎖：${next.title}`);
     this.achievementToastDesc.setText(next.description);
+    const toastBaseY = this.topBarHeight + 40;
     this.achievementToast.setVisible(true);
     this.achievementToast.setAlpha(0);
-    this.achievementToast.setY(64);
+    this.achievementToast.setY(toastBaseY - 18);
 
     this.tweens.killTweensOf(this.achievementToast);
     this.tweens.add({
       targets: this.achievementToast,
-      y: 86,
+      y: toastBaseY,
       alpha: 1,
       duration: 240,
       ease: 'Cubic.easeOut',
@@ -8528,7 +10045,7 @@ export class UIScene extends Phaser.Scene {
         this.tweens.add({
           targets: this.achievementToast,
           alpha: 0,
-          y: 68,
+          y: toastBaseY - 14,
           delay: 2800,
           duration: 360,
           ease: 'Cubic.easeIn',
@@ -8665,6 +10182,7 @@ export class UIScene extends Phaser.Scene {
         }
       }
       this.photoModeActive = true;
+      this.weatherNewsOverlay?.setPhotoModeHidden(true);
       this.photoModeBar.setVisible(true);
       this.photoPanoramaBtnRect.setFillStyle(
         panorama ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.SLATE_BLUE,
@@ -8678,6 +10196,7 @@ export class UIScene extends Phaser.Scene {
 
     if (this.photoModeActive) {
       this.photoModeActive = false;
+      this.weatherNewsOverlay?.setPhotoModeHidden(false);
       this.photoModeBar.setVisible(false);
       this.savedHudVisibility.forEach((wasVisible, child) => {
         const visChild = child as Phaser.GameObjects.GameObject & {
@@ -9985,6 +11504,355 @@ export class UIScene extends Phaser.Scene {
     this.fitTextToWidth(this.statusText, statusStr, maxLcdTextW);
   }
 
+  private createSpyOverlay(): void {
+    const w = 760;
+    const h = 560;
+    const x = -w / 2;
+    const y = -h / 2;
+
+    this.spyOverlay = this.add.container(0, 0);
+    this.spyOverlay.setDepth(10004);
+    this.spyOverlay.setVisible(false);
+
+    const backdrop = this.add.rectangle(0, 0, 2200, 1500, PALETTE_HEX.VOID_BLACK, 0.72);
+    backdrop.setOrigin(0.5, 0.5);
+    backdrop.setInteractive();
+    this.bindUiHover(backdrop);
+    backdrop.on('pointerdown', () => this.closeSpyOverlay());
+    this.spyOverlay.add(backdrop);
+
+    const chrome = this.add.graphics();
+    this.drawMetalPanel(chrome, x, y, w, h, {
+      baseColor: PALETTE_HEX.DEEP_NAVY,
+      alpha: 0.97,
+      rivets: true,
+      hazardTop: true,
+      hazardColor: PALETTE_HEX.CYBER_CYAN,
+      accentBorder: PALETTE_HEX.CYBER_CYAN,
+    });
+    // 頂部狀態槽（左：訓練與冷卻｜右：我方反間諜防禦）
+    this.drawRecessedWell(chrome, x + 16, y + 48, 438, 64, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    this.drawRecessedWell(chrome, x + 462, y + 48, 282, 64, PALETTE_HEX.VOID_BLACK, 0.92, true);
+    // 底部雙欄報告槽（左：敵方情報｜右：任務與反間諜結果）
+    this.drawRecessedWell(chrome, x + 16, y + 382, 358, 162, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.drawRecessedWell(chrome, x + 386, y + 382, 358, 162, PALETTE_HEX.VOID_BLACK, 0.94, true);
+    this.spyOverlay.add(chrome);
+
+    const headerTxt = this.add
+      .text(x + 20, y + 24, '🕵️ 間諜情報局 // 潛入敵基地・情報・破壞・反間諜', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '16px',
+        color: PALETTE.CYBER_CYAN,
+        letterSpacing: 0.4,
+      })
+      .setOrigin(0, 0.5);
+    this.spyOverlay.add(headerTxt);
+
+    const closeBtn = this.add.rectangle(x + w - 92, y + 10, 76, 28, PALETTE_HEX.CRIMSON_RED, 1);
+    closeBtn.setOrigin(0, 0);
+    closeBtn.setInteractive({ useHandCursor: true });
+    this.bindUiHover(closeBtn);
+    closeBtn.on('pointerdown', () => {
+      audioSystem.playSfx('click');
+      this.closeSpyOverlay();
+    });
+    const closeTxt = this.add
+      .text(x + w - 54, y + 24, '✕ 關閉', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+    this.spyOverlay.add([closeBtn, closeTxt]);
+
+    this.spyStatusText = this.add.text(x + 26, y + 56, '間諜訓練 Lv.1/5｜待命', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 5,
+      wordWrap: { width: 294 },
+    });
+    this.spyOverlay.add(this.spyStatusText);
+
+    this.spyTrainBtnRect = this.add.rectangle(x + 324, y + 58, 122, 44, PALETTE_HEX.ROYAL_PURPLE, 1);
+    this.spyTrainBtnRect.setOrigin(0, 0);
+    this.spyTrainBtnRect.setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.spyTrainBtnRect);
+    this.spyTrainBtnRect.on('pointerdown', () => {
+      this.game.events.emit('spy:train');
+    });
+    this.spyTrainBtnText = this.add
+      .text(x + 385, y + 80, '升級訓練\n800萬', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '12px',
+        color: PALETTE.GOLD_BRIGHT,
+        align: 'center',
+      })
+      .setOrigin(0.5, 0.5);
+    this.spyOverlay.add(this.spyTrainBtnRect);
+    this.attachButtonBevel(this.spyTrainBtnRect, this.spyTrainBtnText, this.spyOverlay, PALETTE_HEX.GOLD_BRIGHT);
+    this.spyOverlay.add(this.spyTrainBtnText);
+
+    this.spyDefenseText = this.add.text(x + 472, y + 56, '🛡 我方反間諜攔截率：--', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '12.5px',
+      color: PALETTE.EMERALD_GREEN,
+      lineSpacing: 5,
+      wordWrap: { width: 264 },
+    });
+    this.spyOverlay.add(this.spyDefenseText);
+
+    // 資金投入檔位選擇列
+    this.spyOverlay.add(
+      this.add
+        .text(x + 20, y + 130, '行動經費檔位（投入越多，成功率越高、被捕風險越低）：', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '12.5px',
+          color: PALETTE.GOLD_BRIGHT,
+        })
+        .setOrigin(0, 0.5)
+    );
+
+    this.spyFundingBtns = [];
+    SPY_FUNDING_ORDER.forEach((tier, idx) => {
+      const cfg = SPY_FUNDING_CONFIGS[tier];
+      const bx = x + 16 + idx * 246;
+      const by = y + 144;
+      const rect = this.add.rectangle(bx, by, 236, 36, PALETTE_HEX.SLATE_BLUE, 1);
+      rect.setOrigin(0, 0);
+      rect.setInteractive({ useHandCursor: true });
+      this.bindUiHover(rect);
+      rect.on('pointerdown', () => {
+        audioSystem.playSfx('click');
+        this.selectedSpyFunding = tier;
+        this.renderSpyUI(this.lastHudState?.spy);
+      });
+      const text = this.add
+        .text(bx + 118, by + 18, `${cfg.label}（${cfg.hint}）`, {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '11.5px',
+          color: PALETTE.PURE_WHITE,
+        })
+        .setOrigin(0.5, 0.5);
+      this.spyOverlay.add([rect, text]);
+      this.spyFundingBtns.push({ tier, rect, text });
+    });
+
+    // 四大間諜任務卡片（2×2 排列）
+    this.spyMissionCards = [];
+    SPY_MISSION_ORDER.forEach((missionType, idx) => {
+      const def = SPY_MISSION_DEFS[missionType];
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const cx = x + 16 + col * 368;
+      const cy = y + 190 + row * 92;
+      const accent =
+        def.category === 'intel' ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.AMBER_ORANGE;
+      const rect = this.add.rectangle(cx, cy, 356, 84, PALETTE_HEX.SLATE_BLUE, 0.96);
+      rect.setOrigin(0, 0);
+      rect.setInteractive({ useHandCursor: true });
+      this.bindUiHover(rect);
+      rect.on('pointerdown', () => {
+        this.game.events.emit('spy:dispatch', {
+          missionType,
+          fundingTier: this.selectedSpyFunding,
+        });
+      });
+
+      const badge = def.category === 'intel' ? '🔍 情報' : '💣 破壞';
+      const titleText = this.add.text(cx + 12, cy + 8, `[${badge}] ${def.name}`, {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13.5px',
+        color: def.category === 'intel' ? PALETTE.CYBER_CYAN : PALETTE.GOLD_BRIGHT,
+      });
+      const oddsText = this.add.text(cx + 12, cy + 30, '成功率 --%｜被捕 --%｜冷卻 --h', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12px',
+        color: PALETTE.EMERALD_GREEN,
+      });
+      const descText = this.add.text(cx + 12, cy + 49, def.description, {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '11.5px',
+        color: PALETTE.SILVER_MIST,
+        wordWrap: { width: 332 },
+        lineSpacing: 2,
+      });
+
+      this.spyOverlay.add(rect);
+      this.attachButtonBevel(rect, titleText, this.spyOverlay, accent);
+      this.spyOverlay.add([titleText, oddsText, descText]);
+      this.spyMissionCards.push({ missionType, rect, titleText, oddsText, descText });
+    });
+
+    // 左下：最新情報簡報
+    this.spyOverlay.add(
+      this.add.text(x + 26, y + 390, '📡 敵基地最新情報簡報', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13px',
+        color: PALETTE.CYBER_CYAN,
+      })
+    );
+    this.spyIntelText = this.add.text(x + 26, y + 412, '暫無有效情報，請派間諜潛入偵察。', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '11.5px',
+      color: PALETTE.PURE_WHITE,
+      wordWrap: { width: 338 },
+      lineSpacing: 4,
+    });
+    this.spyOverlay.add(this.spyIntelText);
+
+    // 右下：行動與反間諜結果報告
+    this.spyOverlay.add(
+      this.add.text(x + 396, y + 390, '📋 行動與反間諜結果報告', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13px',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+    );
+    this.spyReportText = this.add.text(x + 396, y + 412, '尚未有間諜行動紀錄。', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '11.5px',
+      color: PALETTE.SILVER_MIST,
+      wordWrap: { width: 338 },
+      lineSpacing: 4,
+    });
+    this.spyOverlay.add(this.spyReportText);
+  }
+
+  private openSpyOverlay(): void {
+    if (!this.spyOverlay) return;
+    this.spyOverlay.setVisible(true);
+    this.renderSpyUI(this.lastHudState?.spy);
+  }
+
+  private closeSpyOverlay(): void {
+    if (!this.spyOverlay) return;
+    this.spyOverlay.setVisible(false);
+    this.registry.set('pointerOverUI', false);
+  }
+
+  private renderSpyUI(spy?: SpyHudSnapshot): void {
+    if (!spy) return;
+
+    if (this.spyEntryBtnText && this.spyEntryBtnRect) {
+      const cdTag = spy.cooldownHours > 0 ? `冷卻 ${spy.cooldownHours}h` : '可派諜';
+      const intelTag = spy.activeIntel ? '｜有情報' : '';
+      this.setCrispText(
+        this.spyEntryBtnText,
+        `🕵️ 間諜情報局｜Lv.${spy.trainingLevel}｜${cdTag}｜防諜 ${spy.defense.interceptPct}%${intelTag}`
+      );
+      this.spyEntryBtnRect.setFillStyle(
+        spy.cooldownHours > 0 ? PALETTE_HEX.ROCK_DARK : PALETTE_HEX.DEEP_NAVY,
+        1
+      );
+    }
+
+    if (!this.spyOverlay || !this.spyOverlay.visible) return;
+
+    const cdStr =
+      spy.cooldownHours > 0 ? `冷卻尚餘 ${spy.cooldownHours}h` : '待命（隨時可派）';
+    const delayStr =
+      spy.waveDelayHours > 0 ? `｜敵波次延遲中 ${spy.waveDelayHours}h` : '';
+    this.setCrispText(
+      this.spyStatusText,
+      `間諜訓練：Lv.${spy.trainingLevel}/${spy.maxTrainingLevel}｜狀態：${cdStr}${delayStr}\n` +
+        `戰績：成功 ${spy.missionsCompleted}｜失敗 ${spy.missionsFailed}｜被捕 ${spy.capturedCount} 次`
+    );
+
+    if (spy.nextTrainingCost !== null) {
+      this.spyTrainBtnRect.setFillStyle(PALETTE_HEX.ROYAL_PURPLE, 1);
+      this.setCrispText(
+        this.spyTrainBtnText,
+        `升級 Lv.${spy.trainingLevel + 1}\n${spy.nextTrainingCost.toLocaleString()}萬`
+      );
+    } else {
+      this.spyTrainBtnRect.setFillStyle(PALETTE_HEX.ROCK_DARK, 0.85);
+      this.setCrispText(this.spyTrainBtnText, '訓練已滿級\nLv.5 MAX');
+    }
+
+    const d = spy.defense;
+    const interrTag = d.hasInterrogationRoom ? '・尋問室啟用' : '';
+    this.setCrispText(
+      this.spyDefenseText,
+      `🛡 反間諜攔截率：${d.interceptPct}%${interrTag}\n` +
+        `保安室 ${d.securityRoomCount} 間｜士兵 ${d.soldierCount} 名｜駐守英雄 ${d.securityHeroesCount} 名\n` +
+        `已攔截敵諜 ${spy.enemySpiesIntercepted} 次｜遭滲透 ${spy.enemySpiesSucceeded} 次`
+    );
+
+    for (const fb of this.spyFundingBtns) {
+      const selected = fb.tier === this.selectedSpyFunding;
+      fb.rect.setFillStyle(
+        selected ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.SLATE_BLUE,
+        1
+      );
+      fb.text.setColor(selected ? PALETTE.VOID_BLACK : PALETTE.PURE_WHITE);
+    }
+
+    const oddsMap = spy.oddsByFunding[this.selectedSpyFunding];
+    const onCd = spy.cooldownHours > 0;
+    for (const card of this.spyMissionCards) {
+      const odds = oddsMap[card.missionType];
+      card.rect.setFillStyle(
+        onCd ? PALETTE_HEX.ROCK_DARK : PALETTE_HEX.SLATE_BLUE,
+        onCd ? 0.72 : 0.96
+      );
+      this.setCrispText(
+        card.oddsText,
+        `成功率 ${odds.successPct}%｜失敗被捕率 ${odds.captureRiskPct}%｜冷卻 ${odds.cooldownHours}h｜費 ${odds.cost}萬`
+      );
+      card.oddsText.setColor(
+        odds.successPct >= 70
+          ? PALETTE.EMERALD_GREEN
+          : odds.successPct >= 50
+            ? PALETTE.GOLD_BRIGHT
+            : PALETTE.AMBER_ORANGE
+      );
+    }
+
+    if (spy.activeIntel) {
+      const intel = spy.activeIntel;
+      const unitLines = intel.nextWaveUnits.slice(0, 3).join('\n  • ');
+      this.setCrispText(
+        this.spyIntelText,
+        `有效餘 ${intel.remainingHours}h｜${intel.enemyDevSummary}\n` +
+          `下波【${intel.nextWaveLabel}】：\n  • ${unitLines}\n` +
+          `弱點：${intel.weakestFacilityHint}`
+      );
+    } else {
+      this.setCrispText(
+        this.spyIntelText,
+        '暫無有效敵基地情報。\n可派遣間諜執行【偵察下波敵陣容】或【偵察敵設施弱點】取得即時情報並獲得戰術加成！'
+      );
+    }
+
+    if (spy.history.length > 0) {
+      const iconMap: Record<string, string> = {
+        player_success: '✅',
+        player_failed: '⚠',
+        player_captured: '🚨',
+        enemy_intercepted: '🛡',
+        enemy_breached: '❗',
+      };
+      const lines = spy.history.slice(0, 3).map((r) => {
+        const icon = iconMap[r.kind] ?? '•';
+        const hh = String(r.hour).padStart(2, '0');
+        return `${icon} [D${r.day} ${hh}:00] ${r.title}\n   ${r.summary}`;
+      });
+      this.setCrispText(this.spyReportText, lines.join('\n'));
+    } else {
+      this.setCrispText(
+        this.spyReportText,
+        '尚未有間諜行動紀錄。\n敵方亦會不定期派間諜滲透我方，多建【保安室】同聘用【士兵】可大幅提高攔截率！'
+      );
+    }
+  }
+
   private createEventChoiceOverlay(): void {
     this.eventOverlay = this.add.container(0, 0);
     this.eventOverlay.setDepth(10005);
@@ -11085,8 +12953,9 @@ export class UIScene extends Phaser.Scene {
       }
       this.topSpeedEndX = sx + skipW;
     } else {
-      const row1H = isShort ? 48 : TOP_BAR_H;
-      const row2H = isShort ? 44 : 48;
+      const row1H = isShort ? 48 : isTouch ? 58 : TOP_BAR_H;
+      const row2H = isShort ? 44 : isTouch ? 52 : 48;
+      const topBtnH = isShort ? 38 : isTouch ? 44 : 40;
       this.topRow1Height = row1H;
       this.topBarHeight = row1H + row2H;
 
@@ -11096,24 +12965,24 @@ export class UIScene extends Phaser.Scene {
         this.portraitImg.setPosition(28, Math.round(row1H / 2));
       }
 
-      const speedBtnW = w < 480 ? 30 : 38;
+      const speedBtnW = w < 480 ? 34 : 38;
       const speedGap = 4;
-      const skipW = w < 480 ? 48 : 60;
+      const skipW = w < 480 ? 52 : 60;
       const speedTotalW =
         SPEED_BUTTONS.length * speedBtnW + SPEED_BUTTONS.length * speedGap + skipW;
       const speedX = w - speedTotalW - 8;
-      const speedY = Math.round((row1H - 40) / 2);
+      const speedY = Math.round((row1H - topBtnH) / 2);
       let sx = speedX;
       SPEED_BUTTONS.forEach((sp) => {
         const rect = this.speedRects.get(sp.mode);
         const txt = this.speedTexts.get(sp.mode);
         if (rect && txt) {
-          this.repositionButton(rect, txt, sx, speedY, speedBtnW, 40);
+          this.repositionButton(rect, txt, sx, speedY, speedBtnW, topBtnH);
         }
         sx += speedBtnW + speedGap;
       });
       if (this.skipDayRect && this.skipDayText) {
-        this.repositionButton(this.skipDayRect, this.skipDayText, sx, speedY, skipW, 40);
+        this.repositionButton(this.skipDayRect, this.skipDayText, sx, speedY, skipW, topBtnH);
       }
       this.topSpeedEndX = w - 8;
 
@@ -11128,7 +12997,7 @@ export class UIScene extends Phaser.Scene {
       this.statusText?.setPosition(this.topLcdX + 10, Math.round(row1H / 2) + 12);
 
       this.topBarRightGroup?.setScale(1, 1).setPosition(0, 0);
-      const row2Y = row1H + Math.round((row2H - 40) / 2);
+      const row2Y = row1H + Math.round((row2H - topBtnH) / 2);
 
       if (isNarrow) {
         const moreW = 64;
@@ -11149,12 +13018,17 @@ export class UIScene extends Phaser.Scene {
               startX + idx * (tabW + gap),
               row2Y,
               tabW,
-              40,
+              topBtnH,
               tabW < 52 ? t.shortLabel : t.label
             );
           }
         });
         this.moreBtnContainer?.setVisible(true).setPosition(startX + 6 * (tabW + gap), row2Y);
+        this.moreBtnRect?.setSize(moreW, topBtnH);
+        if (this.moreBtnRect?.input?.hitArea instanceof Phaser.Geom.Rectangle) {
+          this.moreBtnRect.input.hitArea.setSize(moreW, topBtnH);
+        }
+        this.moreBtnText?.setPosition(moreW / 2, topBtnH / 2);
         this.moreBtnRect?.setFillStyle(
           this.moreMenuOpen ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.DEEP_NAVY,
           1
@@ -11307,7 +13181,7 @@ export class UIScene extends Phaser.Scene {
         .setPosition(w - 18, this.bottomLogWellY + this.bottomLogWellH / 2);
     } else if (useTwoRowTools) {
       const logH = 22;
-      const btnH = isShort ? 38 : 42;
+      const btnH = isShort ? 40 : isTouch ? 46 : 42;
       const gap = 5;
       const padX = 6;
       this.bottomDockHeight = 4 + logH + 5 + btnH * 2 + gap + 6;
@@ -11339,7 +13213,7 @@ export class UIScene extends Phaser.Scene {
       this.tileInfoText?.setVisible(false);
     } else {
       const logH = isShort ? 20 : 22;
-      const btnH = isShort ? 38 : 44;
+      const btnH = isShort ? 40 : isTouch ? 46 : 44;
       const gap = 6;
       const padX = 8;
       this.bottomDockHeight = 4 + logH + 5 + btnH + 6;
@@ -11393,6 +13267,7 @@ export class UIScene extends Phaser.Scene {
       this.redrawBottomDockChrome(w, h);
       this.updateBottomLed(this.lastBottomLedColor);
       this.fitBottomLogText();
+      this.weatherNewsOverlay?.layout(w, h, this.bottomDockHeight);
     }
 
     // 3. 右側抽屜面板：依可用寬高縮放（440×780 大字可捲動抽屜，小螢幕置中）
@@ -11468,6 +13343,11 @@ export class UIScene extends Phaser.Scene {
       this.eventOverlay.setScale(s, s);
       this.eventOverlay.setPosition(cx, cy);
     }
+    if (this.spyOverlay) {
+      const s = Math.min(overlayTargetScale, (w - 28) / 760, (h - 28) / 560);
+      this.spyOverlay.setScale(s, s);
+      this.spyOverlay.setPosition(cx, cy);
+    }
     if (this.deployOverlay) {
       const s = Math.min(overlayTargetScale, (w - 28) / 840, (h - 28) / 640);
       this.deployOverlay.setScale(s, s);
@@ -11508,8 +13388,22 @@ export class UIScene extends Phaser.Scene {
       this.stingerBanner?.setScale(s, s);
     }
     if (this.achievementToast) {
-      this.achievementToast.setPosition(cx, this.topBarHeight + 36);
+      const toastScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], (w - 20) / 460);
+      this.achievementToast.setScale(toastScale, toastScale);
+      this.achievementToast.setPosition(cx, this.topBarHeight + 40);
     }
+    if (this.landscapePromptOverlay) {
+      const shouldShowPortraitPrompt =
+        isTouch && h > w && w < 720 && !this.portraitPromptDismissed;
+      this.landscapePromptOverlay.setVisible(shouldShowPortraitPrompt);
+      if (shouldShowPortraitPrompt) {
+        const s = Math.min(1, (w - 24) / 360, (h - 24) / 260);
+        this.landscapePromptOverlay.setScale(s, s);
+        this.landscapePromptOverlay.setPosition(cx, cy);
+      }
+    }
+    this.registry.set('uiTopBarH', this.topBarHeight);
+    this.registry.set('uiBottomDockH', this.bottomDockHeight);
     if (this.photoModeBar) {
       this.photoModeBar.setPosition(cx, h - 38);
     }
@@ -11674,6 +13568,7 @@ export class UIScene extends Phaser.Scene {
 
   private renderDrawerState(state: HudStatePayload): void {
     this.renderManageTechTreeUI(state);
+    this.renderEquipmentUI(state);
     this.renderManageUI(state);
     // 地上／研究／格納庫／戰略摘要由 renderState（HEAD 版，含商品經濟／科技樹／士氣／難度）統一更新；
     // 此處只處理 combo 專屬：配對技／合體狀態列與抽屜內巨機換裝控制。
@@ -11715,9 +13610,11 @@ export class UIScene extends Phaser.Scene {
           ch.mechLoadout.switchCooldownSec > 0
             ? `｜冷卻 ${ch.mechLoadout.switchCooldownSec}s`
             : '';
+        const giantMod = getEquippedItem(state.equipment, 'giant');
+        const modNote = giantMod ? `｜模組：${giantMod.icon}${giantMod.shortName}` : '';
         this.setTextIfChanged(
           this.drawerLoadoutStatusText,
-          `目前形態：${curDef.name}${cdNote}\n${curDef.description}`
+          `目前形態：${curDef.name}${cdNote}${modNote}\n${curDef.description}`
         );
       }
     }
@@ -11833,6 +13730,9 @@ export class UIScene extends Phaser.Scene {
 
     this.updateTopLcdTexts();
     this.setCrispText(this.cashflowText, '');
+    if (state.weatherCitizenNews) {
+      this.weatherNewsOverlay?.render(state.weatherCitizenNews);
+    }
 
     if (this.lastSpeedMode !== state.speedMode) {
       this.lastSpeedMode = state.speedMode;
@@ -11909,6 +13809,7 @@ export class UIScene extends Phaser.Scene {
     );
 
     this.renderCounterattackReadinessUI(state);
+    this.renderSpyUI(state.spy);
     this.evilOpsGroup.setVisible(state.faction === 'evil');
 
     if (this.drawerOpen) {

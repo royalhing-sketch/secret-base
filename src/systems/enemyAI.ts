@@ -1,3 +1,4 @@
+import { BALANCE_CONFIG } from '../data/balance';
 import { getMissionById, MidBossSpec, MissionConfig } from '../data/missions';
 import type { Combatant } from './combat';
 
@@ -367,7 +368,8 @@ export class EnemyAISystem {
       (42 + mirror.roomsBuilt * 10 + (hasFactory ? 38 : 0) + (hasHangar ? 18 : 0)) *
       powerFactor *
       commandFactor *
-      missionFactor;
+      missionFactor *
+      BALANCE_CONFIG.enemyScaling.warFundsRateMultiplier;
     mirror.warFundsRatePerHour = Math.round(rawRate * 10) / 10;
     if (typeof mirror.lastWaveSpent !== 'number' || !Number.isFinite(mirror.lastWaveSpent)) {
       mirror.lastWaveSpent = 0;
@@ -407,10 +409,14 @@ export class EnemyAISystem {
     const intactFactory = mirror.facilities.some((f) => f.type === 'factory' && f.built && !f.destroyed);
     const intactResearch = mirror.facilities.some((f) => f.type === 'research' && f.built && !f.destroyed);
 
-    // 動力爐被毀會大幅拖慢敵方擴張速率
+    // 動力爐被毀會大幅拖慢敵方擴張速率（乘以批13 平衡倍率，確保 30 日內平順遞增）
     const powerFactor = intactPower ? 1 : 0.48;
     const factoryBonus = intactFactory ? 1.18 : 1;
-    const effectiveRate = mission.enemyGrowth.devRatePerHour * powerFactor * factoryBonus;
+    const effectiveRate =
+      mission.enemyGrowth.devRatePerHour *
+      BALANCE_CONFIG.enemyScaling.devRateMultiplier *
+      powerFactor *
+      factoryBonus;
 
     mirror.developmentPoints = Math.min(
       100,
@@ -523,12 +529,17 @@ export class EnemyAISystem {
       (f) => f.type === 'security' && f.built && !f.destroyed
     );
 
-    const researchBonus = mirror.researchLevel * 0.04 + (hasResearch ? 0.04 : 0);
+    const esc = BALANCE_CONFIG.enemyScaling;
+    const researchBonus =
+      mirror.researchLevel * esc.hpPerResearchLevel +
+      (hasResearch ? esc.hpResearchRoomBonus : 0);
     return {
       devLevel: lv,
       threatTier: mirror.threatTier,
-      hpMultiplier: Number((1 + (lv - 1) * 0.14 + researchBonus).toFixed(2)),
-      atkMultiplier: Number((1 + (lv - 1) * 0.1 + researchBonus * 0.75).toFixed(2)),
+      hpMultiplier: Number((1 + (lv - 1) * esc.hpPerDevLevel + researchBonus).toFixed(2)),
+      atkMultiplier: Number(
+        (1 + (lv - 1) * esc.atkPerDevLevel + researchBonus * esc.atkResearchRatio).toFixed(2)
+      ),
       extraTroopers: (lv >= 2 ? 1 : 0) + (lv >= 4 || hasBarracks ? 1 : 0),
       extraVillains: (lv >= 3 ? 1 : 0) + (lv >= 5 ? 1 : 0),
       unlockVillainEarly: lv >= 2,
@@ -598,6 +609,83 @@ export class EnemyAISystem {
       facility: fac,
       devReduced,
       message: `💥 摧毀敵方【${fac.name}】！敵基地開發度 -${devReduced}%（降至 Lv.${mirror.developmentLevel}），敵軍儲備大減！`,
+    };
+  }
+
+  /**
+   * 間諜潛入破壞敵方地下設施：優先破壞指定目標（或最高價值完好設施），
+   * 扣減設施耐久（低至 0 則直接摧毀），同時削弱敵開發度與出兵軍費。
+   */
+  public sabotageFacilityBySpy(
+    preferredFacilityId?: string,
+    damageRatio = 0.5
+  ): {
+    damaged: boolean;
+    destroyed: boolean;
+    facility: EnemyBaseFacility | null;
+    damageDealt: number;
+    devReduced: number;
+    message: string;
+  } {
+    const intact = this.getCounterattackFacilities();
+    if (intact.length === 0) {
+      const mirror = this.ensureMirrorBase();
+      const warDrain = Math.min(mirror.warFunds ?? 0, 320);
+      mirror.warFunds = Math.max(0, Math.round((mirror.warFunds ?? 0) - warDrain));
+      this.state.enemyBaseHp = Math.max(10, this.state.enemyBaseHp - 6);
+      this.recomputeMirrorDerivedStats(mirror);
+      return {
+        damaged: true,
+        destroyed: false,
+        facility: null,
+        damageDealt: 0,
+        devReduced: 0,
+        message: `敵方已無完好地下設施，間諜改為炸毀外圍物資庫（敵基防線 -6%、敵軍費 -${warDrain}）！`,
+      };
+    }
+
+    const target =
+      (preferredFacilityId
+        ? intact.find((f) => f.id === preferredFacilityId)
+        : undefined) ??
+      intact.find((f) => f.type === 'power') ??
+      intact.find((f) => f.type === 'factory') ??
+      intact[0]!;
+
+    const clampedRatio = Math.max(0.3, Math.min(0.75, damageRatio));
+    const damageDealt = Math.max(35, Math.round(target.maxHp * clampedRatio));
+    const remainingHp = target.hp - damageDealt;
+
+    if (remainingHp <= 12) {
+      const res = this.destroyFacility(target.id);
+      return {
+        damaged: true,
+        destroyed: res.destroyed,
+        facility: res.facility,
+        damageDealt,
+        devReduced: res.devReduced,
+        message: `間諜成功引爆【${target.name}】並徹底癱瘓該設施！敵基地開發度 -${res.devReduced}%，敵軍費重創！`,
+      };
+    }
+
+    target.hp = remainingHp;
+    const mirror = this.ensureMirrorBase();
+    const prevPts = mirror.developmentPoints;
+    const devCut = Math.max(4, Math.round(target.devValue * 0.45));
+    mirror.developmentPoints = Math.max(0, mirror.developmentPoints - devCut);
+    const devReduced = Math.max(1, Math.round(prevPts - mirror.developmentPoints));
+    const warDrain = Math.min(mirror.warFunds ?? 0, 360);
+    mirror.warFunds = Math.max(0, Math.round((mirror.warFunds ?? 0) - warDrain));
+    this.state.enemyBaseHp = Math.max(10, this.state.enemyBaseHp - 4);
+    this.recomputeMirrorDerivedStats(mirror);
+
+    return {
+      damaged: true,
+      destroyed: false,
+      facility: target,
+      damageDealt,
+      devReduced,
+      message: `間諜成功爆破【${target.name}】（耐久 -${damageDealt}，餘 ${target.hp}/${target.maxHp}），敵開發度 -${devReduced}%、敵軍費 -${warDrain}！`,
     };
   }
 

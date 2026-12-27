@@ -1,3 +1,4 @@
+import { BALANCE_CONFIG } from '../data/balance';
 import type { RoomId } from '../data/rooms';
 import type { AmbientStaffRole } from '../graphics/rosterSprites';
 import type { RoomInstance } from './roomSystem';
@@ -47,7 +48,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     id: 'clerk',
     name: '文職',
     hireCost: 300,
-    dailySalary: 40,
+    dailySalary: BALANCE_CONFIG.hiringDailySalary.clerk,
     purpose: '司令室／研究室／倉庫／尋問室行政支援',
     visualRoles: ['clerk_woman', 'clerk_man'],
     preferredRooms: ['command', 'research', 'warehouse', 'interrogation', 'rest'],
@@ -56,7 +57,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     id: 'medic',
     name: '醫護',
     hireCost: 600,
-    dailySalary: 80,
+    dailySalary: BALANCE_CONFIG.hiringDailySalary.medic,
     purpose: '保健室／保養所傷員治療與健康維護',
     visualRoles: ['medic'],
     preferredRooms: ['medical', 'rest'],
@@ -65,7 +66,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     id: 'engineer',
     name: '工程師',
     hireCost: 500,
-    dailySalary: 70,
+    dailySalary: BALANCE_CONFIG.hiringDailySalary.engineer,
     purpose: '動力／工場／研究／輔動／格納庫運作',
     visualRoles: ['engineer', 'staff-worker'],
     preferredRooms: ['power', 'factory', 'research', 'aux_power', 'hangar'],
@@ -74,7 +75,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     id: 'cook',
     name: '廚師',
     hireCost: 350,
-    dailySalary: 45,
+    dailySalary: BALANCE_CONFIG.hiringDailySalary.cook,
     purpose: '食糧庫／保養所膳食供應與儲糧管理',
     visualRoles: ['cook'],
     preferredRooms: ['granary', 'rest'],
@@ -83,7 +84,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     id: 'janitor',
     name: '清潔',
     hireCost: 250,
-    dailySalary: 30,
+    dailySalary: BALANCE_CONFIG.hiringDailySalary.janitor,
     purpose: '動力／工場／倉庫／保養／保健環境維護',
     visualRoles: ['janitor'],
     preferredRooms: ['warehouse', 'rest', 'power', 'factory', 'medical', 'hangar'],
@@ -92,7 +93,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     id: 'soldier',
     name: '士兵',
     hireCost: 550,
-    dailySalary: 75,
+    dailySalary: BALANCE_CONFIG.hiringDailySalary.soldier,
     purpose: '保安室／尋問室巡邏戒備與迎擊入侵',
     visualRoles: ['soldier_man', 'soldier_woman'],
     preferredRooms: ['security', 'interrogation'],

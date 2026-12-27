@@ -1,3 +1,4 @@
+import { BALANCE_CONFIG } from '../data/balance';
 import { PHASE1_FOOD_RECIPES, GoodsDefinition } from '../data/goods';
 import { ALL_ROOMS } from '../data/rooms';
 import type { RoomInstance } from './roomSystem';
@@ -18,9 +19,9 @@ export const ECONOMY_LIMITS = {
   FARM_BUILD_HOURS: 12, // 設計文件 §6.1：農田建造 12h
   FARM_SUPPLY_FOOD: 500, // 設計文件 §6.1：每塊每次供 500t
   FARM_SUPPLY_INTERVAL_DAYS: 5, // 設計文件 §4、§10：每 5 日補給一次
-  FOOD_PER_STAFF_PER_DAY: 10, // 每人每日耗糧 (t)
+  FOOD_PER_STAFF_PER_DAY: BALANCE_CONFIG.economy.foodPerStaffPerDay, // 每人每日耗糧 (t)（批13 平衡：10→5）
   BASE_STAFF_COUNT: 5, // Phase 1 起手團隊（司令 1＋博士 2＋作業員 2）
-  BASE_DAILY_SALARY: 1200, // 博士＋作業員定期薪金（雇用費 1/10 基準）
+  BASE_DAILY_SALARY: BALANCE_CONFIG.economy.baseDailySalaryFallback, // 博士＋作業員定期薪金參考值（實際與人員系統同步）
 } as const;
 
 export interface FarmQueueItem {
@@ -121,9 +122,13 @@ export class EconomySystem {
         continue;
       }
       const def = ALL_ROOMS[room.type];
-      total += Math.max(10, Math.floor(def.cost * 0.1));
+      const roomUpkeep = Math.floor(def.cost * BALANCE_CONFIG.economy.roomMaintenanceRate);
+      total += Math.max(
+        BALANCE_CONFIG.economy.roomMaintenanceMin,
+        Math.min(BALANCE_CONFIG.economy.roomMaintenanceMax, roomUpkeep)
+      );
     }
-    total += this.state.farmCount * 50;
+    total += this.state.farmCount * BALANCE_CONFIG.economy.farmDailyMaintenance;
     return total;
   }
 

@@ -70,6 +70,9 @@ export interface BossIntroPayload {
   bossTitle?: string;
   introLine: string;
   weaknessSummary?: string;
+  weakPartName?: string;
+  signatureSkillSummary?: string;
+  portraitTint?: number;
   accentColor?: number;
   isGiantMonster?: boolean;
 }
@@ -135,10 +138,12 @@ const SPEAKER_UNIT_MAP: ReadonlyArray<{
   { pattern: /火山恐龍獸/, unitId: 'monster_m02', side: 'enemy', accentHex: PALETTE_HEX.AMBER_ORANGE },
   { pattern: /機械怪獸/, unitId: 'monster_m03', side: 'enemy', accentHex: PALETTE_HEX.CYBER_CYAN },
   { pattern: /深海甲殼獸/, unitId: 'monster_m04', side: 'enemy', accentHex: PALETTE_HEX.ROYAL_PURPLE },
+  { pattern: /震地結晶獸|・晶/, unitId: 'monster_m05', side: 'enemy', accentHex: PALETTE_HEX.CYBER_CYAN },
+  { pattern: /噬核母巢獸|・巢/, unitId: 'monster_m06', side: 'enemy', accentHex: PALETTE_HEX.ROYAL_PURPLE },
 ];
 
 const ENEMY_SPEAKER_RE =
-  /暗影司令|黑曜|鐵牙|影月|赤潮司令|煉獄|赤骸|夜梟|雷穹司令|蒼雷|轟鳴|冰牙|裂岩|霸王司令|鐵幕|機將・煌|統領・蝕|戰神・獄|終焉大帝|零式|四天王|星門督軍|虛空|裂星|白蝕|沉淵|軌道元帥|蒼穹滅|紅蓮|銀壁|紫電|鏡影|暗黑星核神|永夜|赤蝕|蒼凍|金雷|代行者|鉗手星人|火山恐龍獸|機械怪獸|深海甲殼獸|牙獸|暴君|妖人|詭計|霸主|共生體|赤骷|機械主宰|黑幫帝王/;
+  /暗影司令|黑曜|鐵牙|影月|赤潮司令|煉獄|赤骸|夜梟|雷穹司令|蒼雷|轟鳴|冰牙|裂岩|霸王司令|鐵幕|機將・煌|統領・蝕|戰神・獄|終焉大帝|零式|四天王|星門督軍|虛空|裂星|白蝕|沉淵|軌道元帥|蒼穹滅|紅蓮|銀壁|紫電|鏡影|暗黑星核神|永夜|赤蝕|蒼凍|金雷|代行者|鉗手星人|火山恐龍獸|機械怪獸|深海甲殼獸|震地結晶獸|噬核母巢獸|牙獸|暴君|妖人|詭計|霸主|共生體|赤骷|機械主宰|黑幫帝王/;
 
 export function isEnemySpeakerName(speaker: string, playerFaction: FactionId): boolean {
   if (!speaker) return false;
@@ -1780,6 +1785,11 @@ export class BossIntroOverlay {
         this.portraitImage.setTexture(spec.key);
       }
       this.portraitImage.setFlipX(spec.flipX);
+      if (payload.portraitTint !== undefined) {
+        this.portraitImage.setTint(payload.portraitTint);
+      } else {
+        this.portraitImage.clearTint();
+      }
       const maxDim = 200;
       const srcW = Math.max(1, this.portraitImage.width);
       const srcH = Math.max(1, this.portraitImage.height);
@@ -1798,9 +1808,11 @@ export class BossIntroOverlay {
       `▲ ${payload.bossTitle ?? (payload.isGiantMonster ? '超大型威脅目標' : '敵方最高指揮官')}`
     );
     this.bossNameText.setText(payload.bossName);
+    const partHint = payload.weakPartName ? `（部位：${payload.weakPartName}）` : '';
+    const skillHint = payload.signatureSkillSummary ? `｜特技：${payload.signatureSkillSummary}` : '';
     this.weaknessText.setText(
       payload.weaknessSummary
-        ? `🔍 弱點情報：${payload.weaknessSummary}（命中 +35% 傷害）`
+        ? `🔍 弱點：${payload.weaknessSummary}${partHint}${skillHint}`
         : '⚠ 高威脅目標接近中 — 全體部隊立即戒備！'
     );
 

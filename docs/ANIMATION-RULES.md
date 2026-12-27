@@ -52,3 +52,6 @@
   - `villain_v05`（詭計之神・詐）
 - **R2 反派（程式化 canvas fallback）**：
   - `villain_v06`–`villain_v10`
+- **巨型怪獸變體（沿用既有巨獸精靈表著色／縮放＋程序特效 fallback，非獨立 6 態原創精靈表）**：
+  - `monster_m05`（震地結晶獸・晶 — 暫沿用 `monster_m02` 精靈＋青藍晶脈著色／1.08× 縮放＋程序震波／護盾特效 fallback）
+  - `monster_m06`（噬核母巢獸・巢 — 暫沿用 `monster_m04` 精靈＋紫紅母巢著色／1.12× 縮放＋程序召喚／狂暴特效 fallback）
