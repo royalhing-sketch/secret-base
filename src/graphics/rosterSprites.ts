@@ -1062,6 +1062,12 @@ export function resolveGiantMonstersSheetKey(textures: Phaser.Textures.TextureMa
  */
 export const STAFF_VARIETY_SHEET_KEY = 'staff-variety-sheet';
 export const STAFF_VARIETY_COLS = 6;
+export const STAFF_ENGINEER_SHEET_KEY = 'staff-engineer-sheet';
+export const STAFF_ENGINEER_WALK_ANIM_KEY = 'staff-engineer-walk';
+export const STAFF_ENGINEER_WORK_ANIM_KEY = 'staff-engineer-work';
+export const STAFF_ENGINEER_IDLE_ANIM_KEY = 'staff-engineer-idle';
+export const STAFF_ENGINEER_IDLE_FRAME = 6;
+export const STAFF_ROLE_IDLE_FRAME = 6;
 
 export type StaffVarietyRole =
   | 'clerk_woman'
@@ -1088,8 +1094,46 @@ export const STAFF_VARIETY_FRAME: Readonly<Record<StaffVarietyRole, number>> = {
   soldier_woman: 7,
 };
 
-export function getStaffVarietyWalkAnimKey(role: StaffVarietyRole): string {
+export function getStaffRoleSheetKey(role: StaffVarietyRole): string {
+  return `staff-${role}-sheet`;
+}
+
+export function isStaffRoleSheetKey(key: string): boolean {
+  return /^staff-(clerk_woman|clerk_man|medic|engineer|cook|janitor|soldier_man|soldier_woman)-sheet$/.test(key);
+}
+
+function hasStaffRoleSheet(role: StaffVarietyRole, textures?: Phaser.Textures.TextureManager): boolean {
+  return !textures || textures.exists(getStaffRoleSheetKey(role));
+}
+
+export function getStaffVarietyWalkAnimKey(
+  role: StaffVarietyRole,
+  textures?: Phaser.Textures.TextureManager
+): string {
+  if (hasStaffRoleSheet(role, textures)) {
+    return `staff-${role}-walk`;
+  }
   return `staff-variety-${role}-walk`;
+}
+
+export function getStaffVarietyWorkAnimKey(
+  role: StaffVarietyRole,
+  textures?: Phaser.Textures.TextureManager
+): string | null {
+  if (hasStaffRoleSheet(role, textures)) {
+    return `staff-${role}-work`;
+  }
+  return null;
+}
+
+export function getStaffVarietyIdleAnimKey(
+  role: StaffVarietyRole,
+  textures?: Phaser.Textures.TextureManager
+): string | null {
+  if (hasStaffRoleSheet(role, textures)) {
+    return `staff-${role}-idle`;
+  }
+  return null;
 }
 
 export function isStaffVarietyAnimatedSheet(textures: Phaser.Textures.TextureManager): boolean {
@@ -1136,6 +1180,15 @@ export function resolveStaffSpriteVisual(
   role: AmbientStaffRole
 ): ResolvedStaffSpriteVisual {
   const legacyRole = getStaffFallbackLegacyRole(role);
+  if (isStaffVarietyRole(role) && textures.exists(getStaffRoleSheetKey(role))) {
+    return {
+      textureKey: getStaffRoleSheetKey(role),
+      frame: STAFF_ROLE_IDLE_FRAME,
+      isVarietySheet: true,
+      legacyRole,
+      useLegacyAiSheet: false,
+    };
+  }
   if (isStaffVarietyRole(role) && textures.exists(STAFF_VARIETY_SHEET_KEY)) {
     const row = STAFF_VARIETY_FRAME[role];
     const animated = isStaffVarietyAnimatedSheet(textures);
