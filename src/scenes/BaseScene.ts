@@ -168,7 +168,9 @@ import {
   getR1VillainSheetFrame,
   getR2HeroSheetFrame,
   getR2VillainSheetFrame,
+  getStaffVarietyIdleAnimKey,
   getStaffVarietyWalkAnimKey,
+  getStaffVarietyWorkAnimKey,
   GIANT_ROBOTS_SHEET_KEY,
   GiantActionAnimSpec,
   HeroActionAnimSpec,
@@ -183,7 +185,9 @@ import {
   resolveR1HeroesSheetKey,
   resolveR1VillainsSheetKey,
   resolveStaffSpriteVisual,
+  isStaffRoleSheetKey,
   STAFF_VARIETY_SHEET_KEY,
+  StaffVarietyRole,
 } from '../graphics/rosterSprites';
 import { PixelParticlePool } from '../graphics/particlePool';
 import {
@@ -685,10 +689,10 @@ const SUPPORT_JET_HANGAR_LOCK_REASON = '需要小型格納庫';
 
 /**
  * 視覺顯示尺寸集中常數表（只控視覺 displaySize／scale／offset，不影響玩法判定半徑）：
- * 層級比例：基地人員(42) < 敵兵(46高) < 英雄(56/66) < 砲台(68) <= 地上設施(76) < 支援戰機(150x56) ≈ 巨機(152) / 五機巨機部件(152–208)
+ * 層級比例：基地人員(52) < 英雄(56/66) < 砲台(68) <= 地上設施(76) < 支援戰機(150x56) ≈ 巨機(152) / 五機巨機部件(152–208)
  */
 const VISUAL_SCALE_CONSTANTS = {
-  AMBIENT_STAFF_SIZE: 42,
+  AMBIENT_STAFF_SIZE: 52,
   AMBIENT_STAFF_FALLBACK_SCALE: 1.25,
   HERO_STANDARD_SIZE: 56,
   HERO_BULKY_SIZE: 66,
@@ -709,8 +713,8 @@ const VISUAL_SCALE_CONSTANTS = {
     broadcast: { w: 78, h: 90 },
     onsen: { w: 88, h: 66 },
   } as Record<string, { w: number; h: number }>,
-  SURFACE_ENTRANCE_W: 108,
-  SURFACE_ENTRANCE_H: 108,
+  SURFACE_ENTRANCE_W: 84,
+  SURFACE_ENTRANCE_H: 84,
   SUPPORT_JET_ART_W: 150,
   SUPPORT_JET_ART_H: 46,
   SUPPORT_JET_W: 150,
@@ -832,6 +836,8 @@ interface AmbientStaffAgent {
   walkAnimKey: string;
   workAnimKey: string;
   idleTexKey: string;
+  varietyWorkAnimKey?: string | null;
+  varietyIdleAnimKey?: string | null;
   varietyIdleFrame: number;
   isVarietySheet: boolean;
   useLegacyAiSheet: boolean;
@@ -856,6 +862,10 @@ interface AmbientStaffAgent {
   dir: 1 | -1;
   speed: number;
   pauseMs: number;
+  elevatorRideMs: number;
+  elevatorRideTotalMs: number;
+  elevatorRideFromFloorY: number;
+  elevatorRideToFloorY: number;
   emoteCooldownMs: number;
   baseScaleX: number;
   baseScaleY: number;
@@ -1102,6 +1112,7 @@ interface BaseSceneQaHook {
   setCitizenSatisfaction: (satisfaction: number, panic?: number) => QaStateSnapshot;
   triggerHeroComboTest: () => QaStateSnapshot;
   setupTrapComboTest: () => QaStateSnapshot;
+  elevatorTest: (action: string, tx?: number, ty?: number) => Record<string, unknown>;
 }
 /** 效能上限與物件池常數（目標穩定 60fps、熱迴圈零配置） */
 const MAX_POOLED_FX = 40;
@@ -1162,6 +1173,13 @@ export class BaseScene extends Phaser.Scene {
 
   private tileSprites: Phaser.GameObjects.Image[][] = [];
   private structureSprites: (Phaser.GameObjects.Image | null)[][] = [];
+  private elevatorFgSprites: (Phaser.GameObjects.Image | null)[][] = [];
+  private elevatorCabinLayer!: Phaser.GameObjects.Container;
+  private elevatorForegroundLayer!: Phaser.GameObjects.Container;
+  private elevatorCabins: Map<
+    number,
+    { sprite: Phaser.GameObjects.Image; currentTy: number; tween: Phaser.Tweens.Tween | null }
+  > = new Map();
   private geologyDetailSprites: (Phaser.GameObjects.Image | null)[][] = [];
   private undergroundPropSprites: (Phaser.GameObjects.Image | null)[][] = [];
   private geologyBlendGraphics!: Phaser.GameObjects.Graphics;
@@ -7047,7 +7065,7 @@ export class BaseScene extends Phaser.Scene {
             ? 'shaft-mid'
             : aboveElev && !belowElev
               ? 'shaft-bot'
-              : 'cabin';
+              : 'shaft-mid';
         return tex.has(desiredFrame)
           ? { key: 'struct-art-elevator', frame: desiredFrame, flipX: false }
           : { key: 'struct-art-elevator', flipX: false };
@@ -7105,18 +7123,143 @@ export class BaseScene extends Phaser.Scene {
       sprite.setTexture(spec.key);
     }
     sprite.setFlipX(spec.flipX);
-    if (structure === 'elevator') {
-      // 電梯井以原圖／子影格等比 cover 裁切填滿每格，避免 240x432 或子影格非等比拉長，並保持垂直接縫對齊
-      this.applyCoverCropToImage(
-        sprite,
+    // 批25重畫：所有結構件（含 5 格正方形升降機精靈表）直接 1:1 等比貼齊 72x72，唔再做 cover 裁切變形
+    sprite.setDisplaySize(
+      GAME_CONSTANTS.CROSS_TILE_WIDTH,
+      GAME_CONSTANTS.CROSS_TILE_HEIGHT
+    );
+  }
+
+  /**
+   * 批25：同步單格升降機槽前遮罩（shaft-fg，只繪左右鋼柱與上下薄梁，中央 100% 透明，depth 高過 staff/英雄）
+   */
+  private syncElevatorForegroundAt(tx: number, ty: number): void {
+    const existing = this.elevatorFgSprites[ty]?.[tx] ?? null;
+    const tile = this.mapSystem.getTile(tx, ty);
+    const hasFgTex =
+      this.textures.exists('struct-art-elevator') &&
+      this.textures.get('struct-art-elevator').has('shaft-fg');
+    if (!tile || tile.structure !== 'elevator' || !hasFgTex || !this.elevatorForegroundLayer) {
+      if (existing) {
+        existing.destroy();
+        if (this.elevatorFgSprites[ty]) this.elevatorFgSprites[ty][tx] = null;
+      }
+      return;
+    }
+    if (existing) return;
+    const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const fgImg = this.add
+      .image(pos.x, pos.y, 'struct-art-elevator', 'shaft-fg')
+      .setOrigin(0.5, 0.5)
+      .setDisplaySize(
         GAME_CONSTANTS.CROSS_TILE_WIDTH,
         GAME_CONSTANTS.CROSS_TILE_HEIGHT
       );
-    } else {
-      sprite.setDisplaySize(
-        GAME_CONSTANTS.CROSS_TILE_WIDTH,
-        GAME_CONSTANTS.CROSS_TILE_HEIGHT
-      );
+    this.elevatorForegroundLayer.add(fgImg);
+    if (this.elevatorFgSprites[ty]) this.elevatorFgSprites[ty][tx] = fgImg;
+  }
+
+  /**
+   * 批25：同步指定井道列 (tx) 嘅獨立升降機廂體（cabin，位於井道背景之上、單位之下）
+   */
+  private syncElevatorCabinForColumn(tx: number): void {
+    if (!this.elevatorCabinLayer) return;
+    const hasCabinTex =
+      this.textures.exists('struct-art-elevator') &&
+      this.textures.get('struct-art-elevator').has('cabin');
+    if (!hasCabinTex) return;
+
+    const elevRows: number[] = [];
+    for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
+      if (this.mapSystem.getTile(tx, ty)?.structure === 'elevator') {
+        elevRows.push(ty);
+      }
+    }
+    const existing = this.elevatorCabins.get(tx);
+    if (elevRows.length === 0) {
+      if (existing) {
+        existing.tween?.stop();
+        existing.sprite.destroy();
+        this.elevatorCabins.delete(tx);
+      }
+      return;
+    }
+
+    if (!existing) {
+      // 閒置預設停喺 B1（如有）或最頂層井道
+      const defaultTy = elevRows.includes(1) ? 1 : elevRows[0]!;
+      const pos = crossTileToWorld(tx, defaultTy, this.mapOriginX, this.mapOriginY);
+      const cabinImg = this.add
+        .image(pos.x, pos.y, 'struct-art-elevator', 'cabin')
+        .setOrigin(0.5, 0.5)
+        .setDisplaySize(
+          GAME_CONSTANTS.CROSS_TILE_WIDTH,
+          GAME_CONSTANTS.CROSS_TILE_HEIGHT
+        );
+      this.elevatorCabinLayer.add(cabinImg);
+      this.elevatorCabins.set(tx, {
+        sprite: cabinImg,
+        currentTy: defaultTy,
+        tween: null,
+      });
+      return;
+    }
+
+    if (!elevRows.includes(existing.currentTy)) {
+      let nearestTy = elevRows[0]!;
+      let bestDist = Math.abs(nearestTy - existing.currentTy);
+      for (const r of elevRows) {
+        const d = Math.abs(r - existing.currentTy);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestTy = r;
+        }
+      }
+      existing.tween?.stop();
+      existing.tween = null;
+      existing.currentTy = nearestTy;
+      const pos = crossTileToWorld(tx, nearestTy, this.mapOriginX, this.mapOriginY);
+      existing.sprite.setPosition(pos.x, pos.y);
+    }
+  }
+
+  /**
+   * 批25：有單位乘搭升降機時，廂體順滑 tween 跟往目標層（多單位同時用則跟最近一次乘搭，唔打架）
+   */
+  private moveElevatorCabinTo(tx: number, targetTy: number, durationMs: number): void {
+    const tile = this.mapSystem.getTile(tx, targetTy);
+    if (!tile || tile.structure !== 'elevator') {
+      // 若目標格唔係 elevator，檢查上下相鄰格是否屬於同一井道
+      const upElev = this.mapSystem.getTile(tx, targetTy - 1)?.structure === 'elevator';
+      const downElev = this.mapSystem.getTile(tx, targetTy + 1)?.structure === 'elevator';
+      if (!upElev && !downElev) return;
+    }
+    this.syncElevatorCabinForColumn(tx);
+    const entry = this.elevatorCabins.get(tx);
+    if (!entry) return;
+
+    const targetPos = crossTileToWorld(tx, targetTy, this.mapOriginX, this.mapOriginY);
+    if (entry.tween) {
+      entry.tween.stop();
+      entry.tween = null;
+    }
+    entry.currentTy = targetTy;
+    if (Math.abs(entry.sprite.y - targetPos.y) < 1) {
+      entry.sprite.y = targetPos.y;
+      return;
+    }
+    entry.tween = this.tweens.add({
+      targets: entry.sprite,
+      y: targetPos.y,
+      duration: Math.max(120, Math.min(900, durationMs)),
+      ease: 'Sine.easeInOut',
+      onComplete: () => {
+        entry.sprite.y = targetPos.y;
+        entry.tween = null;
+      },
+    });
+    if (this.simulationPaused && entry.tween) {
+      entry.tween.pause();
     }
   }
 
@@ -8057,17 +8200,18 @@ export class BaseScene extends Phaser.Scene {
       this.surfaceObjectLayer.add(hintBadge);
     }
 
-    // 中央基地秘密入口（tx = centerTx-1..centerTx）
+    // 中央基地秘密入口：門口中心正對電梯井中心 ox + (centerTx + 0.5) * tw，底座咽喉直落地面草帶接通 shaft-top
     const hasAiEntrance = this.textures.exists('surf-art-entrance');
+    const entranceCenterX = ox + (centerTx + 0.5) * tw;
     const entrance = hasAiEntrance
       ? this.add
-          .image(ox + centerTx * tw, groundY + 2, 'surf-art-entrance')
+          .image(entranceCenterX, groundY + 10, 'surf-art-entrance')
           .setOrigin(0.5, 1)
           .setDisplaySize(
             VISUAL_SCALE_CONSTANTS.SURFACE_ENTRANCE_W,
             VISUAL_SCALE_CONSTANTS.SURFACE_ENTRANCE_H
           )
-      : this.add.image(ox + centerTx * tw, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
+      : this.add.image(entranceCenterX, groundY, 'surf-entrance').setOrigin(0.5, 1).setScale(surfScale);
     this.surfaceObjectLayer.add(entrance);
 
     // 右區 10 個砲台位
@@ -8111,13 +8255,24 @@ export class BaseScene extends Phaser.Scene {
   private buildCrossSectionMap(): void {
     this.tileSprites = [];
     this.structureSprites = [];
+    this.elevatorFgSprites = [];
     this.geologyDetailSprites = [];
     this.undergroundPropSprites = [];
+    this.elevatorCabinLayer?.destroy(true);
+    this.elevatorForegroundLayer?.destroy(true);
+    this.elevatorCabins.clear();
+    // 廂體層高過井道背景(2000+ty)與房間(4000/4200)，低過人員(4600)與英雄(y+5000)，令單位企喺廂內清晰可見
+    this.elevatorCabinLayer = this.add.container(0, 0).setDepth(4400);
+    // 槽前門框遮罩層高過人員(4600)、地下入侵者(4750)與英雄(y+5000)，中央全透明，營造真實入廂遮擋感
+    this.elevatorForegroundLayer = this.add.container(0, 0).setDepth(7000);
+    const elevatorCols = new Set<number>();
     for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
       const spriteRow: Phaser.GameObjects.Image[] = [];
       const structRow: (Phaser.GameObjects.Image | null)[] = [];
+      const fgRow: (Phaser.GameObjects.Image | null)[] = [];
       const detailRow: (Phaser.GameObjects.Image | null)[] = [];
       const propRow: (Phaser.GameObjects.Image | null)[] = [];
+      this.elevatorFgSprites.push(fgRow);
       this.geologyDetailSprites.push(detailRow);
       this.undergroundPropSprites.push(propRow);
       for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
@@ -8139,16 +8294,24 @@ export class BaseScene extends Phaser.Scene {
           this.applyStructureSpriteVisual(structImg, tileData.structure, tx, ty);
           structImg.setDepth(2000 + ty);
           structRow.push(structImg);
+          if (tileData.structure === 'elevator') {
+            elevatorCols.add(tx);
+          }
         } else {
           structRow.push(null);
         }
+        fgRow.push(null);
         detailRow.push(null);
         propRow.push(null);
+        this.syncElevatorForegroundAt(tx, ty);
         this.syncUndergroundPropAt(tx, ty);
         this.syncGeologyDetailAt(tx, ty);
       }
       this.tileSprites.push(spriteRow);
       this.structureSprites.push(structRow);
+    }
+    for (const colTx of elevatorCols) {
+      this.syncElevatorCabinForColumn(colTx);
     }
 
     this.geologyBlendGraphics = this.add.graphics();
@@ -8181,17 +8344,19 @@ export class BaseScene extends Phaser.Scene {
       structImg.setDepth(2000 + ty);
       if (this.structureSprites[ty]) this.structureSprites[ty][tx] = structImg;
     }
+    this.syncElevatorForegroundAt(tx, ty);
     this.syncUndergroundPropAt(tx, ty);
     this.syncGeologyDetailAt(tx, ty);
 
     if (!skipNeighborSync) {
-      // 同步上下相鄰電梯井節段與轉折樓梯朝向，並重繪開挖邊緣陰影
+      // 同步上下相鄰電梯井節段與轉折樓梯朝向，並更新廂體與開挖邊緣陰影
       for (const ny of [ty - 1, ty + 1]) {
         const neighbor = this.mapSystem.getTile(tx, ny);
         if (neighbor && (neighbor.structure === 'elevator' || neighbor.structure === 'stairs')) {
           this.refreshTileVisual(tx, ny, true);
         }
       }
+      this.syncElevatorCabinForColumn(tx);
       this.rebuildExcavationEdgeShadows();
     }
   }
@@ -9104,24 +9269,34 @@ export class BaseScene extends Phaser.Scene {
       this.ensureCleanStaffVarietySheet();
     }
     const spriteTexKey =
-      visual.isVarietySheet && this.textures.exists(STAFF_VARIETY_CLEAN_SHEET_KEY)
+      visual.isVarietySheet &&
+      visual.textureKey === STAFF_VARIETY_SHEET_KEY &&
+      this.textures.exists(STAFF_VARIETY_CLEAN_SHEET_KEY)
         ? STAFF_VARIETY_CLEAN_SHEET_KEY
         : visual.textureKey;
     const combatRoleId = ambientRoleToStaffRoleId(roleKey);
     const combatSpec = getStaffCombatSpec(combatRoleId);
     const walkAnimKey =
       visual.isVarietySheet && isStaffVarietyRole(roleKey)
-        ? getStaffVarietyWalkAnimKey(roleKey)
+        ? getStaffVarietyWalkAnimKey(roleKey, this.textures)
         : visual.useLegacyAiSheet
           ? `${visual.legacyRole}-ai-walk`
           : `${visual.legacyRole}-walk`;
-    const workAnimKey = `${visual.legacyRole}-ai-work`;
+    const varietyWorkAnimKey =
+      visual.isVarietySheet && isStaffVarietyRole(roleKey)
+        ? getStaffVarietyWorkAnimKey(roleKey, this.textures)
+        : null;
+    const varietyIdleAnimKey =
+      visual.isVarietySheet && isStaffVarietyRole(roleKey)
+        ? getStaffVarietyIdleAnimKey(roleKey, this.textures)
+        : null;
+    const workAnimKey = varietyWorkAnimKey ?? `${visual.legacyRole}-ai-work`;
     const idleTexKey = `${visual.legacyRole}-0`;
 
     const shadow = this.add
       .image(x, floorY + 1, 'unit-shadow')
       .setOrigin(0.5, 0.5)
-      .setScale(0.9);
+      .setScale(1.0);
     const spr =
       visual.isVarietySheet || visual.useLegacyAiSheet
         ? this.add
@@ -9137,9 +9312,10 @@ export class BaseScene extends Phaser.Scene {
             .setOrigin(0.5, 1)
             .setScale(VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_FALLBACK_SCALE)
             .setAlpha(1);
-    // 腳底 bottom-pad 補償：staff-variety-sheet（128x128）底部留白 4px＋1px 貼地壓痕，消除輕微懸空感
+    // 腳底 bottom-pad 補償：staff-variety-sheet／staff-<role>-sheet（128x128）底部留白 4px＋1px 貼地壓痕，消除輕微懸空感
     const footBottomPadPx =
-      visual.isVarietySheet && spriteTexKey === STAFF_VARIETY_SHEET_KEY
+      visual.isVarietySheet &&
+      (spriteTexKey === STAFF_VARIETY_SHEET_KEY || isStaffRoleSheetKey(spriteTexKey))
         ? Math.round((4 * spr.scaleY + 1) * 10) / 10
         : visual.isVarietySheet
           ? 1
@@ -9185,6 +9361,8 @@ export class BaseScene extends Phaser.Scene {
       walkAnimKey,
       workAnimKey,
       idleTexKey,
+      varietyWorkAnimKey,
+      varietyIdleAnimKey,
       varietyIdleFrame: visual.frame,
       isVarietySheet: visual.isVarietySheet,
       useLegacyAiSheet: visual.useLegacyAiSheet,
@@ -9209,6 +9387,10 @@ export class BaseScene extends Phaser.Scene {
       dir,
       speed,
       pauseMs,
+      elevatorRideMs: 0,
+      elevatorRideTotalMs: 0,
+      elevatorRideFromFloorY: 0,
+      elevatorRideToFloorY: 0,
       emoteCooldownMs: 5200 + (seedIdx % 6) * 1400,
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
@@ -9567,6 +9749,12 @@ export class BaseScene extends Phaser.Scene {
     let walkAnimKey = 'staff-guard-walk';
     let workAnimKey = 'staff-guard-ai-work';
     let idleTexKey = 'staff-guard-0';
+    let varietyIdleFrame = 0;
+    let resolvedRoleKey: AmbientStaffRole = 'staff-guard';
+
+    const fallbackSoldierRole: StaffVarietyRole =
+      this.ambientStaff.length % 2 === 0 ? 'soldier_man' : 'soldier_woman';
+    const fallbackSoldierVisual = resolveStaffSpriteVisual(this.textures, fallbackSoldierRole);
 
     if (hasR1Sheet && r1Frame !== undefined) {
       spr = this.add
@@ -9623,6 +9811,21 @@ export class BaseScene extends Phaser.Scene {
       workAnimKey = 'wolv-idle';
       useLegacyAiSheet = true;
       spr.play('wolv-idle');
+    } else if (fallbackSoldierVisual.isVarietySheet) {
+      spr = this.add
+        .sprite(pos.x, floorY, fallbackSoldierVisual.textureKey, fallbackSoldierVisual.frame)
+        .setOrigin(0.5, 1)
+        .setDisplaySize(
+          VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE,
+          VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE
+        );
+      walkAnimKey = getStaffVarietyWalkAnimKey(fallbackSoldierRole);
+      varietyIdleFrame = fallbackSoldierVisual.frame;
+      resolvedRoleKey = fallbackSoldierRole;
+      isVarietySheet = true;
+      if (this.anims.exists(walkAnimKey)) {
+        spr.play(walkAnimKey);
+      }
     } else if (hasGuardSheet) {
       spr = this.add
         .sprite(pos.x, floorY, 'staff-guard-sheet', 0)
@@ -9644,14 +9847,14 @@ export class BaseScene extends Phaser.Scene {
     const agent: AmbientStaffAgent = {
       sprite: spr,
       shadow,
-      roleKey: 'staff-guard',
+      roleKey: resolvedRoleKey,
       combatRoleId: 'hero',
       legacyRole: 'staff-guard',
       walkAnimKey,
       workAnimKey,
       idleTexKey,
       isVarietySheet,
-      varietyIdleFrame: 0,
+      varietyIdleFrame,
       useLegacyAiSheet,
       combatTier: 'hero',
       behavior: 'engage',
@@ -9674,6 +9877,10 @@ export class BaseScene extends Phaser.Scene {
       dir: 1,
       speed: heroTier.moveSpeed,
       pauseMs: 0,
+      elevatorRideMs: 0,
+      elevatorRideTotalMs: 0,
+      elevatorRideFromFloorY: 0,
+      elevatorRideToFloorY: 0,
       emoteCooldownMs: 3000,
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
@@ -9777,6 +9984,7 @@ export class BaseScene extends Phaser.Scene {
 
   private findUndergroundPath(start: TileCoord, goal: TileCoord): TileCoord[] {
     const width = this.mapSystem.width;
+    let bestReachablePath: TileCoord[] = [];
     const runBfs = (requireVerticalStructure: boolean): TileCoord[] | null => {
       const startKey = start.ty * width + start.tx;
       const goalKey = goal.ty * width + goal.tx;
@@ -9786,6 +9994,20 @@ export class BaseScene extends Phaser.Scene {
       const visited = new Set<number>([startKey]);
       const parent = new Map<number, TileCoord>();
       let head = 0;
+      let bestKey = startKey;
+      let bestDist = Math.abs(start.tx - goal.tx) + Math.abs(start.ty - goal.ty) * 4;
+      const buildPath = (endKey: number, endTile: TileCoord): TileCoord[] => {
+        const path: TileCoord[] = [];
+        let step: TileCoord | undefined = endTile;
+        let key = endKey;
+        while (step && !(step.tx === start.tx && step.ty === start.ty)) {
+          path.push(step);
+          step = parent.get(key);
+          if (step) key = step.ty * width + step.tx;
+        }
+        path.reverse();
+        return path;
+      };
 
       while (head < queue.length) {
         const curr = queue[head]!;
@@ -9818,29 +10040,31 @@ export class BaseScene extends Phaser.Scene {
 
           visited.add(nKey);
           parent.set(nKey, curr);
+          const distToGoal = Math.abs(next.tx - goal.tx) + Math.abs(next.ty - goal.ty) * 4;
+          if (distToGoal < bestDist) {
+            bestDist = distToGoal;
+            bestKey = nKey;
+          }
           if (nKey === goalKey) {
-            const path: TileCoord[] = [];
-            let step: TileCoord | undefined = next;
-            while (step && !(step.tx === start.tx && step.ty === start.ty)) {
-              path.push(step);
-              step = parent.get(step.ty * width + step.tx);
-            }
-            path.reverse();
-            return path;
+            return buildPath(nKey, next);
           }
           queue.push(next);
         }
       }
+      if (bestKey !== startKey) {
+        bestReachablePath = buildPath(bestKey, {
+          tx: bestKey % width,
+          ty: Math.floor(bestKey / width),
+        });
+      }
       return null;
     };
 
-    return (
-      runBfs(true) ??
-      runBfs(false) ?? [
-        { tx: start.tx, ty: goal.ty },
-        { tx: goal.tx, ty: goal.ty },
-      ]
-    );
+    // 批25止穿牆：垂直移動只准經升降機／樓梯（地面破口落B1除外），
+    // BFS到唔到目標就去最近可達格停低，唔准直線穿牆fallback。
+    const strict = runBfs(true);
+    if (strict) return strict;
+    return bestReachablePath;
   }
 
   private syncUndergroundInvaderTargetsInPlace(): void {
@@ -10848,11 +11072,38 @@ export class BaseScene extends Phaser.Scene {
     effectiveSpeed: number,
     inView: boolean
   ): void {
-    // 確保所有基地人員停留／移動／作業狀態一律為實色 alpha=1（不影響房間建造中／停電透明度）
-    if (agent.sprite.alpha !== 1) {
+    // 批25：乘搭升降機期間逐幀插值樓層Y＋淡出淡入，唔再跨層瞬移閃現
+    if (agent.elevatorRideMs > 0) {
+      agent.elevatorRideMs = Math.max(0, agent.elevatorRideMs - delta);
+      const total = Math.max(1, agent.elevatorRideTotalMs);
+      const progress = Phaser.Math.Clamp(1 - agent.elevatorRideMs / total, 0, 1);
+      const eased = Phaser.Math.Easing.Sine.InOut(progress);
+      floorY = Phaser.Math.Linear(
+        agent.elevatorRideFromFloorY,
+        agent.elevatorRideToFloorY,
+        eased
+      );
+      const rideAlpha =
+        progress < 0.25
+          ? Phaser.Math.Linear(1, 0.3, progress / 0.25)
+          : progress > 0.75
+            ? Phaser.Math.Linear(0.3, 1, (progress - 0.75) / 0.25)
+            : 0.3;
+      agent.sprite.setAlpha(rideAlpha);
+      agent.shadow.setAlpha(rideAlpha * 0.6);
+      if (agent.elevatorRideMs <= 0) {
+        agent.sprite.setAlpha(1);
+        agent.shadow.setAlpha(1);
+      }
+    } else if (agent.sprite.alpha !== 1) {
+      // 確保所有基地人員停留／移動／作業狀態一律為實色 alpha=1（不影響房間建造中／停電透明度）
       agent.sprite.setAlpha(1);
+      agent.shadow.setAlpha(1);
     }
     if (!inView) {
+      agent.elevatorRideMs = 0;
+      agent.sprite.setAlpha(1);
+      agent.shadow.setAlpha(1);
       agent.sprite.y = floorY + agent.footBottomPadPx;
       agent.shadow.setPosition(agent.sprite.x, floorY + 1);
       return;
@@ -10866,6 +11117,27 @@ export class BaseScene extends Phaser.Scene {
             agent.sprite.anims.currentAnim?.key !== agent.walkAnimKey)
         ) {
           agent.sprite.play(agent.walkAnimKey, true);
+        }
+      } else if (
+        mode === 'work' &&
+        agent.varietyWorkAnimKey &&
+        this.anims.exists(agent.varietyWorkAnimKey)
+      ) {
+        if (
+          !agent.sprite.anims.isPlaying ||
+          agent.sprite.anims.currentAnim?.key !== agent.varietyWorkAnimKey
+        ) {
+          agent.sprite.play(agent.varietyWorkAnimKey, true);
+        }
+      } else if (
+        agent.varietyIdleAnimKey &&
+        this.anims.exists(agent.varietyIdleAnimKey)
+      ) {
+        if (
+          !agent.sprite.anims.isPlaying ||
+          agent.sprite.anims.currentAnim?.key !== agent.varietyIdleAnimKey
+        ) {
+          agent.sprite.play(agent.varietyIdleAnimKey, true);
         }
       } else {
         if (agent.sprite.anims.isPlaying) {
@@ -10992,6 +11264,35 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
+   * 批25：人員跨層乘搭升降機／樓梯——記錄起訖樓層Y，由
+   * applyStaffProceduralVisual 逐幀插值＋淡出淡入，取代 setPosition 瞬移。
+   */
+  private startStaffElevatorRide(
+    agent: AmbientStaffAgent,
+    linkX: number,
+    nextTy: number,
+    newFloorY: number
+  ): void {
+    agent.elevatorRideFromFloorY = agent.sprite.y - agent.footBottomPadPx;
+    agent.elevatorRideToFloorY = newFloorY;
+    agent.elevatorRideTotalMs = 420;
+    agent.elevatorRideMs = 420;
+    const prevTy = agent.ty;
+    agent.ty = nextTy;
+    agent.sprite.x = linkX;
+    agent.shadow.setPosition(linkX, agent.elevatorRideFromFloorY + 1);
+    agent.pauseMs = Math.max(agent.pauseMs, 460);
+    // 批25：人員經升降機跨層時，廂體順滑跟往目標層
+    const linkTx = Math.floor((linkX - this.mapOriginX) / GAME_CONSTANTS.CROSS_TILE_WIDTH);
+    const isElev =
+      this.mapSystem.getTile(linkTx, prevTy)?.structure === 'elevator' ||
+      this.mapSystem.getTile(linkTx, nextTy)?.structure === 'elevator';
+    if (isElev) {
+      this.moveElevatorCabinTo(linkTx, nextTy, agent.elevatorRideTotalMs);
+    }
+  }
+
+  /**
    * 零配置尋找當前樓層通往下一樓層（stepDir = +1/-1）最近的樓梯或電梯 X 格座標；找不到回傳 -1
    */
   private findNearestVerticalLinkTx(fromTx: number, floorTy: number, stepDir: 1 | -1): number {
@@ -11031,6 +11332,11 @@ export class BaseScene extends Phaser.Scene {
     tw: number,
     inView: boolean
   ): boolean {
+    // 批25：乘搭升降機途中唔好俾入侵反應邏輯拉走， ride 完先繼續
+    if (agent.elevatorRideMs > 0) {
+      this.applyStaffProceduralVisual(agent, delta, floorY, 'intercept', 0, inView);
+      return true;
+    }
     if (agent.attackTimerMs > 0) {
       agent.attackTimerMs = agent.attackTimerMs > delta ? agent.attackTimerMs - delta : 0;
     }
@@ -11164,12 +11470,10 @@ export class BaseScene extends Phaser.Scene {
             if (Math.abs(dx) <= 10) {
               const nextTy = agent.ty + stepDir;
               if (this.mapSystem.canWalkOn(linkTx, nextTy)) {
-                agent.ty = nextTy;
                 const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
                 const newFloorY =
                   this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + (nextTy + 1) * th - 4;
-                agent.sprite.setPosition(linkX, newFloorY + agent.footBottomPadPx);
-                agent.shadow.setPosition(linkX, newFloorY + 1);
+                this.startStaffElevatorRide(agent, linkX, nextTy, newFloorY);
                 this.applyStaffProceduralVisual(
                   agent,
                   delta,
@@ -11355,10 +11659,8 @@ export class BaseScene extends Phaser.Scene {
       const leader = agent.patrolLeader;
       if (leader !== null && leader.sprite.visible && leader.reaction === 'ambient') {
         if (agent.ty !== leader.ty) {
-          agent.ty = leader.ty;
-          const newFloorY = baseFloorY + agent.ty * th;
-          agent.sprite.setPosition(leader.sprite.x, newFloorY + agent.footBottomPadPx);
-          agent.shadow.setPosition(leader.sprite.x, newFloorY + 1);
+          const newFloorY = baseFloorY + leader.ty * th;
+          this.startStaffElevatorRide(agent, leader.sprite.x, leader.ty, newFloorY);
           agent.dir = leader.dir;
           this.refreshAgentWorkStyle(agent, Math.floor((leader.sprite.x - ox) / tw), agent.ty);
           this.applyStaffProceduralVisual(
@@ -11446,11 +11748,8 @@ export class BaseScene extends Phaser.Scene {
               if (Math.abs(dx) <= 10) {
                 const nextTy = agent.ty + stepDir;
                 if (this.mapSystem.canWalkOn(linkTx, nextTy)) {
-                  agent.ty = nextTy;
                   const newFloorY = baseFloorY + nextTy * th;
-                  agent.sprite.setPosition(linkX, newFloorY + agent.footBottomPadPx);
-                  agent.shadow.setPosition(linkX, newFloorY + 1);
-                  agent.pauseMs = 240;
+                  this.startStaffElevatorRide(agent, linkX, nextTy, newFloorY);
                   continue;
                 }
               } else {
@@ -11497,12 +11796,9 @@ export class BaseScene extends Phaser.Scene {
           const tryDir = this.rng() < 0.5 ? -1 : 1;
           const targetTy = agent.ty + tryDir;
           if (this.mapSystem.canWalkOn(currTx, targetTy)) {
-            agent.ty = targetTy;
             const newX = ox + currTx * tw + tw * 0.5;
             const newFloorY = baseFloorY + targetTy * th;
-            agent.sprite.setPosition(newX, newFloorY + agent.footBottomPadPx);
-            agent.shadow.setPosition(newX, newFloorY + 1);
-            agent.pauseMs = 350;
+            this.startStaffElevatorRide(agent, newX, targetTy, newFloorY);
             continue;
           }
         }
@@ -14151,28 +14447,49 @@ export class BaseScene extends Phaser.Scene {
           spr.play('wolv-run');
           hasLegacyWalkAnim = true;
         } else {
-          const hasGuardSheet = this.textures.exists('staff-guard-sheet');
-          spr = this.add
-            .sprite(
-              spawnX,
-              groundY,
-              hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0',
-              0
-            )
-            .setOrigin(0.5, 1)
-            .setDisplaySize(48, 48);
-          defIdleTextureKey = hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0';
-          defIdleFrame = 0;
-          if (hasGuardSheet) {
-            defWalkAnimKey = 'staff-guard-ai-walk';
-            defFireAnimKey = 'staff-guard-ai-fire';
-            defHitAnimKey = 'staff-guard-ai-hit';
-            spr.play('staff-guard-ai-walk');
-            hasLegacyWalkAnim = true;
-          } else if (this.anims.exists('staff-guard-walk')) {
-            defWalkAnimKey = 'staff-guard-walk';
-            spr.play('staff-guard-walk');
-            hasLegacyWalkAnim = true;
+          const soldierRole: StaffVarietyRole =
+            this.liveDefenders.length % 2 === 0 ? 'soldier_man' : 'soldier_woman';
+          const soldierVisual = resolveStaffSpriteVisual(this.textures, soldierRole);
+          if (soldierVisual.isVarietySheet) {
+            spr = this.add
+              .sprite(spawnX, groundY, soldierVisual.textureKey, soldierVisual.frame)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(
+                VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE,
+                VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE
+              );
+            defIdleTextureKey = soldierVisual.textureKey;
+            defIdleFrame = soldierVisual.frame;
+            const varietyWalkKey = getStaffVarietyWalkAnimKey(soldierRole);
+            if (this.anims.exists(varietyWalkKey)) {
+              defWalkAnimKey = varietyWalkKey;
+              spr.play(varietyWalkKey);
+              hasLegacyWalkAnim = true;
+            }
+          } else {
+            const hasGuardSheet = this.textures.exists('staff-guard-sheet');
+            spr = this.add
+              .sprite(
+                spawnX,
+                groundY,
+                hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0',
+                0
+              )
+              .setOrigin(0.5, 1)
+              .setDisplaySize(48, 48);
+            defIdleTextureKey = hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0';
+            defIdleFrame = 0;
+            if (hasGuardSheet) {
+              defWalkAnimKey = 'staff-guard-ai-walk';
+              defFireAnimKey = 'staff-guard-ai-fire';
+              defHitAnimKey = 'staff-guard-ai-hit';
+              spr.play('staff-guard-ai-walk');
+              hasLegacyWalkAnim = true;
+            } else if (this.anims.exists('staff-guard-walk')) {
+              defWalkAnimKey = 'staff-guard-walk';
+              spr.play('staff-guard-walk');
+              hasLegacyWalkAnim = true;
+            }
           }
         }
         if (customColor) {
@@ -14281,28 +14598,49 @@ export class BaseScene extends Phaser.Scene {
           spr.play('wolv-run');
           hasLegacyWalkAnim = true;
         } else {
-          const hasGuardSheet = this.textures.exists('staff-guard-sheet');
-          spr = this.add
-            .sprite(
-              spawnX,
-              groundY,
-              hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0',
-              0
-            )
-            .setOrigin(0.5, 1)
-            .setDisplaySize(46, 46);
-          defIdleTextureKey = hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0';
-          defIdleFrame = 0;
-          if (hasGuardSheet) {
-            defWalkAnimKey = 'staff-guard-ai-walk';
-            defFireAnimKey = 'staff-guard-ai-fire';
-            defHitAnimKey = 'staff-guard-ai-hit';
-            spr.play('staff-guard-ai-walk');
-            hasLegacyWalkAnim = true;
-          } else if (this.anims.exists('staff-guard-walk')) {
-            defWalkAnimKey = 'staff-guard-walk';
-            spr.play('staff-guard-walk');
-            hasLegacyWalkAnim = true;
+          const soldierRole: StaffVarietyRole =
+            this.liveDefenders.length % 2 === 0 ? 'soldier_man' : 'soldier_woman';
+          const soldierVisual = resolveStaffSpriteVisual(this.textures, soldierRole);
+          if (soldierVisual.isVarietySheet) {
+            spr = this.add
+              .sprite(spawnX, groundY, soldierVisual.textureKey, soldierVisual.frame)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(
+                VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE,
+                VISUAL_SCALE_CONSTANTS.AMBIENT_STAFF_SIZE
+              );
+            defIdleTextureKey = soldierVisual.textureKey;
+            defIdleFrame = soldierVisual.frame;
+            const varietyWalkKey = getStaffVarietyWalkAnimKey(soldierRole);
+            if (this.anims.exists(varietyWalkKey)) {
+              defWalkAnimKey = varietyWalkKey;
+              spr.play(varietyWalkKey);
+              hasLegacyWalkAnim = true;
+            }
+          } else {
+            const hasGuardSheet = this.textures.exists('staff-guard-sheet');
+            spr = this.add
+              .sprite(
+                spawnX,
+                groundY,
+                hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0',
+                0
+              )
+              .setOrigin(0.5, 1)
+              .setDisplaySize(46, 46);
+            defIdleTextureKey = hasGuardSheet ? 'staff-guard-sheet' : 'staff-guard-0';
+            defIdleFrame = 0;
+            if (hasGuardSheet) {
+              defWalkAnimKey = 'staff-guard-ai-walk';
+              defFireAnimKey = 'staff-guard-ai-fire';
+              defHitAnimKey = 'staff-guard-ai-hit';
+              spr.play('staff-guard-ai-walk');
+              hasLegacyWalkAnim = true;
+            } else if (this.anims.exists('staff-guard-walk')) {
+              defWalkAnimKey = 'staff-guard-walk';
+              spr.play('staff-guard-walk');
+              hasLegacyWalkAnim = true;
+            }
           }
         }
         this.surfaceBattleLayer.add([shadow, spr]);
@@ -22781,57 +23119,138 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private moveUnitTo(target: TileCoord): void {
-    const targetWorld = crossTileToWorld(target.tx, target.ty, this.mapOriginX, this.mapOriginY);
-    this.targetMarker.setPosition(targetWorld.x, targetWorld.y);
-    this.targetMarker.setVisible(true);
-
     if (this.moveTween) {
       this.moveTween.stop();
       this.moveTween = null;
     }
-
     this.wolverineIdleMs = 0;
-    if (Math.abs(targetWorld.x - this.testUnit.x) > 2) {
-      this.testUnit.setFlipX(targetWorld.x < this.testUnit.x);
+
+    // 批25止穿牆：英雄改用BFS逐格尋路，垂直段只准經升降機／樓梯；
+    // 目標去唔到就停最近可達格，唔再直線斜穿泥岩／房間／槽。
+    const path = this.findUndergroundPath({ ...this.unitTile }, target);
+    const destination = path.length > 0 ? path[path.length - 1]! : { ...this.unitTile };
+    const destWorld = crossTileToWorld(
+      destination.tx,
+      destination.ty,
+      this.mapOriginX,
+      this.mapOriginY
+    );
+    this.targetMarker.setPosition(destWorld.x, destWorld.y);
+    this.targetMarker.setVisible(true);
+
+    if (path.length === 0) {
+      this.targetMarker.setVisible(false);
+      this.emitHudState();
+      return;
     }
 
-    const startY = this.wolverineBaseY;
-    const floorY = targetWorld.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
-    const dist = Phaser.Math.Distance.Between(
-      this.testUnit.x,
-      startY,
-      targetWorld.x,
-      floorY
-    );
-    const duration = Math.max(140, Math.min(1200, (dist / 220) * 1000));
-    const tracker = { y: startY };
-    this.moveTween = this.tweens.add({
-      targets: this.testUnit,
-      x: targetWorld.x,
-      duration,
-      ease: 'Sine.easeInOut',
-      onUpdate: (_tween, _target, _key, current) => {
-        const progress =
-          Math.abs(targetWorld.x - this.testUnit.x) < 1
-            ? 1
-            : Phaser.Math.Clamp(_tween.progress, 0, 1);
-        void current;
-        tracker.y = Phaser.Math.Linear(startY, floorY, progress);
-        this.wolverineBaseY = tracker.y;
-      },
-      onComplete: () => {
-        this.wolverineBaseY = floorY;
-        this.testUnit.y = floorY;
-        this.unitTile = { ...target };
-        this.targetMarker.setVisible(false);
+    let stepIndex = 0;
+    const runStep = (): void => {
+      const stepTile = path[stepIndex];
+      if (!stepTile) {
         this.moveTween = null;
+        this.targetMarker.setVisible(false);
+        this.testUnit.setAlpha(1);
         this.triggerWolverineSlash();
         this.emitHudState();
-      },
-    });
-    if (this.simulationPaused && this.moveTween) {
-      this.moveTween.pause();
-    }
+        return;
+      }
+      const stepWorld = crossTileToWorld(
+        stepTile.tx,
+        stepTile.ty,
+        this.mapOriginX,
+        this.mapOriginY
+      );
+      const floorY = stepWorld.y + GAME_CONSTANTS.CROSS_TILE_HEIGHT / 2 - 5;
+      const startY = this.wolverineBaseY;
+      const isVertical = Math.abs(floorY - startY) > 4;
+      if (Math.abs(stepWorld.x - this.testUnit.x) > 2) {
+        this.testUnit.setFlipX(stepWorld.x < this.testUnit.x);
+      }
+      const dist = Phaser.Math.Distance.Between(
+        this.testUnit.x,
+        startY,
+        stepWorld.x,
+        floorY
+      );
+      // 垂直段即乘搭升降機：慢少少＋廂體同步跟層＋輕微入廂壓暗（配合槽前門框遮罩），唔浮喺槽前跌落去
+      const speed = isVertical ? 150 : 220;
+      const duration = Math.max(120, Math.min(900, (dist / speed) * 1000));
+      const tracker = { y: startY };
+      // 批25 QA修正：廂體唔用獨立 tween（會同英雄唔同步先到站），
+      // 垂直段開始時廂體定位喺英雄所在層，之後逐幀跟英雄 Y 插值。
+      let cabinFollow: {
+        sprite: Phaser.GameObjects.Image;
+        fromY: number;
+        toY: number;
+      } | null = null;
+      if (isVertical) {
+        const isElevStep =
+          this.mapSystem.getTile(this.unitTile.tx, this.unitTile.ty)?.structure === 'elevator' ||
+          this.mapSystem.getTile(stepTile.tx, stepTile.ty)?.structure === 'elevator';
+        if (isElevStep) {
+          this.syncElevatorCabinForColumn(stepTile.tx);
+          const entry = this.elevatorCabins.get(stepTile.tx);
+          if (entry) {
+            entry.tween?.stop();
+            entry.tween = null;
+            const fromPos = crossTileToWorld(
+              stepTile.tx,
+              this.unitTile.ty,
+              this.mapOriginX,
+              this.mapOriginY
+            );
+            entry.sprite.setPosition(fromPos.x, fromPos.y);
+            entry.currentTy = stepTile.ty;
+            cabinFollow = { sprite: entry.sprite, fromY: fromPos.y, toY: stepWorld.y };
+          }
+        }
+        this.tweens.add({
+          targets: this.testUnit,
+          alpha: 0.78,
+          duration: duration * 0.35,
+          yoyo: true,
+          hold: duration * 0.3,
+        });
+      }
+      this.moveTween = this.tweens.add({
+        targets: this.testUnit,
+        x: stepWorld.x,
+        duration,
+        ease: 'Sine.easeInOut',
+        onUpdate: (tween) => {
+          tracker.y = Phaser.Math.Linear(
+            startY,
+            floorY,
+            Phaser.Math.Clamp(tween.progress, 0, 1)
+          );
+          this.wolverineBaseY = tracker.y;
+          if (cabinFollow) {
+            const ratio =
+              Math.abs(floorY - startY) > 0.001
+                ? Phaser.Math.Clamp((tracker.y - startY) / (floorY - startY), 0, 1)
+                : 1;
+            cabinFollow.sprite.y = Phaser.Math.Linear(
+              cabinFollow.fromY,
+              cabinFollow.toY,
+              ratio
+            );
+          }
+        },
+        onComplete: () => {
+          if (cabinFollow) cabinFollow.sprite.y = cabinFollow.toY;
+          this.wolverineBaseY = floorY;
+          this.testUnit.y = floorY;
+          this.unitTile = { ...stepTile };
+          stepIndex += 1;
+          runStep();
+        },
+      });
+      if (this.simulationPaused && this.moveTween) {
+        this.moveTween.pause();
+      }
+    };
+    runStep();
   }
 
   private describeRoomStatus(room: RoomInstance): string {
@@ -24165,6 +24584,60 @@ export class BaseScene extends Phaser.Scene {
           }
         }
         return this.getQaStateSnapshot();
+      },
+      elevatorTest: (action: string, tx = 0, ty = 0): Record<string, unknown> => {
+        // 批25 QA：英雄BFS移動／入侵者落槽／人員跨層ride狀態
+        if (action === 'moveHero') this.moveUnitTo({ tx, ty });
+        if (action === 'spawnInvader') this.spawnSingleUndergroundInvader(0, 'event');
+        if (action === 'staffRide') {
+          const agent = this.ambientStaff.find((a) => a.sprite.visible && a.hp > 0);
+          if (agent) {
+            const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+            const baseFloorY =
+              this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th - 4;
+            const nextTy = agent.ty >= 2 ? agent.ty - 1 : agent.ty + 1;
+            this.startStaffElevatorRide(
+              agent,
+              agent.sprite.x,
+              nextTy,
+              baseFloorY + nextTy * th
+            );
+          }
+        }
+        if (action === 'path') {
+          return {
+            path: this.findUndergroundPath({ ...this.unitTile }, { tx, ty }),
+            unitTile: { ...this.unitTile },
+          };
+        }
+        const riding = this.ambientStaff.filter((a) => a.elevatorRideMs > 0);
+        return {
+          unitTile: { ...this.unitTile },
+          heroX: Math.round(this.testUnit.x),
+          heroY: Math.round(this.wolverineBaseY),
+          heroAlpha: Number(this.testUnit.alpha.toFixed(2)),
+          heroMoving: Boolean(this.moveTween && this.moveTween.isPlaying()),
+          invaders: this.undergroundInvaderUnits.map((u) => ({
+            tx: u.tx,
+            ty: u.ty,
+            x: Math.round(u.x),
+            y: Math.round(u.y),
+            wpLeft: u.waypoints.length - u.waypointIndex,
+            nextWp: u.waypoints[u.waypointIndex] ?? null,
+          })),
+          ridingStaff: riding.map((a) => ({
+            ty: a.ty,
+            rideMs: Math.round(a.elevatorRideMs),
+            alpha: Number(a.sprite.alpha.toFixed(2)),
+            y: Math.round(a.sprite.y),
+          })),
+          cabins: Array.from(this.elevatorCabins.entries()).map(([ctx, c]) => ({
+            tx: ctx,
+            ty: c.currentTy,
+            y: Math.round(c.sprite.y),
+            moving: Boolean(c.tween && c.tween.isPlaying()),
+          })),
+        };
       },
       setupTrapComboTest: (): QaStateSnapshot => {
         // 於 B1 已開挖連續 3 格放置 damage + capture + instakill 驗證三連組合

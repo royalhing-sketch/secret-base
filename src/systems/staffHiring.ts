@@ -68,7 +68,7 @@ export const HIRING_ROLE_DEFS: Readonly<Record<HiringRoleId, HiringRoleDef>> = {
     hireCost: 500,
     dailySalary: BALANCE_CONFIG.hiringDailySalary.engineer,
     purpose: '動力／工場／研究／輔動／格納庫運作',
-    visualRoles: ['engineer', 'staff-worker'],
+    visualRoles: ['engineer'],
     preferredRooms: ['power', 'factory', 'research', 'aux_power', 'hangar'],
   },
   cook: {

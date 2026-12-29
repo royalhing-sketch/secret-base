@@ -3,6 +3,8 @@ import { GAME_CONSTANTS, PALETTE, PALETTE_HEX } from '../config';
 import {
   generateR1RosterSprites,
   generateR2ProceduralSprites,
+  getStaffRoleSheetKey,
+  StaffVarietyRole,
 } from '../graphics/rosterSprites';
 import { ensurePainterlyRoomTextures } from '../graphics/painterlyRooms';
 import { qualitySystem } from '../systems/qualitySystem';
@@ -98,6 +100,22 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 128,
       frameHeight: 128,
     });
+    // 批25：8職種全身一體生成動作表（768x256, 6欄x2行, 6 walk+2 idle+4 work）
+    for (const role of [
+      'clerk_woman',
+      'clerk_man',
+      'medic',
+      'engineer',
+      'cook',
+      'janitor',
+      'soldier_man',
+      'soldier_woman',
+    ] as StaffVarietyRole[]) {
+      this.load.spritesheet(getStaffRoleSheetKey(role), `./assets/sprites/staff-${role}-sheet.png`, {
+        frameWidth: 128,
+        frameHeight: 128,
+      });
+    }
     // Stage 1A 地面背景／裝飾／敵方步兵像素素材
     this.load.image('bg-sky-mountain-city', './assets/background/bg-sky-mountain-city.png');
     // 城市地面全景（2592x340 鏡像無縫日景城市與遠山）與地表草皮／表土過渡條（1024x72）
@@ -601,6 +619,36 @@ export class BootScene extends Phaser.Scene {
               end: row * 6 + 5,
             }),
             frameRate: 8,
+            repeat: -1,
+          });
+        }
+      }
+    }
+
+    // 批25：8職種全身一體生成精靈表動畫（6步行＋2待機＋4工作）
+    for (const role of [
+      'clerk_woman',
+      'clerk_man',
+      'medic',
+      'engineer',
+      'cook',
+      'janitor',
+      'soldier_man',
+      'soldier_woman',
+    ] as StaffVarietyRole[]) {
+      const sheetKey = getStaffRoleSheetKey(role);
+      if (!this.textures.exists(sheetKey)) continue;
+      const specs = [
+        { key: `staff-${role}-walk`, frames: [0, 1, 2, 3, 4, 5], frameRate: 9 },
+        { key: `staff-${role}-idle`, frames: [6, 6, 6, 7, 7, 6], frameRate: 2.5 },
+        { key: `staff-${role}-work`, frames: [8, 9, 10, 11], frameRate: 4.5 },
+      ];
+      for (const spec of specs) {
+        if (!this.anims.exists(spec.key)) {
+          this.anims.create({
+            key: spec.key,
+            frames: this.anims.generateFrameNumbers(sheetKey, { frames: spec.frames }),
+            frameRate: spec.frameRate,
             repeat: -1,
           });
         }
@@ -1352,10 +1400,27 @@ export class BootScene extends Phaser.Scene {
 
     addFrame('struct-art-corridor', 'clean', 0, 0.705);
     addFrame('struct-art-stairs', 'clean', 0, 0.705);
-    addFrame('struct-art-elevator', 'shaft-top', 0, 0.34);
-    addFrame('struct-art-elevator', 'shaft-mid', 0.33, 0.34);
-    addFrame('struct-art-elevator', 'shaft-bot', 0.66, 0.34);
-    addFrame('struct-art-elevator', 'cabin', 0.2, 0.52);
+    // 批25重畫：struct-art-elevator 為 5 格橫向正方形精靈表（1080x216，每格 216x216）：
+    // 0=shaft-top(滑輪機房)、1=shaft-mid(無縫中段)、2=shaft-bot(底坑)、3=cabin(獨立透明廂體)、4=shaft-fg(槽前門框遮罩)
+    if (this.textures.exists('struct-art-elevator')) {
+      const tex = this.textures.get('struct-art-elevator');
+      const base = tex.get();
+      if (base && base.width >= base.height * 4 && base.height > 0) {
+        const cell = base.height;
+        const names = ['shaft-top', 'shaft-mid', 'shaft-bot', 'cabin', 'shaft-fg'] as const;
+        for (let i = 0; i < names.length; i += 1) {
+          const fname = names[i]!;
+          if (!tex.has(fname) && (i + 1) * cell <= base.width) {
+            tex.add(fname, 0, i * cell, 0, cell, cell);
+          }
+        }
+      } else {
+        addFrame('struct-art-elevator', 'shaft-top', 0, 0.34);
+        addFrame('struct-art-elevator', 'shaft-mid', 0.33, 0.34);
+        addFrame('struct-art-elevator', 'shaft-bot', 0.66, 0.34);
+        addFrame('struct-art-elevator', 'cabin', 0.2, 0.52);
+      }
+    }
     addFrame('hangar-art-launch-shaft', 'segment', 0, 0.38);
     addFrame('room-art-command', 'wide-3x1', 0.26, 0.69);
   }
