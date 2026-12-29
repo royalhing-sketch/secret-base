@@ -693,9 +693,24 @@ const VISUAL_SCALE_CONSTANTS = {
   HERO_STANDARD_SIZE: 56,
   HERO_BULKY_SIZE: 66,
   TURRET_SIZE: 68,
+  TURRET_DISPLAY_SIZES: {
+    machine_gun: { w: 68, h: 68 },
+    laser: { w: 66, h: 66 },
+    missile: { w: 68, h: 68 },
+    drill_bomb: { w: 72, h: 72 },
+    shield: { w: 68, h: 68 },
+  } as Record<string, { w: number; h: number }>,
   SURFACE_FACILITY_SIZE: 76,
+  SURFACE_FACILITY_DISPLAY_SIZES: {
+    dept_store: { w: 96, h: 62 },
+    hotel: { w: 96, h: 62 },
+    farm: { w: 88, h: 66 },
+    hospital: { w: 94, h: 64 },
+    broadcast: { w: 78, h: 90 },
+    onsen: { w: 88, h: 66 },
+  } as Record<string, { w: number; h: number }>,
   SURFACE_ENTRANCE_W: 108,
-  SURFACE_ENTRANCE_H: 92,
+  SURFACE_ENTRANCE_H: 108,
   SUPPORT_JET_ART_W: 150,
   SUPPORT_JET_ART_H: 46,
   SUPPORT_JET_W: 150,
@@ -1147,6 +1162,7 @@ export class BaseScene extends Phaser.Scene {
 
   private tileSprites: Phaser.GameObjects.Image[][] = [];
   private structureSprites: (Phaser.GameObjects.Image | null)[][] = [];
+  private geologyDetailSprites: (Phaser.GameObjects.Image | null)[][] = [];
   private undergroundPropSprites: (Phaser.GameObjects.Image | null)[][] = [];
   private geologyBlendGraphics!: Phaser.GameObjects.Graphics;
   private excavationEdgeGraphics!: Phaser.GameObjects.Graphics;
@@ -6935,43 +6951,51 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 地質層貼圖解析：優先指向四層 216x216 細節化地層磚（tile-art-*-rich），
-   * 並依序保留 -dark／標準版／程式生成地質磚作為 fallback。
+   * 地質層貼圖解析：優先指向 Batch 24 四層 16 變體無縫 Wang 厚塗磚表（tile-art-*-wang），
+   * 並依序保留 -rich／-dark／標準版／程式生成地質磚作為 fallback。
    */
   private getGeologyTextureKey(geology: GeologyType): string {
     switch (geology) {
       case 'soft':
-        return this.textures.exists('tile-art-soft-rich')
-          ? 'tile-art-soft-rich'
-          : this.textures.exists('tile-art-soft-dark')
-            ? 'tile-art-soft-dark'
-            : this.textures.exists('tile-art-soft')
-              ? 'tile-art-soft'
-              : 'tile-soft';
+        return this.textures.exists('tile-art-soft-wang')
+          ? 'tile-art-soft-wang'
+          : this.textures.exists('tile-art-soft-rich')
+            ? 'tile-art-soft-rich'
+            : this.textures.exists('tile-art-soft-dark')
+              ? 'tile-art-soft-dark'
+              : this.textures.exists('tile-art-soft')
+                ? 'tile-art-soft'
+                : 'tile-soft';
       case 'hard':
-        return this.textures.exists('tile-art-hard-rich')
-          ? 'tile-art-hard-rich'
-          : this.textures.exists('tile-art-hard-dark')
-            ? 'tile-art-hard-dark'
-            : this.textures.exists('tile-art-hard')
-              ? 'tile-art-hard'
-              : 'tile-hard';
+        return this.textures.exists('tile-art-hard-wang')
+          ? 'tile-art-hard-wang'
+          : this.textures.exists('tile-art-hard-rich')
+            ? 'tile-art-hard-rich'
+            : this.textures.exists('tile-art-hard-dark')
+              ? 'tile-art-hard-dark'
+              : this.textures.exists('tile-art-hard')
+                ? 'tile-art-hard'
+                : 'tile-hard';
       case 'rock':
-        return this.textures.exists('tile-art-rock-rich')
-          ? 'tile-art-rock-rich'
-          : this.textures.exists('tile-art-rock-dark')
-            ? 'tile-art-rock-dark'
-            : this.textures.exists('tile-art-rock')
-              ? 'tile-art-rock'
-              : 'tile-rock';
+        return this.textures.exists('tile-art-rock-wang')
+          ? 'tile-art-rock-wang'
+          : this.textures.exists('tile-art-rock-rich')
+            ? 'tile-art-rock-rich'
+            : this.textures.exists('tile-art-rock-dark')
+              ? 'tile-art-rock-dark'
+              : this.textures.exists('tile-art-rock')
+                ? 'tile-art-rock'
+                : 'tile-rock';
       case 'bedrock':
-        return this.textures.exists('tile-art-bedrock-rich')
-          ? 'tile-art-bedrock-rich'
-          : this.textures.exists('tile-art-bedrock-dark')
-            ? 'tile-art-bedrock-dark'
-            : this.textures.exists('tile-art-bedrock')
-              ? 'tile-art-bedrock'
-              : 'tile-bedrock';
+        return this.textures.exists('tile-art-bedrock-wang')
+          ? 'tile-art-bedrock-wang'
+          : this.textures.exists('tile-art-bedrock-rich')
+            ? 'tile-art-bedrock-rich'
+            : this.textures.exists('tile-art-bedrock-dark')
+              ? 'tile-art-bedrock-dark'
+              : this.textures.exists('tile-art-bedrock')
+                ? 'tile-art-bedrock'
+                : 'tile-bedrock';
       case 'excavated':
         return 'tile-excavated';
     }
@@ -7164,19 +7188,54 @@ export class BaseScene extends Phaser.Scene {
   }
 
   /**
-   * 依地底深度套用溫和冷色微調，保留四層新地層素材固有紋理與暗部細節而唔會過度壓暗。
+   * 低頻平滑空間噪點（約 3–4 格尺度），為大面積未開挖地層製造自然濕度／礦質明暗起伏，唔會出現棋盤格。
+   */
+  private sampleGeologyToneNoise(tx: number, ty: number, scale: number, salt: number): number {
+    const sx = tx / scale;
+    const sy = ty / scale;
+    const ix = Math.floor(sx);
+    const iy = Math.floor(sy);
+    const fx = sx - ix;
+    const fy = sy - iy;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const n00 = (this.hashCell(ix, iy, salt) & 0xffff) / 65535;
+    const n10 = (this.hashCell(ix + 1, iy, salt) & 0xffff) / 65535;
+    const n01 = (this.hashCell(ix, iy + 1, salt) & 0xffff) / 65535;
+    const n11 = (this.hashCell(ix + 1, iy + 1, salt) & 0xffff) / 65535;
+    const top = n00 + (n10 - n00) * ux;
+    const bot = n01 + (n11 - n01) * ux;
+    return top + (bot - top) * uy;
+  }
+
+  /**
+   * 依地底深度與低頻地質明暗帶套用溫和冷暖微調，打破大面積平鋪均質感同時保留四層分層可讀性。
    */
   private getDepthGeologyTint(tx: number, ty: number): number {
     const t = Phaser.Math.Clamp(ty / Math.max(1, this.mapSystem.height - 1), 0, 1);
-    const micro = (this.hashCell(tx, ty, 3) % 11) - 5;
-    const r = Phaser.Math.Clamp(Math.round(Phaser.Math.Linear(255, 208, t)) + micro, 0, 255);
-    const g = Phaser.Math.Clamp(Math.round(Phaser.Math.Linear(253, 214, t)) + micro, 0, 255);
-    const b = Phaser.Math.Clamp(Math.round(Phaser.Math.Linear(248, 232, t)) + micro, 0, 255);
+    const broadLum = (this.sampleGeologyToneNoise(tx, ty, 3.6, 401) - 0.5) * 24;
+    const warmDrift = (this.sampleGeologyToneNoise(tx, ty, 5.2, 509) - 0.5) * 10;
+    const micro = (this.hashCell(tx, ty, 3) % 7) - 3;
+    const r = Phaser.Math.Clamp(
+      Math.round(Phaser.Math.Linear(252, 212, t) + broadLum + warmDrift + micro),
+      168,
+      255
+    );
+    const g = Phaser.Math.Clamp(
+      Math.round(Phaser.Math.Linear(250, 216, t) + broadLum + micro),
+      170,
+      255
+    );
+    const b = Phaser.Math.Clamp(
+      Math.round(Phaser.Math.Linear(246, 232, t) + broadLum - warmDrift * 0.6 + micro),
+      176,
+      255
+    );
     return (r << 16) | (g << 8) | b;
   }
 
   /**
-   * 柔化未開挖地質層之間嘅方格接縫，並以微弱橫向地層陰影強化剖面層次（唔影響已開挖邊界辨識）
+   * 柔化未開挖地質層之間嘅方格接縫（唔影響已開挖邊界辨識），移除舊版每 3 層固定直線陰影以免強化週期感。
    */
   private rebuildGeologyBoundaryShading(): void {
     if (!this.geologyBlendGraphics) return;
@@ -7211,15 +7270,6 @@ export class BaseScene extends Phaser.Scene {
           g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.24);
           g.fillRect(x, y + th - 1, tw, 2);
         }
-
-        // 每 3 層喺未開挖地層加上微弱橫向地層陰影，強化沉積帶層次感
-        if (ty > 1 && ty % 3 === 0) {
-          const aboveTile = this.mapSystem.getTile(tx, ty - 1);
-          if (aboveTile && aboveTile.geology !== 'excavated') {
-            g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.1);
-            g.fillRect(x, y - 2, tw, 4);
-          }
-        }
       }
     }
   }
@@ -7240,9 +7290,20 @@ export class BaseScene extends Phaser.Scene {
       return;
     }
 
+    const isWangTiled =
+      sprite.texture.key.endsWith('-wang') && sprite.texture.has('wang-0');
     const isRichSubTiled =
-      sprite.texture.key.endsWith('-rich') && sprite.texture.has('sub-0-0');
-    if (isRichSubTiled) {
+      !isWangTiled && sprite.texture.key.endsWith('-rich') && sprite.texture.has('sub-0-0');
+    if (isWangTiled) {
+      // 2-color Edge Wang 非周期無縫平鋪：每條水平／垂直邊界由決定性雜湊決定顏色，保證 100% 邊緣連續且零週期重複
+      const n = this.hashCell(tx, ty, 101) & 1;
+      const s = this.hashCell(tx, ty + 1, 101) & 1;
+      const w = this.hashCell(tx, ty, 211) & 1;
+      const e = this.hashCell(tx + 1, ty, 211) & 1;
+      const wangIdx = (n << 3) | (e << 2) | (s << 1) | w;
+      sprite.setFrame(`wang-${wangIdx}`);
+      sprite.setFlip(false, false);
+    } else if (isRichSubTiled) {
       if (geology === 'rock' || geology === 'bedrock') {
         // 3×3 巨型區塊鏡像無縫平鋪（6×6 週期），消除重複感與格線
         const blockX = Math.floor(tx / 3);
@@ -7335,6 +7396,75 @@ export class BaseScene extends Phaser.Scene {
 
     if (this.undergroundPropSprites[ty]) {
       this.undergroundPropSprites[ty][tx] = prop;
+    }
+  }
+
+  /**
+   * Batch 24：喺未開挖地層格決定性疊加非周期厚塗細節（裂紋／礦脈／礫石／細根，約 28% 格），
+   * 嚴格限於格子內縮安全區並於挖掘／建房時同步清除，絕唔會滲出至已開挖走廊或房間。
+   */
+  private syncGeologyDetailAt(tx: number, ty: number): void {
+    const existing = this.geologyDetailSprites[ty]?.[tx] ?? null;
+    if (existing) {
+      existing.destroy();
+      if (this.geologyDetailSprites[ty]) this.geologyDetailSprites[ty][tx] = null;
+    }
+
+    if (!this.textures.exists('tile-geology-decals')) return;
+
+    const tileData = this.mapSystem.getTile(tx, ty);
+    if (!tileData || tileData.geology === 'excavated' || tileData.structure !== 'none') return;
+    if (this.roomSystem.getRoomAt(tx, ty)) return;
+    if (this.undergroundPropSprites[ty]?.[tx]) return;
+
+    // 約 28% 格疊加細節，基岩邊界降為 20% 保持沉穩收邊
+    const densityThreshold = tileData.geology === 'bedrock' ? 20 : 28;
+    if (this.hashCell(tx, ty, 307) % 100 >= densityThreshold) return;
+
+    let pool: readonly number[];
+    switch (tileData.geology) {
+      case 'soft':
+        pool = [0, 1, 2, 3, 6, 7];
+        break;
+      case 'hard':
+        pool = [2, 3, 4, 5, 6, 7, 10, 11];
+        break;
+      case 'rock':
+        pool = [8, 9, 10, 11, 12, 13];
+        break;
+      case 'bedrock':
+        pool = [8, 9, 14, 15];
+        break;
+      default:
+        return;
+    }
+    const frame = pool[this.hashCell(tx, ty, 313) % pool.length]!;
+    const pos = crossTileToWorld(tx, ty, this.mapOriginX, this.mapOriginY);
+    const sizePx = 58 + (this.hashCell(tx, ty, 331) % 11);
+    const jitterX = (this.hashCell(tx, ty, 347) % 7) - 3;
+    const jitterY = (this.hashCell(tx, ty, 353) % 7) - 3;
+    const flipX = (this.hashCell(tx, ty, 367) & 1) === 1;
+    const isIsotropic = tileData.geology === 'rock' || tileData.geology === 'bedrock';
+    const flipY = isIsotropic && (this.hashCell(tx, ty, 373) & 1) === 1;
+    const angle = isIsotropic ? ((this.hashCell(tx, ty, 383) & 3) * 90) : 0;
+
+    const decal = this.add.image(
+      pos.x + jitterX,
+      pos.y + jitterY,
+      'tile-geology-decals',
+      frame
+    );
+    decal.setOrigin(0.5, 0.5);
+    decal.setDisplaySize(sizePx, sizePx);
+    decal.setFlip(flipX, flipY);
+    decal.setAngle(angle);
+    decal.setDepth(1260);
+    decal.setTint(this.getDepthGeologyTint(tx, ty));
+    const alphaPct = 58 + (this.hashCell(tx, ty, 397) % 21);
+    decal.setAlpha(alphaPct / 100);
+
+    if (this.geologyDetailSprites[ty]) {
+      this.geologyDetailSprites[ty][tx] = decal;
     }
   }
 
@@ -7860,14 +7990,15 @@ export class BaseScene extends Phaser.Scene {
           entry.type === 'hotel' && !this.textures.exists('surf-hotel')
             ? 'surf-dept_store'
             : `surf-${entry.type}`;
+        const facSize = VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_DISPLAY_SIZES[entry.type] ?? {
+          w: VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_SIZE,
+          h: VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_SIZE,
+        };
         const img = hasAi
           ? this.add
               .image(cx, groundY + 2, aiKey)
               .setOrigin(0.5, 1)
-              .setDisplaySize(
-                VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_SIZE,
-                VISUAL_SCALE_CONSTANTS.SURFACE_FACILITY_SIZE
-              )
+              .setDisplaySize(facSize.w, facSize.h)
           : this.add.image(cx, groundY, fallbackKey).setOrigin(0.5, 1).setScale(surfScale);
         if (entry.type === 'hotel') {
           img.setTint(0xffe6c2);
@@ -7946,15 +8077,16 @@ export class BaseScene extends Phaser.Scene {
       if (turret) {
         const aiKey = `turret-art-${turret.type}`;
         const hasAi = this.textures.exists(aiKey);
-        // 半寫實砲台圖以 68x68 顯示，貼合 72px 格寬且保持細過地上設施與巨機部件
+        // 半寫實砲台圖按各型號比例微調顯示尺寸，貼合 72px 格寬且保持細過地上設施與巨機部件
+        const turretSize = VISUAL_SCALE_CONSTANTS.TURRET_DISPLAY_SIZES[turret.type] ?? {
+          w: VISUAL_SCALE_CONSTANTS.TURRET_SIZE,
+          h: VISUAL_SCALE_CONSTANTS.TURRET_SIZE,
+        };
         const img = hasAi
           ? this.add
               .image(cx, groundY + 2, aiKey)
               .setOrigin(0.5, 1)
-              .setDisplaySize(
-                VISUAL_SCALE_CONSTANTS.TURRET_SIZE,
-                VISUAL_SCALE_CONSTANTS.TURRET_SIZE
-              )
+              .setDisplaySize(turretSize.w, turretSize.h)
           : this.add.image(cx, groundY, `turret-${turret.type}`).setOrigin(0.5, 1).setScale(surfScale);
         const lbl = this.add
           .text(cx, groundY + 4, TURRET_SHORT_LABEL[turret.type], {
@@ -7979,11 +8111,14 @@ export class BaseScene extends Phaser.Scene {
   private buildCrossSectionMap(): void {
     this.tileSprites = [];
     this.structureSprites = [];
+    this.geologyDetailSprites = [];
     this.undergroundPropSprites = [];
     for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
       const spriteRow: Phaser.GameObjects.Image[] = [];
       const structRow: (Phaser.GameObjects.Image | null)[] = [];
+      const detailRow: (Phaser.GameObjects.Image | null)[] = [];
       const propRow: (Phaser.GameObjects.Image | null)[] = [];
+      this.geologyDetailSprites.push(detailRow);
       this.undergroundPropSprites.push(propRow);
       for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
         const tileData = this.mapSystem.getTile(tx, ty);
@@ -8007,8 +8142,10 @@ export class BaseScene extends Phaser.Scene {
         } else {
           structRow.push(null);
         }
+        detailRow.push(null);
         propRow.push(null);
         this.syncUndergroundPropAt(tx, ty);
+        this.syncGeologyDetailAt(tx, ty);
       }
       this.tileSprites.push(spriteRow);
       this.structureSprites.push(structRow);
@@ -8045,6 +8182,7 @@ export class BaseScene extends Phaser.Scene {
       if (this.structureSprites[ty]) this.structureSprites[ty][tx] = structImg;
     }
     this.syncUndergroundPropAt(tx, ty);
+    this.syncGeologyDetailAt(tx, ty);
 
     if (!skipNeighborSync) {
       // 同步上下相鄰電梯井節段與轉折樓梯朝向，並重繪開挖邊緣陰影
