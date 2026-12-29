@@ -117,6 +117,15 @@ export class BootScene extends Phaser.Scene {
     this.load.image('tile-art-hard-rich', './assets/tiles/tile-soil-hard-rich.png');
     this.load.image('tile-art-rock-rich', './assets/tiles/tile-rock-rich.png');
     this.load.image('tile-art-bedrock-rich', './assets/tiles/tile-bedrock-rich.png');
+    // Batch 24：四層 16 變體無縫 Wang 地層厚塗磚表（288x288, 4x4 格 72x72）＋非周期地質細節疊加表（576x144, 16 格 72x72）
+    this.load.image('tile-art-soft-wang', './assets/tiles/tile-soil-soft-wang.png');
+    this.load.image('tile-art-hard-wang', './assets/tiles/tile-soil-hard-wang.png');
+    this.load.image('tile-art-rock-wang', './assets/tiles/tile-rock-wang.png');
+    this.load.image('tile-art-bedrock-wang', './assets/tiles/tile-bedrock-wang.png');
+    this.load.spritesheet('tile-geology-decals', './assets/tiles/tile-geology-decals.png', {
+      frameWidth: 72,
+      frameHeight: 72,
+    });
     this.load.spritesheet('underground-props-sheet', './assets/tiles/underground-props-sheet.png', {
       frameWidth: 144,
       frameHeight: 144,
@@ -404,6 +413,11 @@ export class BootScene extends Phaser.Scene {
       'tile-art-hard-rich',
       'tile-art-rock-rich',
       'tile-art-bedrock-rich',
+      'tile-art-soft-wang',
+      'tile-art-hard-wang',
+      'tile-art-rock-wang',
+      'tile-art-bedrock-wang',
+      'tile-geology-decals',
       'underground-props-sheet',
       'surf-decor-sheet',
       'enemy-trooper-sheet',
@@ -483,6 +497,8 @@ export class BootScene extends Phaser.Scene {
     this.registerSegment4SubFrames();
     // Segment 4B：為 216x216 細節化地質磚切出 3×3（72x72）無縫子影格，並裁除裝飾表第 6 格頂緣殘點
     this.registerSegment4BGeologySubFrames();
+    // Batch 24：為四層 288x288 Wang 地層磚切出 16 格（72x72）邊緣無縫子影格
+    this.registerWangGeologySubFrames();
     // Segment 6：裁去正義通訊員立繪右緣殘影，保留完整乾淨半身立繪
     if (this.textures.exists('portrait-operator-justice')) {
       const portraitTex = this.textures.get('portrait-operator-justice');
@@ -1354,6 +1370,11 @@ export class BootScene extends Phaser.Scene {
       'tile-art-hard-rich',
       'tile-art-rock-rich',
       'tile-art-bedrock-rich',
+      'tile-art-soft-wang',
+      'tile-art-hard-wang',
+      'tile-art-rock-wang',
+      'tile-art-bedrock-wang',
+      'tile-geology-decals',
     ];
     for (const key of richKeys) {
       if (!this.textures.exists(key)) continue;
@@ -1380,6 +1401,34 @@ export class BootScene extends Phaser.Scene {
         slabFrame.cutHeight -= 14;
         slabFrame.height = slabFrame.cutHeight;
         slabFrame.updateUVs();
+      }
+    }
+  }
+
+  /**
+   * Batch 24：為四層 288x288（4×4 格 72x72）2-color Edge Wang 地層厚塗磚表註冊 16 個無縫變體影格（wang-0..wang-15）。
+   */
+  private registerWangGeologySubFrames(): void {
+    const wangKeys = [
+      'tile-art-soft-wang',
+      'tile-art-hard-wang',
+      'tile-art-rock-wang',
+      'tile-art-bedrock-wang',
+    ];
+    for (const key of wangKeys) {
+      if (!this.textures.exists(key)) continue;
+      const tex = this.textures.get(key);
+      const base = tex.get();
+      if (!base || base.width < 288 || base.height < 288) continue;
+      const cellW = Math.floor(base.width / 4);
+      const cellH = Math.floor(base.height / 4);
+      for (let idx = 0; idx < 16; idx += 1) {
+        const frameName = `wang-${idx}`;
+        if (!tex.has(frameName)) {
+          const col = idx & 3;
+          const row = idx >> 2;
+          tex.add(frameName, 0, col * cellW, row * cellH, cellW, cellH);
+        }
       }
     }
   }
