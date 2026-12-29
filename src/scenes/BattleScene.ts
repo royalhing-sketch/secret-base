@@ -35,6 +35,8 @@ import {
   isExpandedVillainId,
   R1_HEROES_SHEET_KEY,
   R1_VILLAINS_SHEET_KEY,
+  resolveStaffSpriteVisual,
+  StaffVarietyRole,
 } from '../graphics/rosterSprites';
 import { audioSystem } from '../systems/audioSystem';
 import {
@@ -859,6 +861,15 @@ export class BattleScene extends Phaser.Scene {
           .sprite(x, y, 'wolverine-sheet', 0)
           .setOrigin(0.5, 1)
           .setDisplaySize(48, 48);
+      }
+      const soldierRole: StaffVarietyRole =
+        (c.id.charCodeAt(c.id.length - 1) || 0) % 2 === 0 ? 'soldier_man' : 'soldier_woman';
+      const soldierVisual = resolveStaffSpriteVisual(this.textures, soldierRole);
+      if (soldierVisual.isVarietySheet) {
+        return this.add
+          .sprite(x, y, soldierVisual.textureKey, soldierVisual.frame)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(52, 52);
       }
       const key = this.textures.exists('staff-guard-sheet')
         ? 'staff-guard-sheet'
