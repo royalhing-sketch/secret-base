@@ -211,6 +211,20 @@ export const VILLAIN_V01_ANIMS = {
 } as const;
 
 /**
+ * villain_v02（滑翔妖人）6×6 動作精靈表（public/assets/sprites/villain-v02-action-sheet.png, 1152x1152, 192x192 面向右，飛行懸浮基線 y=172）
+ */
+export const VILLAIN_V02_ACTION_SHEET_KEY = 'villain-v02-action-sheet';
+
+export const VILLAIN_V02_ANIMS = {
+  walk: 'villain-v02-walk',
+  attackPunch: 'villain-v02-attack-punch',
+  attackClaw: 'villain-v02-attack-claw',
+  block: 'villain-v02-block',
+  hurt: 'villain-v02-hurt',
+  special: 'villain-v02-special',
+} as const;
+
+/**
  * villain_v03（鐵面暴君）6×6 動作精靈表（public/assets/sprites/villain-v03-action-sheet.png, 1152x1152, 192x192 面向左）
  */
 export const VILLAIN_V03_ACTION_SHEET_KEY = 'villain-v03-action-sheet';
@@ -281,6 +295,34 @@ export const VILLAIN_V07_ANIMS = {
 } as const;
 
 /**
+ * villain_v08（深海墨色流體裝甲武者）6×6 動作精靈表（public/assets/sprites/villain-v08-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V08_ACTION_SHEET_KEY = 'villain-v08-action-sheet';
+
+export const VILLAIN_V08_ANIMS = {
+  walk: 'villain-v08-walk',
+  attackPunch: 'villain-v08-attack-punch',
+  attackClaw: 'villain-v08-attack-claw',
+  block: 'villain-v08-block',
+  hurt: 'villain-v08-hurt',
+  special: 'villain-v08-special',
+} as const;
+
+/**
+ * villain_v09（赤銅血晶狂戰士）6×6 動作精靈表（public/assets/sprites/villain-v09-action-sheet.png, 1152x1152, 192x192 面向右）
+ */
+export const VILLAIN_V09_ACTION_SHEET_KEY = 'villain-v09-action-sheet';
+
+export const VILLAIN_V09_ANIMS = {
+  walk: 'villain-v09-walk',
+  attackPunch: 'villain-v09-attack-punch',
+  attackClaw: 'villain-v09-attack-claw',
+  block: 'villain-v09-block',
+  hurt: 'villain-v09-hurt',
+  special: 'villain-v09-special',
+} as const;
+
+/**
  * villain_v10 6×6 動作精靈表（public/assets/sprites/villain-v10-action-sheet.png, 1152x1152, 192x192 面向右）
  */
 export const VILLAIN_V10_ACTION_SHEET_KEY = 'villain-v10-action-sheet';
@@ -325,6 +367,8 @@ export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>
   hero_h10: { sheetKey: HERO_H10_ACTION_SHEET_KEY, anims: HERO_H10_ANIMS },
   villain_v01: { sheetKey: VILLAIN_V01_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V01_ANIMS },
   villain_thanos: { sheetKey: VILLAIN_V01_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V01_ANIMS },
+  villain_v02: { sheetKey: VILLAIN_V02_ACTION_SHEET_KEY, anims: VILLAIN_V02_ANIMS },
+  villain_green_goblin: { sheetKey: VILLAIN_V02_ACTION_SHEET_KEY, anims: VILLAIN_V02_ANIMS },
   villain_v03: { sheetKey: VILLAIN_V03_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V03_ANIMS },
   villain_doctor_doom: { sheetKey: VILLAIN_V03_ACTION_SHEET_KEY, facesLeft: true, anims: VILLAIN_V03_ANIMS },
   villain_v04: { sheetKey: VILLAIN_V04_ACTION_SHEET_KEY, anims: VILLAIN_V04_ANIMS },
@@ -333,6 +377,8 @@ export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>
   villain_loki: { sheetKey: VILLAIN_V05_ACTION_SHEET_KEY, anims: VILLAIN_V05_ANIMS },
   villain_v06: { sheetKey: VILLAIN_V06_ACTION_SHEET_KEY, anims: VILLAIN_V06_ANIMS },
   villain_v07: { sheetKey: VILLAIN_V07_ACTION_SHEET_KEY, anims: VILLAIN_V07_ANIMS },
+  villain_v08: { sheetKey: VILLAIN_V08_ACTION_SHEET_KEY, anims: VILLAIN_V08_ANIMS },
+  villain_v09: { sheetKey: VILLAIN_V09_ACTION_SHEET_KEY, anims: VILLAIN_V09_ANIMS },
   villain_v10: { sheetKey: VILLAIN_V10_ACTION_SHEET_KEY, anims: VILLAIN_V10_ANIMS },
 };
 
