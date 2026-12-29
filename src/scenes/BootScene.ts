@@ -220,6 +220,11 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 192,
       frameHeight: 192,
     });
+    // villain_v02（滑翔妖人）6×6 動作精靈表（1152x1152, 192x192，面向右，飛行單位）
+    this.load.spritesheet('villain-v02-action-sheet', './assets/sprites/villain-v02-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
     // villain_v03（鐵面暴君）6×6 動作精靈表（1152x1152, 192x192，面向左）
     this.load.spritesheet('villain-v03-action-sheet', './assets/sprites/villain-v03-action-sheet.png', {
       frameWidth: 192,
@@ -242,6 +247,16 @@ export class BootScene extends Phaser.Scene {
     });
     // villain_v07（赤骷統領）6×6 動作精靈表（1152x1152, 192x192，面向右）
     this.load.spritesheet('villain-v07-action-sheet', './assets/sprites/villain-v07-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v08（深海墨色流體裝甲武者）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('villain-v08-action-sheet', './assets/sprites/villain-v08-action-sheet.png', {
+      frameWidth: 192,
+      frameHeight: 192,
+    });
+    // villain_v09（赤銅血晶狂戰士）6×6 動作精靈表（1152x1152, 192x192，面向右）
+    this.load.spritesheet('villain-v09-action-sheet', './assets/sprites/villain-v09-action-sheet.png', {
       frameWidth: 192,
       frameHeight: 192,
     });
@@ -413,11 +428,14 @@ export class BootScene extends Phaser.Scene {
       'hero-h09-action-sheet',
       'hero-h10-action-sheet',
       'villain-v01-action-sheet',
+      'villain-v02-action-sheet',
       'villain-v03-action-sheet',
       'villain-v04-action-sheet',
       'villain-v05-action-sheet',
       'villain-v06-action-sheet',
       'villain-v07-action-sheet',
+      'villain-v08-action-sheet',
+      'villain-v09-action-sheet',
       'villain-v10-action-sheet',
       'roster-r1-villains-sheet',
       'giant-robots-sheet',
@@ -586,11 +604,14 @@ export class BootScene extends Phaser.Scene {
       'hero-h09',
       'hero-h10',
       'villain-v01',
+      'villain-v02',
       'villain-v03',
       'villain-v04',
       'villain-v05',
       'villain-v06',
       'villain-v07',
+      'villain-v08',
+      'villain-v09',
       'villain-v10',
     ] as const) {
       const sheetKey = `${prefix}-action-sheet`;

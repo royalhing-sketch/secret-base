@@ -29,29 +29,31 @@
 ### 已具備 6×6 動作精靈表（正式動作）
 - `hero_h01`（鋼爪浪人・狼牙）— `hero-h01-action-sheet.png`
 - `hero_h02`（赤金裝甲・曜）— `hero-h02-action-sheet.png`
-- `hero_h03`（蛛影遊俠・結）— `hero-h03-action-sheet.png`（面向右，齊全套 6 態動作；註：walk 幀係由單姿勢重心變體衍生，並非真步行循環）
+- `hero_h03`（蛛影遊俠・結）— `hero-h03-action-sheet.png`（面向右，齊全套 6 態動作；已升級為 6 幀雙腳真交替步行循環：Contact R → Passing R → Reach L → Contact L → Passing L → Reach R，腳底基線統一對齊 `y=189`、`offsetY=0`）
 - `hero_h04`（翠嶽巨人・巖）— `hero-h04-action-sheet.png`
-- `hero_h05`（星盾隊長・盾）— `hero-h05-action-sheet.png`（面向右，齊全套 6 態動作；註：walk 幀係由單姿勢重心變體衍生，並非真步行循環）
+- `hero_h05`（星盾隊長・盾）— `hero-h05-action-sheet.png`（面向右，齊全套 6 態動作；已升級為 6 幀雙腳真交替步行循環：Contact R → Passing R → Reach L → Contact L → Passing L → Reach R，腳底基線統一對齊 `y=189`、`offsetY=0`；生圖服務 503/429，以高解厚塗肢體分層重組 walk 行，其餘 5 態 30 幀 hash 原封不動）
 - `hero_h06`（雷霆戰神・霆）— `hero-h06-action-sheet.png`（面向右，真步行 4 幀 pingpong＋鎚攻＋閃電攻＋擋格＋受傷＋必殺）
-- `hero_h08`（黑豹戰士・影）— `hero-h08-action-sheet.png`（面向右，齊全套 6 態動作；註：walk 幀係由單姿勢重心變體衍生，並非真步行循環）
-- `hero_h10`（緋紅魔女・緋）— `hero-h10-action-sheet.png`（面向右，齊全套 6 態動作；註：walk 幀係由單姿勢重心變體衍生，並非真步行循環）
-- `villain_v01`（紫曜暴君・滅）— `villain-v01-action-sheet.png`（面向左；註：walk 幀係由原圖單一 idle 姿勢衍生之重心變體）
-- `villain_v03`（鐵面暴君・維）— `villain-v03-action-sheet.png`（面向左；註：walk 幀係由原圖單一 idle 姿勢衍生之重心變體）
+- `hero_h08`（黑豹戰士・影）— `hero-h08-action-sheet.png`（面向右，齊全套 6 態動作；已升級為 6 幀雙腳真交替步行循環：Contact R → Passing R → Reach L → Contact L → Passing L → Reach R，腳底基線統一對齊 `y=189`、`offsetY=0`；以高解厚塗肢體分層重組 walk 行，其餘 5 態 30 幀 hash 原封不動）
+- `hero_h10`（緋紅魔女・緋）— `hero-h10-action-sheet.png`（面向右，齊全套 6 態動作；已升級為 6 幀雙腳真交替步行循環：Contact R → Passing R → Reach L → Contact L → Passing L → Reach R，腳底基線統一對齊 `y=189`、`offsetY=0`；以高解厚塗肢體分層重組 walk 行，其餘 5 態 30 幀 hash 原封不動）
+- `villain_v01`（紫曜暴君・滅）— `villain-v01-action-sheet.png`（面向左，齊全套 6 態動作；已升級為 6 幀雙腳真交替步行循環，腳底基線統一對齊 `y=189`、`offsetY=0`；以高解厚塗肢體分層重組 walk 行，其餘 5 態 30 幀 hash 原封不動）
+- `villain_v02`（滑翔妖人・笑）— `villain-v02-action-sheet.png`（1152×1152，6×6 192×192 面向右，飛行單位；walk 行 6 幀飛行推進姿態交替，全 36 幀懸浮基線統一對齊 `y=172`、`offsetY=0`；以 4× 超採樣厚塗分層重組繪製，保留 `roster-r1-villains-sheet` fallback）
+- `villain_v03`（鐵面暴君・維）— `villain-v03-action-sheet.png`（面向左，齊全套 6 態動作；已升級為 6 幀雙腳真交替步行循環，腳底基線統一對齊 `y=189`、`offsetY=0`；以高解厚塗肢體分層重組 walk 行，其餘 5 態 30 幀 hash 原封不動）
+- `villain_v08`（深海墨色流體裝甲武者，原創造型）— `villain-v08-action-sheet.png`（1152×1152，6×6 192×192 面向右，齊全套 6 態動作；walk 行 6 幀雙腳真交替步行循環，全 36 幀腳底基線統一對齊 `y=189`、`offsetY=0`；以 4× 超採樣厚塗分層重組繪製，保留 `r2-villains-sheet` fallback）
+- `villain_v09`（赤銅血晶狂戰士，原創造型）— `villain-v09-action-sheet.png`（1152×1152，6×6 192×192 面向右，齊全套 6 態動作；walk 行 6 幀雙腳真交替步行循環，全 36 幀腳底基線統一對齊 `y=189`、`offsetY=0`；以 4× 超採樣厚塗分層重組繪製，保留 `r2-villains-sheet` fallback）
 
 ### 已接線特效精靈表
 - 爆炸大火球 — `fx-explosion-big-sheet.png`（1152×192，6 幀 192×192，`fx-explosion-big-anim`，已接線至 `big=true` 主爆路徑；細爆與缺圖 fallback 保留 `fx-explosion-sheet.png`）
 
 ### 待補全套 6 態動作精靈表（目前僅為 Fallback，不可宣稱已有全套動作）
-- **R1 英雄**：已全數具備 6×6 動作精靈表（其中 `hero_h03`、`hero_h05` walk 幀為單姿勢重心變體衍生，後續可再升級真步行循環）
+- **R1 英雄**：已全數具備 6×6 動作精靈表（`hero_h03`、`hero_h05` 均已升級為 6 幀雙腳真交替步行循環）
 - **R2 英雄（待補／確認）**：
   - `hero_h07`（秘術法師・幻）
   - `hero_h09`（星輝戰姬・耀）
-- **R1 反派（單格靜態表 fallback）**：
-  - `villain_v02`（滑翔妖人・笑）
+- **R1 反派（單格靜態表 fallback／待確認）**：
   - `villain_v04`（磁力霸主・磁）
   - `villain_v05`（詭計之神・詐）
-- **R2 反派（程式化 canvas fallback）**：
-  - `villain_v06`–`villain_v10`
+- **R2 反派（程式化 canvas fallback／待確認）**：
+  - `villain_v06`、`villain_v07`、`villain_v10`（`villain_v08`、`villain_v09` 已補齊全套 6×6 動作精靈表並移入已具備清單）
 - **巨型怪獸變體（沿用既有巨獸精靈表著色／縮放＋程序特效 fallback，非獨立 6 態原創精靈表）**：
   - `monster_m05`（震地結晶獸・晶 — 暫沿用 `monster_m02` 精靈＋青藍晶脈著色／1.08× 縮放＋程序震波／護盾特效 fallback）
   - `monster_m06`（噬核母巢獸・巢 — 暫沿用 `monster_m04` 精靈＋紫紅母巢著色／1.12× 縮放＋程序召喚／狂暴特效 fallback）
