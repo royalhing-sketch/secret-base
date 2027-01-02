@@ -128,6 +128,7 @@ import type {
   InvasionAlarmHudState,
   OnboardingHudState,
   ComboCutinPayload,
+  RoomUpgradeModalPayload,
 } from './BaseScene';
 import type { GeologyType, StructureType } from '../systems/mapSystem';
 import type { SurfaceFacilityId, TurretId } from '../data/rooms';
@@ -893,6 +894,36 @@ export class UIScene extends Phaser.Scene {
   private comboCutinSub!: Phaser.GameObjects.Text;
   private comboCutinTimer: Phaser.Time.TimerEvent | null = null;
 
+  /** 批28：敵人攻防態勢 HUD 徽章 */
+  private enemyStanceBadge!: Phaser.GameObjects.Container;
+  private enemyStanceBg!: Phaser.GameObjects.Rectangle;
+  private enemyStanceText!: Phaser.GameObjects.Text;
+
+  /** 批28：在場英雄頭像＋技能冷卻遮罩／秒數列＋雙英雄連攜按鈕 */
+  private heroSkillStrip!: Phaser.GameObjects.Container;
+  private heroSkillSlots: Array<{
+    container: Phaser.GameObjects.Container;
+    bg: Phaser.GameObjects.Rectangle;
+    portrait: Phaser.GameObjects.Image;
+    cooldownMask: Phaser.GameObjects.Rectangle;
+    cooldownText: Phaser.GameObjects.Text;
+    nameText: Phaser.GameObjects.Text;
+    hpBarFill: Phaser.GameObjects.Rectangle;
+    heroId: string;
+  }> = [];
+  private dualComboCardRect!: Phaser.GameObjects.Rectangle;
+  private dualComboCardText!: Phaser.GameObjects.Text;
+
+  /** 批28：地下設施 3 級升級樹彈窗 */
+  private roomUpgradeOverlay!: Phaser.GameObjects.Container;
+  private roomUpgradeTitleText!: Phaser.GameObjects.Text;
+  private roomUpgradeLevelText!: Phaser.GameObjects.Text;
+  private roomUpgradeCompareText!: Phaser.GameObjects.Text;
+  private roomUpgradeReqText!: Phaser.GameObjects.Text;
+  private roomUpgradeBtnRect!: Phaser.GameObjects.Rectangle;
+  private roomUpgradeBtnText!: Phaser.GameObjects.Text;
+  private activeRoomUpgradePayload: RoomUpgradeModalPayload | null = null;
+
   /** HUD 節流與髒檢查快取（避免每幀重繪 HiDPI Canvas2D 文字與 Graphics） */
   private lastHudPayload: HudStatePayload | null = null;
   private portraitInitialized = false;
@@ -1003,6 +1034,9 @@ export class UIScene extends Phaser.Scene {
     this.createOnboardingChecklistHud();
     this.createInvasionAlarmBanner();
     this.createCombatComboBar();
+    this.createEnemyStanceBadge();
+    this.createHeroSkillStrip();
+    this.createRoomUpgradeOverlay();
     this.createComboCutinOverlay();
     this.createCutsceneBanner();
     this.createSpecialCloseupOverlay();
@@ -1125,6 +1159,10 @@ export class UIScene extends Phaser.Scene {
       this.showComboCutin(payload);
     };
     this.game.events.on('combo:cutin', onComboCutin);
+    const onRoomInspect = (payload: RoomUpgradeModalPayload): void => {
+      this.openRoomUpgradeOverlay(payload);
+    };
+    this.game.events.on('room:inspect', onRoomInspect);
 
     const onChapterTransition = (payload: ChapterTransitionPayload): void => {
       this.playChapterTransition(payload);
@@ -1347,6 +1385,7 @@ export class UIScene extends Phaser.Scene {
       this.activeEventPrompt = null;
       this.eventPromptQueue = [];
       this.game.events.off('combo:cutin', onComboCutin);
+      this.game.events.off('room:inspect', onRoomInspect);
       this.destroyCustomHeroInput();
       this.destroyReplaySeedInput();
       this.weatherNewsOverlay?.destroy();
@@ -1373,6 +1412,7 @@ export class UIScene extends Phaser.Scene {
         this.settingsOverlay?.visible ||
         this.codexOverlay?.visible ||
         this.tutorialOverlay?.visible ||
+        this.roomUpgradeOverlay?.visible ||
         this.saveOverlay?.visible ||
         this.deployOverlay?.visible ||
         this.eventOverlay?.visible ||
@@ -6540,6 +6580,322 @@ export class UIScene extends Phaser.Scene {
       this.combatLoadoutRects.set(lo.id, r);
       this.combatLoadoutTexts.set(lo.id, txt);
     });
+  }
+
+  /**
+   * 批28：敵人攻防節奏態勢 HUD 徽章（顯示 counterattack / defensive 與冷卻秒數）
+   */
+  private createEnemyStanceBadge(): void {
+    this.enemyStanceBadge = this.add.container(12, 64);
+    this.enemyStanceBadge.setDepth(9680);
+
+    const w = 310;
+    const h = 30;
+    this.enemyStanceBg = this.add
+      .rectangle(0, 0, w, h, PALETTE_HEX.DEEP_NAVY, 0.9)
+      .setOrigin(0, 0)
+      .setStrokeStyle(2, PALETTE_HEX.AMBER_ORANGE, 0.9);
+    this.enemyStanceText = this.add
+      .text(10, 15, '⚔ 敵態勢：反擊準備｜冷卻 --s', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+      .setOrigin(0, 0.5);
+    this.enemyStanceBadge.add([this.enemyStanceBg, this.enemyStanceText]);
+  }
+
+  /**
+   * 批28：戰鬥中在場英雄頭像＋技能冷卻遮罩／倒數秒數列＋雙英雄連攜按鈕
+   */
+  private createHeroSkillStrip(): void {
+    this.heroSkillStrip = this.add.container(12, 170);
+    this.heroSkillStrip.setDepth(9695);
+    this.heroSkillStrip.setVisible(false);
+
+    const slotW = 88;
+    const slotH = 66;
+    const gap = 8;
+    this.heroSkillSlots = [];
+
+    for (let i = 0; i < 6; i += 1) {
+      const sx = i * (slotW + gap);
+      const slotContainer = this.add.container(sx, 0);
+
+      const bg = this.add
+        .rectangle(0, 0, slotW, slotH, PALETTE_HEX.DEEP_NAVY, 0.92)
+        .setOrigin(0, 0)
+        .setStrokeStyle(1.5, PALETTE_HEX.CYBER_CYAN, 0.85)
+        .setInteractive({ useHandCursor: true });
+      this.bindUiHover(bg);
+
+      const portrait = this.add
+        .image(24, 24, 'portrait-justice')
+        .setDisplaySize(38, 38);
+
+      // 技能冷卻遮罩（由頂部覆蓋頭像，隨剩餘冷卻比例收縮）
+      const cooldownMask = this.add
+        .rectangle(5, 5, 38, 38, 0x050812, 0.76)
+        .setOrigin(0, 0);
+
+      const cooldownText = this.add
+        .text(65, 22, '就緒', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: PALETTE.GOLD_BRIGHT,
+          stroke: PALETTE.VOID_BLACK,
+          strokeThickness: 2,
+        })
+        .setOrigin(0.5, 0.5);
+
+      const nameText = this.add
+        .text(44, 51, '', {
+          fontFamily: UI_FONT_FAMILY,
+          fontSize: '11px',
+          color: PALETTE.PURE_WHITE,
+        })
+        .setOrigin(0.5, 0.5);
+
+      const hpBarBg = this.add
+        .rectangle(5, 60, slotW - 10, 4, 0x1a2236, 1)
+        .setOrigin(0, 0);
+      const hpBarFill = this.add
+        .rectangle(5, 60, slotW - 10, 4, PALETTE_HEX.EMERALD_GREEN, 1)
+        .setOrigin(0, 0);
+
+      slotContainer.add([bg, portrait, cooldownMask, cooldownText, nameText, hpBarBg, hpBarFill]);
+      slotContainer.setVisible(false);
+      this.heroSkillStrip.add(slotContainer);
+
+      const slotEntry = {
+        container: slotContainer,
+        bg,
+        portrait,
+        cooldownMask,
+        cooldownText,
+        nameText,
+        hpBarFill,
+        heroId: '',
+      };
+      bg.on('pointerdown', () => {
+        if (slotEntry.heroId) {
+          this.game.events.emit('hero:castSkill', slotEntry.heroId);
+        }
+      });
+      this.heroSkillSlots.push(slotEntry);
+    }
+
+    // 雙英雄在場連攜技觸發卡（附冷卻秒數）
+    const dualX = 6 * (slotW + gap);
+    this.dualComboCardRect = this.add
+      .rectangle(dualX, 0, 148, slotH, PALETTE_HEX.SLATE_BLUE, 0.94)
+      .setOrigin(0, 0)
+      .setStrokeStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.9)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.dualComboCardRect);
+    this.dualComboCardRect.on('pointerdown', () => {
+      this.game.events.emit('combo:dualTrigger');
+    });
+    this.dualComboCardText = this.add
+      .text(dualX + 74, 33, '🔥 雙雄連攜\n需 2 位英雄', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: PALETTE.GOLD_BRIGHT,
+        align: 'center',
+      })
+      .setOrigin(0.5, 0.5);
+    this.heroSkillStrip.add([this.dualComboCardRect, this.dualComboCardText]);
+  }
+
+  /**
+   * 批28：地下設施 3 級升級樹彈窗（明示升級前後產出／容量數字對照＋工程師與資金檢查）
+   */
+  private createRoomUpgradeOverlay(): void {
+    this.roomUpgradeOverlay = this.add.container(0, 0);
+    this.roomUpgradeOverlay.setDepth(9920);
+    this.roomUpgradeOverlay.setVisible(false);
+
+    const w = 480;
+    const h = 320;
+    const backdrop = this.add
+      .rectangle(0, 0, this.scale.width, this.scale.height, 0x050812, 0.45)
+      .setOrigin(0, 0)
+      .setInteractive();
+    backdrop.on('pointerdown', () => this.closeRoomUpgradeOverlay());
+
+    const panelX = Math.round((this.scale.width - w) / 2);
+    const panelY = Math.round((this.scale.height - h) / 2);
+    const panel = this.add.container(panelX, panelY);
+
+    const hitBg = this.add.rectangle(0, 0, w, h, PALETTE_HEX.DEEP_NAVY, 0.001).setOrigin(0, 0);
+    hitBg.setInteractive();
+    this.bindUiHover(hitBg);
+
+    const chrome = this.add.graphics();
+    this.drawMetalPanel(chrome, 0, 0, w, h, {
+      baseColor: PALETTE_HEX.DEEP_NAVY,
+      alpha: 0.97,
+      rivets: true,
+      accentBorder: PALETTE_HEX.GOLD_BRIGHT,
+    });
+
+    this.roomUpgradeTitleText = this.add.text(18, 16, '🏗 設施升級樹', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '18px',
+      fontStyle: 'bold',
+      color: PALETTE.GOLD_BRIGHT,
+    });
+
+    this.roomUpgradeLevelText = this.add.text(18, 48, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '14px',
+      fontStyle: 'bold',
+      color: PALETTE.CYBER_CYAN,
+    });
+
+    this.roomUpgradeCompareText = this.add.text(18, 82, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '14px',
+      color: PALETTE.PURE_WHITE,
+      lineSpacing: 8,
+    });
+
+    this.roomUpgradeReqText = this.add.text(18, 188, '', {
+      fontFamily: UI_FONT_FAMILY,
+      fontSize: '13.5px',
+      color: PALETTE.SILVER_MIST,
+      lineSpacing: 6,
+    });
+
+    this.roomUpgradeBtnRect = this.add
+      .rectangle(18, h - 56, 286, 40, PALETTE_HEX.EMERALD_GREEN, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(this.roomUpgradeBtnRect);
+    this.roomUpgradeBtnRect.on('pointerdown', () => {
+      if (!this.activeRoomUpgradePayload) return;
+      this.game.events.emit('room:upgrade', this.activeRoomUpgradePayload.roomId);
+    });
+    this.roomUpgradeBtnText = this.add
+      .text(161, h - 36, '⬆ 立即升級', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: PALETTE.VOID_BLACK,
+      })
+      .setOrigin(0.5, 0.5);
+
+    const closeBtnRect = this.add
+      .rectangle(w - 154, h - 56, 136, 40, PALETTE_HEX.SLATE_BLUE, 1)
+      .setOrigin(0, 0)
+      .setInteractive({ useHandCursor: true });
+    this.bindUiHover(closeBtnRect);
+    closeBtnRect.on('pointerdown', () => this.closeRoomUpgradeOverlay());
+    const closeBtnText = this.add
+      .text(w - 86, h - 36, '關閉', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
+        color: PALETTE.PURE_WHITE,
+      })
+      .setOrigin(0.5, 0.5);
+
+    panel.add([
+      hitBg,
+      chrome,
+      this.roomUpgradeTitleText,
+      this.roomUpgradeLevelText,
+      this.roomUpgradeCompareText,
+      this.roomUpgradeReqText,
+      this.roomUpgradeBtnRect,
+      this.roomUpgradeBtnText,
+      closeBtnRect,
+      closeBtnText,
+    ]);
+    this.roomUpgradeOverlay.add([backdrop, panel]);
+  }
+
+  private openRoomUpgradeOverlay(payload: RoomUpgradeModalPayload): void {
+    this.activeRoomUpgradePayload = payload;
+    const p = payload.preview;
+    this.setCrispText(
+      this.roomUpgradeTitleText,
+      `🏗 設施升級樹 — 【${payload.roomName}】 (#${payload.roomId} @ ${payload.tx},${payload.ty})`
+    );
+
+    const lvSteps = [1, 2, 3]
+      .map((lv) =>
+        lv === p.currentLevel
+          ? `【Lv.${lv} 現行】`
+          : lv === p.nextLevel
+            ? `Lv.${lv} (下一級)`
+            : `Lv.${lv}`
+      )
+      .join('  →  ');
+    this.setCrispText(
+      this.roomUpgradeLevelText,
+      `${lvSteps}   ｜狀態：${payload.status}`
+    );
+
+    if (p.nextSpec && p.nextMaxHp !== null) {
+      const d1 = Math.round((p.nextSpec.primaryValue - p.currentSpec.primaryValue) * 10) / 10;
+      const d2 = Math.round((p.nextSpec.secondaryValue - p.currentSpec.secondaryValue) * 10) / 10;
+      const dHp = p.nextMaxHp - p.currentMaxHp;
+      this.setCrispText(
+        this.roomUpgradeCompareText,
+        `升級前後效果對照（Lv.${p.currentLevel} → Lv.${p.nextLevel}）：\n` +
+          `• ${p.currentSpec.primaryLabel}：${p.currentSpec.primaryValue}${p.currentSpec.primaryUnit}  →  ${p.nextSpec.primaryValue}${p.nextSpec.primaryUnit}  (+${d1}${p.nextSpec.primaryUnit})\n` +
+          `• ${p.currentSpec.secondaryLabel}：${p.currentSpec.secondaryValue}${p.currentSpec.secondaryUnit}  →  ${p.nextSpec.secondaryValue}${p.nextSpec.secondaryUnit}  (+${d2}${p.nextSpec.secondaryUnit})\n` +
+          `• 設施最大耐久：${p.currentMaxHp} HP  →  ${p.nextMaxHp} HP  (+${dHp} HP)`
+      );
+      const engLine = payload.hasEngineer
+        ? `🔧 工程師在場：✅ 已在場（${payload.engineerCount} 名）`
+        : `🔧 工程師在場：❌ 缺工程師（請到「管理→聘用」聘用工程師）`;
+      const costLine =
+        payload.currentFunds >= (p.upgradeCost ?? 0)
+          ? `💰 升級費用：✅ ${(p.upgradeCost ?? 0).toLocaleString()} 萬（現有 ${Math.floor(payload.currentFunds).toLocaleString()} 萬）`
+          : `💰 升級費用：❌ ${(p.upgradeCost ?? 0).toLocaleString()} 萬（現有 ${Math.floor(payload.currentFunds).toLocaleString()} 萬）`;
+      this.setCrispText(this.roomUpgradeReqText, `${engLine}\n${costLine}`);
+
+      if (payload.canUpgrade) {
+        this.roomUpgradeBtnRect.setFillStyle(PALETTE_HEX.EMERALD_GREEN, 1);
+        this.roomUpgradeBtnText.setColor(PALETTE.VOID_BLACK);
+        this.setCrispText(
+          this.roomUpgradeBtnText,
+          `⬆ 升級至 Lv.${p.nextLevel}（-${(p.upgradeCost ?? 0).toLocaleString()}萬）`
+        );
+      } else {
+        this.roomUpgradeBtnRect.setFillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+        this.roomUpgradeBtnText.setColor(PALETTE.SILVER_MIST);
+        this.setCrispText(this.roomUpgradeBtnText, payload.blockReason ?? '暫不可升級');
+      }
+    } else {
+      this.setCrispText(
+        this.roomUpgradeCompareText,
+        `已達最高等級 Lv.${p.maxLevel}（滿級效果運作中）：\n` +
+          `• ${p.currentSpec.primaryLabel}：${p.currentSpec.primaryValue}${p.currentSpec.primaryUnit}\n` +
+          `• ${p.currentSpec.secondaryLabel}：${p.currentSpec.secondaryValue}${p.currentSpec.secondaryUnit}\n` +
+          `• 設施最大耐久：${p.currentMaxHp} HP（現血 ${payload.hp}/${payload.maxHp}）`
+      );
+      this.setCrispText(
+        this.roomUpgradeReqText,
+        `🔧 工程師在場：${payload.engineerCount} 名｜⭐ 此設施已完成全部三級升級！`
+      );
+      this.roomUpgradeBtnRect.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.45);
+      this.roomUpgradeBtnText.setColor(PALETTE.GOLD_BRIGHT);
+      this.setCrispText(this.roomUpgradeBtnText, `★ 已達滿級 Lv.${p.maxLevel}`);
+    }
+
+    this.roomUpgradeOverlay.setVisible(true);
+  }
+
+  private closeRoomUpgradeOverlay(): void {
+    this.activeRoomUpgradePayload = null;
+    this.roomUpgradeOverlay?.setVisible(false);
+    this.registry.set('pointerOverUI', false);
+    this.game.events.emit('room:inspectClose');
   }
 
   /**
@@ -14500,6 +14856,114 @@ export class UIScene extends Phaser.Scene {
           this.pairComboBtnRect.setFillStyle(PALETTE_HEX.SLATE_BLUE, 1);
           this.pairComboBtnText.setColor(PALETTE.SILVER_MIST);
           this.setTextIfChanged(this.pairComboBtnText, '[Y] 尚無配對英雄在場');
+        }
+      }
+    }
+
+    // 批28：更新敵人攻防節奏態勢 HUD 徽章
+    if (this.enemyStanceBadge && state.enemyStance) {
+      const es = state.enemyStance;
+      this.enemyStanceBadge.setVisible(!state.photoMode);
+      if (es.stance === 'counterattack') {
+        this.enemyStanceBg.setStrokeStyle(2, PALETTE_HEX.CRIMSON_RED, 0.95);
+        this.enemyStanceText.setColor(PALETTE.GOLD_BRIGHT);
+        const cdTxt = es.cooldownSec > 0 ? `冷卻 ${es.cooldownSec}s` : '蓄勢待發';
+        this.setTextIfChanged(
+          this.enemyStanceText,
+          `⚔ 敵態勢：反擊波｜${cdTxt} (壓制${es.playerOffenseScore})`
+        );
+      } else {
+        this.enemyStanceBg.setStrokeStyle(2, PALETTE_HEX.CYBER_CYAN, 0.95);
+        this.enemyStanceText.setColor(PALETTE.CYBER_CYAN);
+        const cdTxt = es.cooldownSec > 0 ? `增援 ${es.cooldownSec}s` : '增援就緒';
+        this.setTextIfChanged(
+          this.enemyStanceText,
+          `🛡 敵態勢：防守增援｜${cdTxt} (不出反擊波)`
+        );
+      }
+    }
+
+    // 批28：更新在場英雄頭像技能冷卻遮罩／秒數列＋雙英雄連攜按鈕
+    if (this.heroSkillStrip) {
+      const ch = state.comboHud;
+      const heroes = ch?.deployedHeroes ?? [];
+      const showStrip = Boolean(ch?.inLiveBattle && heroes.length > 0 && !state.photoMode);
+      this.heroSkillStrip.setVisible(showStrip);
+      if (showStrip) {
+        const fallbackPortrait =
+          state.faction === 'evil' ? 'portrait-evil' : 'portrait-justice';
+        for (let i = 0; i < this.heroSkillSlots.length; i += 1) {
+          const slot = this.heroSkillSlots[i]!;
+          const h = heroes[i];
+          if (!h) {
+            slot.container.setVisible(false);
+            slot.heroId = '';
+            continue;
+          }
+          slot.container.setVisible(true);
+          slot.heroId = h.id;
+
+          const pKey = `portrait-${h.id}`;
+          const texKey = this.textures.exists(pKey) ? pKey : fallbackPortrait;
+          if (slot.portrait.texture.key !== texKey) {
+            slot.portrait.setTexture(texKey).setDisplaySize(38, 38);
+          }
+
+          const cdRatio =
+            h.skillMaxCooldownMs > 0
+              ? Math.max(0, Math.min(1, h.skillCooldownMs / h.skillMaxCooldownMs))
+              : 0;
+          if (cdRatio > 0) {
+            slot.cooldownMask.setVisible(true);
+            slot.cooldownMask.setDisplaySize(38, Math.max(2, Math.round(38 * cdRatio)));
+            const secTxt =
+              h.skillCooldownMs >= 1000
+                ? `${Math.ceil(h.skillCooldownMs / 1000)}s`
+                : `${(h.skillCooldownMs / 1000).toFixed(1)}s`;
+            slot.cooldownText.setColor(PALETTE.AMBER_ORANGE);
+            this.setTextIfChanged(slot.cooldownText, secTxt);
+            slot.bg.setStrokeStyle(1.5, PALETTE_HEX.STEEL_GRAY, 0.85);
+          } else {
+            slot.cooldownMask.setVisible(false);
+            slot.cooldownText.setColor(PALETTE.GOLD_BRIGHT);
+            this.setTextIfChanged(slot.cooldownText, '⚡就緒');
+            slot.bg.setStrokeStyle(2, PALETTE_HEX.GOLD_BRIGHT, 0.95);
+          }
+
+          const shortName = (h.name.split('・')[0] ?? h.name).slice(0, 5);
+          this.setTextIfChanged(slot.nameText, shortName);
+          const hpRatio = h.maxHp > 0 ? Math.max(0, Math.min(1, h.hp / h.maxHp)) : 0;
+          slot.hpBarFill.setDisplaySize(Math.max(1, Math.round(78 * hpRatio)), 4);
+          slot.hpBarFill.setFillStyle(
+            hpRatio <= 0.35 ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.EMERALD_GREEN,
+            1
+          );
+        }
+
+        const dc = ch?.dualCombo;
+        if (dc) {
+          if (dc.ready) {
+            this.dualComboCardRect.setFillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.95);
+            this.dualComboCardText.setColor(PALETTE.VOID_BLACK);
+            this.setTextIfChanged(
+              this.dualComboCardText,
+              `🔥 雙雄連攜就緒！\n${dc.pairNames ?? '點此發動'}`
+            );
+          } else if (dc.heroesOnField >= 2 && dc.cooldownSec > 0) {
+            this.dualComboCardRect.setFillStyle(PALETTE_HEX.SLATE_BLUE, 0.92);
+            this.dualComboCardText.setColor(PALETTE.AMBER_ORANGE);
+            this.setTextIfChanged(
+              this.dualComboCardText,
+              `🔥 雙雄連攜\n冷卻 ${dc.cooldownSec}s`
+            );
+          } else {
+            this.dualComboCardRect.setFillStyle(PALETTE_HEX.SLATE_BLUE, 0.85);
+            this.dualComboCardText.setColor(PALETTE.SILVER_MIST);
+            this.setTextIfChanged(
+              this.dualComboCardText,
+              `🔥 雙雄連攜\n在場 ${dc.heroesOnField}/2`
+            );
+          }
         }
       }
     }
