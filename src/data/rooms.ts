@@ -176,6 +176,144 @@ export const PHASE1_ROOMS: Record<Phase1RoomId, RoomDefinition> = {
   security: ALL_ROOMS.security,
 };
 
+// 批28：地下設施 3 級升級樹（Lv.1 → Lv.2 → Lv.3），明示升級前後產出／容量數字並實際生效
+export const MAX_ROOM_LEVEL = 3;
+
+export interface RoomLevelSpec {
+  readonly level: 1 | 2 | 3;
+  /** 升到此級所需資金（Lv.1 為 0） */
+  readonly upgradeCost: number;
+  /** 房間最大 HP 倍率 */
+  readonly maxHpMult: number;
+  /** 主要效果名稱（供 UI 對照顯示） */
+  readonly primaryLabel: string;
+  /** 主要效果數值 */
+  readonly primaryValue: number;
+  /** 主要效果單位 */
+  readonly primaryUnit: string;
+  /** 次要效果名稱 */
+  readonly secondaryLabel: string;
+  /** 次要效果數值 */
+  readonly secondaryValue: number;
+  /** 次要效果單位 */
+  readonly secondaryUnit: string;
+}
+
+export interface RoomUpgradePreview {
+  readonly roomType: RoomId;
+  readonly roomName: string;
+  readonly currentLevel: 1 | 2 | 3;
+  readonly nextLevel: 2 | 3 | null;
+  readonly maxLevel: number;
+  readonly upgradeCost: number | null;
+  readonly currentSpec: RoomLevelSpec;
+  readonly nextSpec: RoomLevelSpec | null;
+  readonly currentMaxHp: number;
+  readonly nextMaxHp: number | null;
+}
+
+export const ROOM_UPGRADE_SPECS: Readonly<
+  Record<RoomId, readonly [RoomLevelSpec, RoomLevelSpec, RoomLevelSpec]>
+> = {
+  command: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '指揮效率', primaryValue: 100, primaryUnit: '%', secondaryLabel: '作戰收益加成', secondaryValue: 0, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 800, maxHpMult: 1.5, primaryLabel: '指揮效率', primaryValue: 115, primaryUnit: '%', secondaryLabel: '作戰收益加成', secondaryValue: 10, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 2200, maxHpMult: 2.2, primaryLabel: '指揮效率', primaryValue: 135, primaryUnit: '%', secondaryLabel: '作戰收益加成', secondaryValue: 22, secondaryUnit: '%' },
+  ],
+  power: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '供電倍率', primaryValue: 100, primaryUnit: '%', secondaryLabel: '電網穩定度', secondaryValue: 100, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 700, maxHpMult: 1.4, primaryLabel: '供電倍率', primaryValue: 120, primaryUnit: '%', secondaryLabel: '電網穩定度', secondaryValue: 120, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 1800, maxHpMult: 1.9, primaryLabel: '供電倍率', primaryValue: 145, primaryUnit: '%', secondaryLabel: '電網穩定度', secondaryValue: 145, secondaryUnit: '%' },
+  ],
+  research: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '研究速度', primaryValue: 100, primaryUnit: '%', secondaryLabel: '研究點產出', secondaryValue: 100, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 1200, maxHpMult: 1.35, primaryLabel: '研究速度', primaryValue: 130, primaryUnit: '%', secondaryLabel: '研究點產出', secondaryValue: 130, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 3000, maxHpMult: 1.75, primaryLabel: '研究速度', primaryValue: 165, primaryUnit: '%', secondaryLabel: '研究點產出', secondaryValue: 165, secondaryUnit: '%' },
+  ],
+  factory: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '生產速度', primaryValue: 100, primaryUnit: '%', secondaryLabel: '單批產出量', secondaryValue: 100, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 1200, maxHpMult: 1.35, primaryLabel: '生產速度', primaryValue: 130, primaryUnit: '%', secondaryLabel: '單批產出量', secondaryValue: 125, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 3000, maxHpMult: 1.75, primaryLabel: '生產速度', primaryValue: 165, primaryUnit: '%', secondaryLabel: '單批產出量', secondaryValue: 155, secondaryUnit: '%' },
+  ],
+  warehouse: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '儲物容量', primaryValue: 100, primaryUnit: '格', secondaryLabel: '商品銷量加成', secondaryValue: 0, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 600, maxHpMult: 1.35, primaryLabel: '儲物容量', primaryValue: 180, primaryUnit: '格', secondaryLabel: '商品銷量加成', secondaryValue: 15, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 1500, maxHpMult: 1.75, primaryLabel: '儲物容量', primaryValue: 300, primaryUnit: '格', secondaryLabel: '商品銷量加成', secondaryValue: 30, secondaryUnit: '%' },
+  ],
+  security: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '駐守上限', primaryValue: 8, primaryUnit: '人', secondaryLabel: '防禦迎擊加成', secondaryValue: 0, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 1500, maxHpMult: 1.4, primaryLabel: '駐守上限', primaryValue: 12, primaryUnit: '人', secondaryLabel: '防禦迎擊加成', secondaryValue: 15, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 3500, maxHpMult: 1.85, primaryLabel: '駐守上限', primaryValue: 16, primaryUnit: '人', secondaryLabel: '防禦迎擊加成', secondaryValue: 30, secondaryUnit: '%' },
+  ],
+  rest: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '每日降反逆', primaryValue: 5, primaryUnit: '點/日', secondaryLabel: '休養容量', secondaryValue: 8, secondaryUnit: '人' },
+    { level: 2, upgradeCost: 3500, maxHpMult: 1.35, primaryLabel: '每日降反逆', primaryValue: 8, primaryUnit: '點/日', secondaryLabel: '休養容量', secondaryValue: 12, secondaryUnit: '人' },
+    { level: 3, upgradeCost: 8000, maxHpMult: 1.75, primaryLabel: '每日降反逆', primaryValue: 12, primaryUnit: '點/日', secondaryLabel: '休養容量', secondaryValue: 16, secondaryUnit: '人' },
+  ],
+  medical: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '治療速度', primaryValue: 2.5, primaryUnit: 'HP/h', secondaryLabel: '日結回血', secondaryValue: 18, secondaryUnit: 'HP/日' },
+    { level: 2, upgradeCost: 4000, maxHpMult: 1.35, primaryLabel: '治療速度', primaryValue: 4.0, primaryUnit: 'HP/h', secondaryLabel: '日結回血', secondaryValue: 28, secondaryUnit: 'HP/日' },
+    { level: 3, upgradeCost: 9000, maxHpMult: 1.75, primaryLabel: '治療速度', primaryValue: 6.0, primaryUnit: 'HP/h', secondaryLabel: '日結回血', secondaryValue: 42, secondaryUnit: 'HP/日' },
+  ],
+  granary: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '儲糧收成加成', primaryValue: 25, primaryUnit: '%', secondaryLabel: '每日省糧', secondaryValue: 15, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 700, maxHpMult: 1.35, primaryLabel: '儲糧收成加成', primaryValue: 45, primaryUnit: '%', secondaryLabel: '每日省糧', secondaryValue: 22, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 1800, maxHpMult: 1.75, primaryLabel: '儲糧收成加成', primaryValue: 70, primaryUnit: '%', secondaryLabel: '每日省糧', secondaryValue: 30, secondaryUnit: '%' },
+  ],
+  interrogation: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '關押容量', primaryValue: 8, primaryUnit: '人', secondaryLabel: '情報效率', secondaryValue: 100, secondaryUnit: '%' },
+    { level: 2, upgradeCost: 600, maxHpMult: 1.35, primaryLabel: '關押容量', primaryValue: 12, primaryUnit: '人', secondaryLabel: '情報效率', secondaryValue: 135, secondaryUnit: '%' },
+    { level: 3, upgradeCost: 1600, maxHpMult: 1.75, primaryLabel: '關押容量', primaryValue: 16, primaryUnit: '人', secondaryLabel: '情報效率', secondaryValue: 175, secondaryUnit: '%' },
+  ],
+  aux_power: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '研究減時', primaryValue: 4, primaryUnit: 'h', secondaryLabel: '生產減時', secondaryValue: 2, secondaryUnit: 'h' },
+    { level: 2, upgradeCost: 6000, maxHpMult: 1.4, primaryLabel: '研究減時', primaryValue: 6, primaryUnit: 'h', secondaryLabel: '生產減時', secondaryValue: 3, secondaryUnit: 'h' },
+    { level: 3, upgradeCost: 14000, maxHpMult: 1.85, primaryLabel: '研究減時', primaryValue: 8, primaryUnit: 'h', secondaryLabel: '生產減時', secondaryValue: 4, secondaryUnit: 'h' },
+  ],
+  hangar: [
+    { level: 1, upgradeCost: 0, maxHpMult: 1.0, primaryLabel: '巨機整修效率', primaryValue: 100, primaryUnit: '%', secondaryLabel: '格納防禦耐久', secondaryValue: 100, secondaryUnit: 'HP' },
+    { level: 2, upgradeCost: 2500, maxHpMult: 1.5, primaryLabel: '巨機整修效率', primaryValue: 140, primaryUnit: '%', secondaryLabel: '格納防禦耐久', secondaryValue: 150, secondaryUnit: 'HP' },
+    { level: 3, upgradeCost: 6000, maxHpMult: 2.1, primaryLabel: '巨機整修效率', primaryValue: 185, primaryUnit: '%', secondaryLabel: '格納防禦耐久', secondaryValue: 210, secondaryUnit: 'HP' },
+  ],
+};
+
+export function clampRoomLevel(level: number | undefined): 1 | 2 | 3 {
+  if (typeof level !== 'number' || Number.isNaN(level)) return 1;
+  if (level >= 3) return 3;
+  if (level >= 2) return 2;
+  return 1;
+}
+
+export function getRoomLevelSpec(type: RoomId, level?: number): RoomLevelSpec {
+  const lv = clampRoomLevel(level);
+  return ROOM_UPGRADE_SPECS[type][lv - 1]!;
+}
+
+export function getRoomUpgradeCost(type: RoomId, currentLevel?: number): number | null {
+  const lv = clampRoomLevel(currentLevel);
+  if (lv === 3) return null;
+  return ROOM_UPGRADE_SPECS[type][lv].upgradeCost;
+}
+
+export function getRoomUpgradePreview(type: RoomId, currentLevel?: number): RoomUpgradePreview {
+  const lv = clampRoomLevel(currentLevel);
+  const currentSpec = getRoomLevelSpec(type, lv);
+  const nextLevel = lv < MAX_ROOM_LEVEL ? ((lv + 1) as 2 | 3) : null;
+  const nextSpec = nextLevel ? getRoomLevelSpec(type, nextLevel) : null;
+  return {
+    roomType: type,
+    roomName: ALL_ROOMS[type].name,
+    currentLevel: lv,
+    nextLevel,
+    maxLevel: MAX_ROOM_LEVEL,
+    upgradeCost: nextSpec ? nextSpec.upgradeCost : null,
+    currentSpec,
+    nextSpec,
+    currentMaxHp: Math.round(100 * currentSpec.maxHpMult),
+    nextMaxHp: nextSpec ? Math.round(100 * nextSpec.maxHpMult) : null,
+  };
+}
+
 // §5.4 陷阱（上限合計 20；支援消耗次數、補裝／修復與 3 階升級）
 export type TrapId = 'damage_trap' | 'capture_trap' | 'instakill_trap';
 
