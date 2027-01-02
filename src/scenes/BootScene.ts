@@ -116,6 +116,13 @@ export class BootScene extends Phaser.Scene {
         frameHeight: 128,
       });
     }
+    // 員工步行自然度：8幀完整步行週期（1024x128，8職種齊）
+    for (const walk8Role of ['engineer', 'clerk_woman', 'clerk_man', 'medic', 'cook', 'janitor', 'soldier_man', 'soldier_woman'] as const) {
+      this.load.spritesheet(`staff-${walk8Role}-walk8-sheet`, `./assets/sprites/staff-${walk8Role}-walk8-sheet.png`, {
+        frameWidth: 128,
+        frameHeight: 128,
+      });
+    }
     // Stage 1A 地面背景／裝飾／敵方步兵像素素材
     this.load.image('bg-sky-mountain-city', './assets/background/bg-sky-mountain-city.png');
     // 城市地面全景（2592x340 鏡像無縫日景城市與遠山）與地表草皮／表土過渡條（1024x72）
@@ -646,6 +653,18 @@ export class BootScene extends Phaser.Scene {
     }
 
     // 批25：8職種全身一體生成精靈表動畫（6步行＋2待機＋4工作）
+    // 8幀自然步行校準表（按實測接觸腳距校準 frameRate = 8 / (2*stride*0.406/moveSpeed)）
+    // engineer 維持 4.8fps 唔郁；其餘按批量量測校準（qa-staff-walk-natural/batch/report.md）
+    const walk8FrameRates: Partial<Record<StaffVarietyRole, number>> = {
+      engineer: 4.8,
+      clerk_woman: 5.63,
+      clerk_man: 4.89,
+      medic: 5.34,
+      cook: 5.1,
+      janitor: 4.73,
+      soldier_man: 5.84,
+      soldier_woman: 6.78,
+    };
     for (const role of [
       'clerk_woman',
       'clerk_man',
@@ -658,17 +677,21 @@ export class BootScene extends Phaser.Scene {
     ] as StaffVarietyRole[]) {
       const sheetKey = getStaffRoleSheetKey(role);
       if (!this.textures.exists(sheetKey)) continue;
-      const walkFps = 8;
+      const walk8Key = `staff-${role}-walk8-sheet`;
+      const walk8Fps = walk8FrameRates[role];
+      const useWalk8 = walk8Fps !== undefined && this.textures.exists(walk8Key);
       const specs = [
-        { key: `staff-${role}-walk`, frames: [0, 1, 2, 3, 4, 5], frameRate: walkFps },
-        { key: `staff-${role}-idle`, frames: [6, 6, 6, 7, 7, 6], frameRate: 2.5 },
-        { key: `staff-${role}-work`, frames: [8, 9, 10, 11], frameRate: 4.5 },
+        useWalk8
+          ? { key: `staff-${role}-walk`, frames: [0, 1, 2, 3, 4, 5, 6, 7], frameRate: walk8Fps, texKey: walk8Key }
+          : { key: `staff-${role}-walk`, frames: [0, 1, 2, 3, 4, 5], frameRate: 8, texKey: sheetKey },
+        { key: `staff-${role}-idle`, frames: [6, 6, 6, 7, 7, 6], frameRate: 2.5, texKey: sheetKey },
+        { key: `staff-${role}-work`, frames: [8, 9, 10, 11], frameRate: 4.5, texKey: sheetKey },
       ];
       for (const spec of specs) {
         if (!this.anims.exists(spec.key)) {
           this.anims.create({
             key: spec.key,
-            frames: this.anims.generateFrameNumbers(sheetKey, { frames: spec.frames }),
+            frames: this.anims.generateFrameNumbers(spec.texKey, { frames: spec.frames }),
             frameRate: spec.frameRate,
             repeat: -1,
           });
