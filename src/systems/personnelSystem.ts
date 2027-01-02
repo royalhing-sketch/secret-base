@@ -1,5 +1,6 @@
 import { BALANCE_CONFIG } from '../data/balance';
 import type { FactionId } from '../data/goods';
+import { getRoomLevelSpec } from '../data/rooms';
 import {
   findExpandedUnitById,
   getRosterByFaction,
@@ -299,10 +300,11 @@ export class PersonnelSystem {
       return { ok: false, message: '請先建造並完工一間【保安室】先可以派駐戰鬥員！' };
     }
 
+    const secCap = getRoomLevelSpec('security', secRoom.level).primaryValue;
     const heroes = this.roster.filter((u) => u.active && u.category === 'hero');
     let assigned = 0;
     for (const h of heroes) {
-      if (assigned >= MAX_ROOM_STAFF) break;
+      if (assigned >= secCap) break;
       h.assignedRoomId = secRoom.id;
       h.inSquad = true;
       assigned += 1;
@@ -310,7 +312,7 @@ export class PersonnelSystem {
 
     return {
       ok: true,
-      message: `已將 ${assigned} 名戰鬥員派駐至【保安室 #${secRoom.id}】（上限 ${MAX_ROOM_STAFF} 人，通電時自動回血）。`,
+      message: `已將 ${assigned} 名戰鬥員派駐至【保安室 #${secRoom.id} Lv.${secRoom.level ?? 1}】（上限 ${secCap} 人，通電時自動回血）。`,
     };
   }
 
@@ -352,13 +354,18 @@ export class PersonnelSystem {
    * - 冇運作中保健室：極慢自然回復（0.25 HP/h，約 +6 HP/日）
    */
   public getHeroMedicalStatus(rooms: RoomInstance[], medicalEff = 1): HeroMedicalStatus {
-    const operationalMedicalRooms = rooms.filter(
+    const operationalMedical = rooms.filter(
       (r) => r.type === 'medical' && r.status === 'operational'
-    ).length;
+    );
+    const operationalMedicalRooms = operationalMedical.length;
     const clampedEff = Math.max(0.1, Math.min(1.5, Number.isFinite(medicalEff) ? medicalEff : 1));
+    let baseHpPerHourSum = 0;
+    for (let i = 0; i < operationalMedical.length; i += 1) {
+      baseHpPerHourSum += getRoomLevelSpec('medical', operationalMedical[i]!.level).primaryValue;
+    }
     const hpPerHour =
       operationalMedicalRooms > 0
-        ? Math.round(Math.max(0.8, 2.5 * operationalMedicalRooms * clampedEff) * 10) / 10
+        ? Math.round(Math.max(0.8, baseHpPerHourSum * clampedEff) * 10) / 10
         : 0.25;
     const heroes = this.roster.filter((u) => u.active && u.category === 'hero');
     const injuredCount = heroes.filter((h) => h.hp < h.maxHp).length;
@@ -420,20 +427,30 @@ export class PersonnelSystem {
     efficiency?: { medicalEff?: number; securityEff?: number; restEff?: number }
   ): string[] {
     const logs: string[] = [];
-    const hasRestRoom = rooms.some(
+    const operationalRest = rooms.filter(
       (r) => r.type === 'rest' && r.status === 'operational'
     );
-    const operationalMedicalRooms = rooms.filter(
+    const hasRestRoom = operationalRest.length > 0;
+    const operationalMedical = rooms.filter(
       (r) => r.type === 'medical' && r.status === 'operational'
-    ).length;
+    );
+    const operationalMedicalRooms = operationalMedical.length;
     const restEff = Math.max(0.25, Math.min(1, efficiency?.restEff ?? 1));
     const medicalEff = Math.max(0.1, Math.min(1.5, efficiency?.medicalEff ?? 1));
-    // 有運作中保健室：每日額外診治回血（隨保健室數及醫護效率提升）；冇保健室只靠極慢自然回復
+    let dailyMedicalRaw = 0;
+    for (let i = 0; i < operationalMedical.length; i += 1) {
+      dailyMedicalRaw += getRoomLevelSpec('medical', operationalMedical[i]!.level).secondaryValue;
+    }
     const dailyMedicalBonus =
       operationalMedicalRooms > 0
-        ? Math.max(8, Math.round(18 * operationalMedicalRooms * medicalEff))
+        ? Math.max(8, Math.round(dailyMedicalRaw * medicalEff))
         : 0;
-    const restDelta = Math.max(1, Math.round(5 * restEff));
+    let bestRestBase = 5;
+    for (let i = 0; i < operationalRest.length; i += 1) {
+      const v = getRoomLevelSpec('rest', operationalRest[i]!.level).primaryValue;
+      if (v > bestRestBase) bestRestBase = v;
+    }
+    const restDelta = Math.max(1, Math.round(bestRestBase * restEff));
 
     let healedCount = 0;
     let stillInjuredCount = 0;
@@ -500,9 +517,12 @@ export class PersonnelSystem {
   public getSummary(rooms: RoomInstance[]): PersonnelSummary {
     const active = this.getActiveRoster();
     const heroes = active.filter((u) => u.category === 'hero');
-    const secIds = new Set(
-      rooms.filter((r) => r.type === 'security').map((r) => r.id)
-    );
+    const secRooms = rooms.filter((r) => r.type === 'security');
+    const secIds = new Set(secRooms.map((r) => r.id));
+    let totalSecCap = 0;
+    for (let i = 0; i < secRooms.length; i += 1) {
+      totalSecCap += getRoomLevelSpec('security', secRooms[i]!.level).primaryValue;
+    }
     const securityAssigned = heroes.filter(
       (h) => h.assignedRoomId !== null && secIds.has(h.assignedRoomId)
     ).length;
@@ -525,7 +545,7 @@ export class PersonnelSystem {
       heroesInSquad: this.getSquadMembers().length,
       doctorCapacity: this.getDoctorCapacity(),
       securityAssigned,
-      maxSecurityCap: Math.max(1, secIds.size) * MAX_ROOM_STAFF,
+      maxSecurityCap: Math.max(MAX_ROOM_STAFF, totalSecCap),
       maxRebellion,
       injuredHeroes: heroes.filter((h) => h.hp < h.maxHp).length,
       dailyPayroll: this.getDailyPayroll(),

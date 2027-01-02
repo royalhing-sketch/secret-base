@@ -28,6 +28,12 @@ export interface DevModeHook {
   triggerEvent: (type: string) => Record<string, unknown>;
   /** 批27：關閉目前突發事件彈窗（可選，方便自動化測試） */
   dismissEvent?: () => Record<string, unknown>;
+  /** 批28：強制切換敵人攻防態勢（counterattack / defensive） */
+  forceEnemyStance: (state: 'counterattack' | 'defensive') => Record<string, unknown>;
+  /** 批28：即時觸發雙英雄在場連攜技（跳過冷卻方便測試演出與傷害） */
+  triggerCombo: () => Record<string, unknown>;
+  /** 批28：免費升級指定房間（可傳房間實例 id 或房間類型如 'factory'） */
+  upgradeRoomFree: (roomId: number | string) => Record<string, unknown>;
 }
 
 declare global {

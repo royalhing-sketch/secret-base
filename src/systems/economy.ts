@@ -1,6 +1,6 @@
 import { BALANCE_CONFIG } from '../data/balance';
 import { PHASE1_FOOD_RECIPES, GoodsDefinition } from '../data/goods';
-import { ALL_ROOMS } from '../data/rooms';
+import { ALL_ROOMS, getRoomLevelSpec } from '../data/rooms';
 import type { RoomInstance } from './roomSystem';
 
 /**
@@ -239,7 +239,27 @@ export class EconomySystem {
     const factoryEff = Math.max(0.25, Math.min(1.5, efficiency?.factoryEff ?? 1));
     const granaryEff = Math.max(0.25, Math.min(1.5, efficiency?.granaryEff ?? 1));
     const hasGranary = efficiency?.hasGranary ?? false;
-    const foodSaveMult = hasGranary ? 1 - 0.15 * Math.min(1, granaryEff) : 1;
+    let bestGranaryHarvestPct = 25;
+    let bestGranarySavePct = 15;
+    let factorySpeedWeightedSum = 0;
+    let bestFactoryOutputMult = 1;
+    for (let i = 0; i < rooms.length; i += 1) {
+      const r = rooms[i]!;
+      if (r.status !== 'operational') continue;
+      if (r.type === 'granary') {
+        const gSpec = getRoomLevelSpec('granary', r.level);
+        if (gSpec.primaryValue > bestGranaryHarvestPct) bestGranaryHarvestPct = gSpec.primaryValue;
+        if (gSpec.secondaryValue > bestGranarySavePct) bestGranarySavePct = gSpec.secondaryValue;
+      } else if (r.type === 'factory') {
+        const fSpec = getRoomLevelSpec('factory', r.level);
+        factorySpeedWeightedSum += fSpec.primaryValue / 100;
+        const outM = fSpec.secondaryValue / 100;
+        if (outM > bestFactoryOutputMult) bestFactoryOutputMult = outM;
+      }
+    }
+    const foodSaveMult = hasGranary
+      ? 1 - (bestGranarySavePct / 100) * Math.min(1, granaryEff)
+      : 1;
 
     this.state.dailyMaintenance = this.calculateDailyMaintenance(rooms);
     this.state.dailyFoodConsumption = Math.max(
@@ -283,23 +303,24 @@ export class EconomySystem {
       this.state.dailyMaintenance = this.calculateDailyMaintenance(rooms);
     }
 
-    // 2. 工場生產食糧（必須有至少 1 間已通電運作中嘅工場）
-    const activeFactories = rooms.filter(
-      (r) => r.type === 'factory' && r.status === 'operational'
-    ).length;
+    // 2. 工場生產食糧（必須有至少 1 間已通電運作中嘅工場，按升級等級提升產速與單批產量）
     const recipe = this.getActiveFoodRecipe();
-    if (activeFactories > 0 && recipe) {
-      this.state.factoryFoodProgressHours += deltaGameHours * activeFactories * factoryEff;
+    if (factorySpeedWeightedSum > 0 && recipe) {
+      this.state.factoryFoodProgressHours += deltaGameHours * factorySpeedWeightedSum * factoryEff;
+      const batchFoodOutput = Math.max(
+        recipe.batchOutput,
+        Math.round(recipe.batchOutput * bestFactoryOutputMult)
+      );
       while (this.state.factoryFoodProgressHours >= recipe.productionHours) {
         if (this.state.funds >= recipe.productionCost) {
           this.state.factoryFoodProgressHours -= recipe.productionHours;
           this.state.funds -= recipe.productionCost;
           this.state.food = Math.min(
             ECONOMY_LIMITS.MAX_FOOD,
-            this.state.food + recipe.batchOutput
+            this.state.food + batchFoodOutput
           );
           events.push(
-            `工場完成生產【${recipe.name}】：糧食 +${recipe.batchOutput}t（-${recipe.productionCost} 萬）。`
+            `工場完成生產【${recipe.name}】：糧食 +${batchFoodOutput}t（-${recipe.productionCost} 萬）。`
           );
         } else {
           this.state.factoryFoodProgressHours = recipe.productionHours;
@@ -325,7 +346,9 @@ export class EconomySystem {
         day % ECONOMY_LIMITS.FARM_SUPPLY_INTERVAL_DAYS === 0 &&
         this.state.farmCount > 0
       ) {
-        const harvestMult = hasGranary ? 1 + 0.25 * Math.min(1, granaryEff) : 1;
+        const harvestMult = hasGranary
+          ? 1 + (bestGranaryHarvestPct / 100) * Math.min(1, granaryEff)
+          : 1;
         const gain = Math.round(
           this.state.farmCount * ECONOMY_LIMITS.FARM_SUPPLY_FOOD * harvestMult
         );

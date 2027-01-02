@@ -50,6 +50,11 @@ import {
 } from '../systems/spaceConnection';
 import { isDevModeEnabled, DevModeHook } from '../systems/devMode';
 import {
+  EnemyStance,
+  EnemyStanceSnapshot,
+  EnemyStanceSystem,
+} from '../systems/enemyStance';
+import {
   FacilityFaultState,
   normalizeSuddenEventType,
   SuddenEventActionId,
@@ -110,11 +115,16 @@ import {
 } from '../data/bossAI';
 import {
   ALL_ROOMS,
+  clampRoomLevel,
+  getRoomLevelSpec,
+  getRoomUpgradePreview,
   getTrapMaxCharges,
   getTrapRearmCost,
   getTrapUpgradeCost,
+  MAX_ROOM_LEVEL,
   MAX_TRAP_LEVEL,
   RoomId,
+  RoomUpgradePreview,
   SURFACE_FACILITIES,
   SurfaceFacilityId,
   TRAP_DEFS,
@@ -591,7 +601,30 @@ export interface HudStatePayload {
       switchCooldownSec: number;
       mechActive: boolean;
     };
+    /** 批28：在場英雄頭像技能冷卻與連攜技狀態 */
+    deployedHeroes?: Array<{
+      id: string;
+      name: string;
+      hp: number;
+      maxHp: number;
+      energyPct: number;
+      skillCooldownMs: number;
+      skillMaxCooldownMs: number;
+      skillReady: boolean;
+      skillName: string;
+    }>;
+    dualCombo?: {
+      heroesOnField: number;
+      ready: boolean;
+      cooldownMs: number;
+      maxCooldownMs: number;
+      cooldownSec: number;
+      pairNames: string | null;
+      totalTriggered: number;
+    };
   };
+  /** 批28：敵人攻防節奏態勢快照 */
+  enemyStance?: EnemyStanceSnapshot;
   customHero?: CustomHeroConfig | null;
   achievements?: AchievementSaveState;
   photoMode?: boolean;
@@ -617,6 +650,23 @@ export interface ComboCutinPayload {
   leftUnitId?: string;
   rightUnitId?: string;
   colors: readonly [number, number];
+}
+
+export interface RoomUpgradeModalPayload {
+  roomId: number;
+  roomType: RoomId;
+  roomName: string;
+  tx: number;
+  ty: number;
+  status: string;
+  hp: number;
+  maxHp: number;
+  preview: RoomUpgradePreview;
+  currentFunds: number;
+  engineerCount: number;
+  hasEngineer: boolean;
+  canUpgrade: boolean;
+  blockReason: string | null;
 }
 
 export interface GiantRepairCooldownState {
@@ -1263,6 +1313,9 @@ export class BaseScene extends Phaser.Scene {
   private roomMicroMotion!: RoomMicroMotionRenderer;
   private roomParticlePool!: PixelParticlePool;
   private comboSystem: ComboSystem = new ComboSystem();
+  private enemyStanceSystem: EnemyStanceSystem = new EnemyStanceSystem();
+  private dualComboCheckAccumMs = 0;
+  private inspectedRoomId: number | null = null;
   private nextEnemyCombatUid = 1;
   private readonly tacticCandidatesBuf: TacticalTargetCandidate[] = [];
   private trapPreviewGraphics!: Phaser.GameObjects.Graphics;
@@ -1440,6 +1493,10 @@ export class BaseScene extends Phaser.Scene {
     customColorHex?: number;
     customSpecialId?: CustomHeroSpecialId;
     customSpecialCooldownMs?: number;
+    /** 批28：全體在場英雄通用主動技能冷卻（頭像遮罩＋倒數秒數） */
+    skillCooldownMs?: number;
+    skillMaxCooldownMs?: number;
+    skillName?: string;
     shieldHp?: number;
     burnMs: number;
     burnDps: number;
@@ -2424,6 +2481,7 @@ export class BaseScene extends Phaser.Scene {
       !isPaused
     ) {
       this.updateSuddenEvents(delta, simDelta * speedMult);
+      this.updateEnemyStance(simDelta * speedMult);
     }
 
     this.hudSyncAccumMs += delta;
@@ -2572,20 +2630,42 @@ export class BaseScene extends Phaser.Scene {
       this.roomSystem.rooms
     ).efficiency;
     const bond = this.getBondBonuses();
-    if (
-      bond.researchEffBonus <= 0 &&
-      bond.factoryEffBonus <= 0 &&
-      bond.medicalEffBonus <= 0
-    ) {
-      return base;
+
+    // 批28：計入地下設施 3 級升級樹實際加成（取同類運作中房間最高等級倍率）
+    let powerUpgMult = 1;
+    let researchUpgMult = 1;
+    let factoryUpgMult = 1;
+    let commandUpgMult = 1;
+    let interrogationUpgMult = 1;
+    let hangarUpgMult = 1;
+    for (let i = 0; i < this.roomSystem.rooms.length; i += 1) {
+      const r = this.roomSystem.rooms[i]!;
+      if (r.status !== 'operational') continue;
+      const lv = clampRoomLevel(r.level);
+      if (lv <= 1) continue;
+      const spec = getRoomLevelSpec(r.type, lv);
+      const mult = spec.primaryValue / 100;
+      if (r.type === 'power' && mult > powerUpgMult) powerUpgMult = mult;
+      else if (r.type === 'research' && mult > researchUpgMult) researchUpgMult = mult;
+      else if (r.type === 'factory' && mult > factoryUpgMult) factoryUpgMult = mult;
+      else if (r.type === 'command' && mult > commandUpgMult) commandUpgMult = mult;
+      else if (r.type === 'interrogation') {
+        const intelMult = spec.secondaryValue / 100;
+        if (intelMult > interrogationUpgMult) interrogationUpgMult = intelMult;
+      } else if (r.type === 'hangar' && mult > hangarUpgMult) hangarUpgMult = mult;
     }
-    const clampEff = (v: number): number => Math.round(Math.min(1.5, v) * 1000) / 1000;
+
+    const clampEff = (v: number): number => Math.round(Math.min(2.0, v) * 1000) / 1000;
     return {
       ...base,
-      research: clampEff(base.research + bond.researchEffBonus),
-      factory: clampEff(base.factory + bond.factoryEffBonus),
-      power: clampEff(base.power + bond.factoryEffBonus),
+      power: clampEff((base.power + bond.factoryEffBonus) * powerUpgMult),
+      powerGridFactor: clampEff(base.powerGridFactor * (1 + (powerUpgMult - 1) * 0.65)),
+      research: clampEff((base.research + bond.researchEffBonus) * researchUpgMult),
+      factory: clampEff((base.factory + bond.factoryEffBonus) * factoryUpgMult),
       medical: clampEff(base.medical + bond.medicalEffBonus),
+      command: clampEff(base.command * commandUpgMult),
+      interrogation: clampEff(base.interrogation * interrogationUpgMult),
+      hangar: clampEff(base.hangar * hangarUpgMult),
     };
   }
 
@@ -2681,25 +2761,34 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private getGoodsCapacity(): number {
-    const warehouses = this.roomSystem.rooms.filter(
-      (r) => r.type === 'warehouse' && r.status !== 'constructing'
-    ).length;
-    return Math.min(ECONOMY_LIMITS.MAX_GOODS, 100 + warehouses * 100);
+    let warehouseCap = 0;
+    for (let i = 0; i < this.roomSystem.rooms.length; i += 1) {
+      const r = this.roomSystem.rooms[i]!;
+      if (r.type === 'warehouse' && r.status !== 'constructing') {
+        warehouseCap += getRoomLevelSpec('warehouse', r.level).primaryValue;
+      }
+    }
+    return Math.min(ECONOMY_LIMITS.MAX_GOODS, 100 + warehouseCap);
   }
 
   private getDailyGoodsProduction(): number {
-    const activeFactories = this.roomSystem.rooms.filter(
-      (r) => r.type === 'factory' && r.status === 'operational'
-    ).length;
-    const activeWarehouses = this.roomSystem.rooms.filter(
-      (r) => r.type === 'warehouse' && r.status === 'operational'
-    ).length;
-    if (activeFactories === 0 && activeWarehouses === 0) return 0;
+    let factoryWeight = 0;
+    let warehouseWeight = 0;
+    for (let i = 0; i < this.roomSystem.rooms.length; i += 1) {
+      const r = this.roomSystem.rooms[i]!;
+      if (r.status !== 'operational') continue;
+      if (r.type === 'factory') {
+        factoryWeight += getRoomLevelSpec('factory', r.level).secondaryValue / 100;
+      } else if (r.type === 'warehouse') {
+        warehouseWeight += 1 + getRoomLevelSpec('warehouse', r.level).secondaryValue / 100;
+      }
+    }
+    if (factoryWeight <= 0 && warehouseWeight <= 0) return 0;
     const moraleEff = this.getMoraleEffect().efficiencyMult;
     const facEff = this.getFacilityEfficiencies();
     const raw =
-      activeFactories * 4 * facEff.factory * facEff.powerGridFactor +
-      activeWarehouses * 2 * facEff.warehouse;
+      factoryWeight * 4 * facEff.factory * facEff.powerGridFactor +
+      warehouseWeight * 2 * facEff.warehouse;
     return Math.max(1, Math.round(raw * moraleEff));
   }
 
@@ -6017,6 +6106,7 @@ export class BaseScene extends Phaser.Scene {
     }
 
     this.completeOnboardingStep('sortie');
+    this.enemyStanceSystem.notifyPlayerAssaultOnEnemyBase(this.simTimeMs);
     const turretPower = this.facilitySystem.getTotalTurretPower() + this.sabotageBonus;
     const assault = this.enemyAISystem.buildEnemyBaseAssault(turretPower);
     const diff = getDifficultyConfig(this.difficulty);
@@ -6981,6 +7071,10 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('onboarding:replay', this.onOnboardingReplay);
     this.game.events.on('combo:sentaiTrigger', this.onTriggerSentaiFusion);
     this.game.events.on('combo:pairTrigger', this.onTriggerPairCombo);
+    this.game.events.on('combo:dualTrigger', this.onTriggerDualHeroCombo);
+    this.game.events.on('hero:castSkill', this.onHeroCastSkill);
+    this.game.events.on('room:upgrade', this.onUpgradeRoom);
+    this.game.events.on('room:inspectClose', this.onRoomInspectClose);
     this.game.events.on('giant:setLoadout', this.onSetGiantMechLoadout);
     this.game.events.on('customHero:save', this.onCustomHeroSave);
     this.game.events.on('photo:enter', this.onPhotoEnter);
@@ -7064,6 +7158,10 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('onboarding:replay', this.onOnboardingReplay);
     this.game.events.off('combo:sentaiTrigger', this.onTriggerSentaiFusion);
     this.game.events.off('combo:pairTrigger', this.onTriggerPairCombo);
+    this.game.events.off('combo:dualTrigger', this.onTriggerDualHeroCombo);
+    this.game.events.off('hero:castSkill', this.onHeroCastSkill);
+    this.game.events.off('room:upgrade', this.onUpgradeRoom);
+    this.game.events.off('room:inspectClose', this.onRoomInspectClose);
     this.game.events.off('giant:setLoadout', this.onSetGiantMechLoadout);
     this.game.events.off('customHero:save', this.onCustomHeroSave);
     this.game.events.off('photo:enter', this.onPhotoEnter);
@@ -9224,8 +9322,33 @@ export class BaseScene extends Phaser.Scene {
 
         const frame = this.add.rectangle(centerX, centerY, boxW - 1, boxH - 1);
         frame.setOrigin(0.5, 0.5);
-        frame.setStrokeStyle(1, PALETTE_HEX.STEEL_GRAY, 0.78);
+        const rLv = clampRoomLevel(room.level);
+        frame.setStrokeStyle(
+          rLv >= 2 ? 2 : 1,
+          rLv >= 3 ? PALETTE_HEX.GOLD_BRIGHT : rLv === 2 ? PALETTE_HEX.CYBER_CYAN : PALETTE_HEX.STEEL_GRAY,
+          rLv >= 2 ? 0.92 : 0.78
+        );
         this.roomVisualLayer.add(frame);
+
+        if (rLv >= 2) {
+          const lvBadge = this.add
+            .text(
+              centerX + boxW / 2 - 4,
+              centerY - boxH / 2 + 3,
+              `Lv.${rLv}`,
+              {
+                fontFamily: 'monospace',
+                fontSize: '9px',
+                fontStyle: 'bold',
+                color: rLv >= 3 ? PALETTE.GOLD_BRIGHT : PALETTE.CYBER_CYAN,
+                backgroundColor: 'rgba(11, 16, 32, 0.85)',
+                padding: { x: 3, y: 1 },
+              }
+            )
+            .setOrigin(1, 0)
+            .setResolution(2);
+          this.roomVisualLayer.add(lvBadge);
+        }
       }
 
       const roomTex = `room-${room.type}`;
@@ -15563,6 +15686,15 @@ export class BaseScene extends Phaser.Scene {
         customColorHex: customColor?.hex,
         customSpecialId: isCustomHero && this.customHero ? this.customHero.specialId : undefined,
         customSpecialCooldownMs: isCustomHero ? 2000 : undefined,
+        skillCooldownMs: isCustomHero ? 2000 : 3000 + idx * 900,
+        skillMaxCooldownMs: isCustomHero ? 4600 : 9000,
+        skillName: isCustomHero
+          ? '自訂必殺'
+          : vehicleSpec !== undefined
+            ? '載具重砲'
+            : isWolv
+              ? '鋼爪連斬'
+              : '英雄必殺',
         shieldHp: 0,
         burnMs: 0,
         burnDps: 0,
@@ -15910,6 +16042,9 @@ export class BaseScene extends Phaser.Scene {
           }),
           energy: 50,
           fusedHidden: false,
+          skillCooldownMs: 3500 + gi * 1000,
+          skillMaxCooldownMs: 11000,
+          skillName: '巨機超砲',
           burnMs: 0,
           burnDps: 0,
           burnTickAccumMs: 0,
@@ -21344,6 +21479,25 @@ export class BaseScene extends Phaser.Scene {
     }
 
     // 2. 我方英雄與戰隊載具推進＋近戰揮爪／載具火砲光彈＋組合技能量累積（含自訂英雄必殺技）
+    // 批28：節流 500ms 檢查兩位英雄同時在場自動觸發雙英雄連攜技（含冷卻防無限連發）
+    this.dualComboCheckAccumMs += delta;
+    if (this.dualComboCheckAccumMs >= 500) {
+      this.dualComboCheckAccumMs = 0;
+      if (this.liveEnemies.length > 0 && this.comboSystem.isDualComboReady(this.simTimeMs)) {
+        let onFieldCount = 0;
+        let readyCount = 0;
+        for (let i = 0; i < this.liveDefenders.length; i += 1) {
+          const d = this.liveDefenders[i]!;
+          if (d.hp > 0 && d.sprite.active && !d.fusedHidden) {
+            onFieldCount += 1;
+            if (d.energy >= 60) readyCount += 1;
+          }
+        }
+        if (onFieldCount >= 2 && readyCount >= 2) {
+          this.executeDualHeroOnFieldCombo(false);
+        }
+      }
+    }
     for (const def of this.liveDefenders) {
       if (def.fusedHidden || def.hp <= 0 || !def.sprite.active) continue;
       if (def.freezeMs > 0) continue;
@@ -21351,9 +21505,18 @@ export class BaseScene extends Phaser.Scene {
       def.attackCooldownMs = Math.max(0, def.attackCooldownMs - delta * defSlowMult);
       if (def.customSpecialId !== undefined && def.customSpecialCooldownMs !== undefined) {
         def.customSpecialCooldownMs = Math.max(0, def.customSpecialCooldownMs - delta * defSlowMult);
+        def.skillCooldownMs = def.customSpecialCooldownMs;
         if (def.customSpecialCooldownMs <= 0 && this.liveEnemies.length > 0) {
           this.triggerCustomHeroSpecial(def, groundY);
           def.customSpecialCooldownMs = 4600;
+          def.skillCooldownMs = 4600;
+        }
+      } else if (def.skillCooldownMs !== undefined && def.skillMaxCooldownMs !== undefined) {
+        if (def.skillCooldownMs > 0) {
+          def.skillCooldownMs = Math.max(0, def.skillCooldownMs - delta * defSlowMult);
+        }
+        if (def.skillCooldownMs <= 0 && this.liveEnemies.length > 0) {
+          this.castHeroActiveSkill(def);
         }
       }
       if (def.energy < 100) {
@@ -23696,11 +23859,18 @@ export class BaseScene extends Phaser.Scene {
     const currentFunds = this.economySystem.state.funds;
 
     if (this.currentTool === 'move') {
+      const clickedRoom = this.roomSystem.getRoomAt(tile.tx, tile.ty);
+      if (clickedRoom && clickedRoom.status !== 'constructing') {
+        this.emitRoomInspectModal(clickedRoom.id);
+        audioSystem.playSfx('click');
+      }
       if (this.mapSystem.canWalkOn(tile.tx, tile.ty)) {
         this.moveUnitTo(tile);
-        audioSystem.playSfx('click');
-        this.lastMessage = `測試單位移動往 (${tile.tx}, ${tile.ty})。`;
-      } else {
+        if (!clickedRoom) {
+          audioSystem.playSfx('click');
+          this.lastMessage = `測試單位移動往 (${tile.tx}, ${tile.ty})。`;
+        }
+      } else if (!clickedRoom) {
         this.lastMessage = '測試單位只可以喺已挖掘空間內移動。';
       }
       this.emitHudState();
@@ -24375,7 +24545,9 @@ export class BaseScene extends Phaser.Scene {
             ty: hoverData.ty,
             geology: hoverData.geology,
             structure: hoverData.structure,
-            roomName: hoverRoom ? ALL_ROOMS[hoverRoom.type].name : null,
+            roomName: hoverRoom
+              ? `${ALL_ROOMS[hoverRoom.type].name} Lv.${clampRoomLevel(hoverRoom.level)}`
+              : null,
             roomStatus: hoverRoom ? this.describeRoomStatus(hoverRoom) : null,
             roomHp: hoverRoom ? `${hoverRoom.hp}/${hoverRoom.maxHp}` : null,
             trapName: hoverTrap ? TRAP_DEFS[hoverTrap.type].name : null,
@@ -24506,7 +24678,47 @@ export class BaseScene extends Phaser.Scene {
             this.liveHeroMech && !this.liveHeroMech.launching && this.liveHeroMech.sprite.active
           ),
         },
+        deployedHeroes: this.liveBattleActive
+          ? this.liveDefenders
+              .filter((d) => d.hp > 0 && d.sprite.active && !d.fusedHidden)
+              .slice(0, 6)
+              .map((d) => {
+                const maxCd = d.skillMaxCooldownMs ?? 9000;
+                const cd = Math.max(0, Math.round(d.skillCooldownMs ?? 0));
+                return {
+                  id: d.id,
+                  name: d.name,
+                  hp: Math.round(d.hp),
+                  maxHp: Math.round(d.maxHp),
+                  energyPct: Math.floor(d.energy),
+                  skillCooldownMs: cd,
+                  skillMaxCooldownMs: maxCd,
+                  skillReady: cd <= 0,
+                  skillName: d.skillName ?? '英雄必殺',
+                };
+              })
+          : [],
+        dualCombo: (() => {
+          const aliveDefs = this.liveBattleActive
+            ? this.liveDefenders.filter((d) => d.hp > 0 && d.sprite.active && !d.fusedHidden)
+            : [];
+          const cSnap = this.comboSystem.getSnapshot(this.simTimeMs);
+          const pairNames =
+            aliveDefs.length >= 2
+              ? `${aliveDefs[0]!.name.split('・')[0] ?? aliveDefs[0]!.name}×${aliveDefs[1]!.name.split('・')[0] ?? aliveDefs[1]!.name}`
+              : null;
+          return {
+            heroesOnField: aliveDefs.length,
+            ready: aliveDefs.length >= 2 && cSnap.dualComboReady,
+            cooldownMs: cSnap.dualComboCooldownMs,
+            maxCooldownMs: cSnap.dualComboMaxCooldownMs,
+            cooldownSec: Math.ceil(cSnap.dualComboCooldownMs / 1000),
+            pairNames,
+            totalTriggered: cSnap.dualComboCount,
+          };
+        })(),
       },
+      enemyStance: this.enemyStanceSystem.getSnapshot(this.simTimeMs),
       customHero: this.customHero ? { ...this.customHero } : null,
       achievements: {
         unlocked: { ...this.achievementState.unlocked },
@@ -25038,6 +25250,376 @@ export class BaseScene extends Phaser.Scene {
     s.foodShortage = false;
   }
 
+  /**
+   * 批28：敵人攻防節奏狀態機節流評估（反擊波 / 防守增援 + 冷卻）
+   */
+  private updateEnemyStance(deltaMs: number): void {
+    const squad = this.personnelSystem.getSquadMembers();
+    const aliveHeroes = squad.filter((u) => u.hp > 0);
+    let hpSum = 0;
+    let maxHpSum = 0;
+    for (let i = 0; i < aliveHeroes.length; i += 1) {
+      hpSum += aliveHeroes[i]!.hp;
+      maxHpSum += Math.max(1, aliveHeroes[i]!.maxHp);
+    }
+    const heroAvgHpRatio = maxHpSum > 0 ? hpSum / maxHpSum : 0;
+    const aliveGiants = this.giantWeaponSystem.getAliveUnits().filter((g) => g.hp > 0).length;
+    const readiness = this.evaluateCounterattackReadiness('counterattack');
+    const enemyBaseHpRatio =
+      this.enemyAISystem.state.enemyBaseMaxHp > 0
+        ? this.enemyAISystem.state.enemyBaseHp / this.enemyAISystem.state.enemyBaseMaxHp
+        : 1;
+    const allEnemyFac = this.enemyAISystem.getAllCrossSectionFacilities();
+    const intactEnemyFac = this.enemyAISystem.getCounterattackFacilities().length;
+    const personnelSummary = this.personnelSystem.getSummary(this.roomSystem.rooms);
+    const hasOperationalSecurity = this.roomSystem.rooms.some(
+      (r) => r.type === 'security' && r.status === 'operational'
+    );
+    let activeTrapCount = 0;
+    for (let i = 0; i < this.roomSystem.traps.length; i += 1) {
+      if ((this.roomSystem.traps[i]!.charges ?? 1) > 0) activeTrapCount += 1;
+    }
+
+    const res = this.enemyStanceSystem.tick({
+      simTimeMs: this.simTimeMs,
+      deltaMs,
+      inBattle: this.inBattle || this.liveBattleActive || this.pendingDeployWave !== null,
+      aliveHeroCount: aliveHeroes.length,
+      heroAvgHpRatio,
+      aliveGiantCount: aliveGiants,
+      counterattackReadinessPct: readiness.readinessPct,
+      enemyBaseHpRatio,
+      enemyIntactFacilities: intactEnemyFac,
+      enemyTotalFacilities: allEnemyFac.length,
+      playerTurretPower: this.facilitySystem.getTotalTurretPower(),
+      playerSecurityAssigned: personnelSummary.securityAssigned,
+      playerActiveTrapCount: activeTrapCount,
+      hasOperationalSecurity,
+    });
+
+    if (res.evaluated) {
+      this.applyEnemyStanceTickResult(res, false);
+    }
+  }
+
+  private applyEnemyStanceTickResult(
+    res: ReturnType<EnemyStanceSystem['tick']>,
+    fromDev: boolean
+  ): void {
+    if (res.notification) {
+      this.lastMessage = res.notification;
+      if (res.stanceChanged || res.triggerCounterattackWave || res.triggerDefensiveReinforce) {
+        this.game.events.emit('cutscene:show', {
+          header:
+            res.stance === 'counterattack'
+              ? '⚔ 敵方態勢：反擊波警戒'
+              : '🛡 敵方態勢：防守增援',
+          lines: [res.notification],
+          durationMs: 2600,
+        });
+      }
+    }
+
+    if (res.triggerCounterattackWave) {
+      if (
+        !this.inBattle &&
+        !this.liveBattleActive &&
+        this.pendingDeployWave === null &&
+        !this.economySystem.state.bankrupt
+      ) {
+        if (this.scene.isActive('UIScene')) {
+          this.startPreInvasionWarning(fromDev);
+        } else {
+          this.launchPendingInvasionWave();
+        }
+      }
+    } else if (res.triggerDefensiveReinforce) {
+      // 防守增援：補充敵方基地防線血量與軍費，唔出反擊波
+      const mirror = this.enemyAISystem.ensureMirrorBase();
+      const cap = mirror.warFundsCap ?? 2600;
+      mirror.warFunds = Math.min(cap, Math.round((mirror.warFunds ?? 0) + 220));
+      this.enemyAISystem.state.enemyBaseHp = Math.min(
+        this.enemyAISystem.state.enemyBaseMaxHp,
+        this.enemyAISystem.state.enemyBaseHp + 6
+      );
+    }
+  }
+
+  /**
+   * 批28：英雄主動技能發動（帶冷卻並同步頭像冷卻遮罩／秒數）
+   */
+  private castHeroActiveSkill(def: BaseScene['liveDefenders'][number]): boolean {
+    if (!this.liveBattleActive || def.hp <= 0 || !def.sprite.active || def.fusedHidden) {
+      return false;
+    }
+    const maxCd = def.skillMaxCooldownMs ?? 9000;
+    if ((def.skillCooldownMs ?? 0) > 0) return false;
+
+    const target = this.liveEnemies.find((e) => e.hp > 0 && e.sprite.active);
+    if (!target) return false;
+
+    def.skillCooldownMs = maxCd;
+    if (def.customSpecialCooldownMs !== undefined) {
+      def.customSpecialCooldownMs = maxCd;
+    }
+    def.energy = Math.min(100, def.energy + 18);
+
+    const groundY = this.getSurfaceGroundY();
+    const hitY = target.isEnemyFacility
+      ? target.sprite.y - 24
+      : target.flying
+        ? target.sprite.y - 24
+        : groundY - (target.isGiant ? 64 : 26);
+
+    const skillDmg = Math.max(22, Math.round(def.atk * 1.65));
+    const dealt = this.applyHeroTechHitToEnemy(
+      target,
+      skillDmg,
+      false,
+      null,
+      def.weaknessTypes,
+      true
+    );
+    if (def.heroActionSpec) {
+      this.playGiantActionAnim(def.sprite, def.heroActionSpec.anims.special, 'high');
+    }
+    this.spawnDamageNumber(target.sprite.x, hitY - 18, dealt, 'crit');
+    this.spawnStatusPopup(
+      def.sprite.x,
+      def.sprite.y - 44,
+      `⚡ ${def.skillName ?? '英雄必殺'}!`,
+      PALETTE.CYBER_CYAN
+    );
+    this.battleParticlePool.spawnSpecialBurst(
+      target.sprite.x,
+      hitY,
+      PALETTE_HEX.CYBER_CYAN,
+      PALETTE_HEX.GOLD_BRIGHT,
+      target.isGiant
+    );
+    audioSystem.playSfx('special');
+    return true;
+  }
+
+  private readonly onHeroCastSkill = (heroId: string): void => {
+    const def = this.liveDefenders.find(
+      (d) => d.id === heroId && d.hp > 0 && d.sprite.active && !d.fusedHidden
+    );
+    if (!def) return;
+    if (this.castHeroActiveSkill(def)) {
+      this.lastMessage = `⚡ 【${def.name}】發動主動技能【${def.skillName ?? '英雄必殺'}】（冷卻 ${Math.ceil((def.skillMaxCooldownMs ?? 9000) / 1000)}s）！`;
+      this.emitHudState();
+    }
+  };
+
+  /**
+   * 批28：兩位英雄同時在場觸發連攜技（演出 Cut-in + 雙人能量交會特效 + 範圍傷害 + 冷卻）
+   */
+  private executeDualHeroOnFieldCombo(bypassCooldown: boolean): ReturnType<ComboSystem['triggerDualHeroCombo']> {
+    if (!this.liveBattleActive) return null;
+    const aliveDefs = this.liveDefenders.filter(
+      (d) => d.hp > 0 && d.sprite.active && !d.fusedHidden
+    );
+    if (aliveDefs.length < 2) return null;
+
+    // 優先揀構成羈絆配對嘅兩位英雄，否則揀頭兩位在場英雄
+    let heroA = aliveDefs[0]!;
+    let heroB = aliveDefs[1]!;
+    let isPartner = false;
+    for (let i = 0; i < aliveDefs.length; i += 1) {
+      for (let j = i + 1; j < aliveDefs.length; j += 1) {
+        if (this.areHeroesPairComboPartners(aliveDefs[i]!.id, aliveDefs[j]!.id)) {
+          heroA = aliveDefs[i]!;
+          heroB = aliveDefs[j]!;
+          isPartner = true;
+          break;
+        }
+      }
+      if (isPartner) break;
+    }
+
+    const evt = this.comboSystem.triggerDualHeroCombo({
+      heroAId: heroA.id,
+      heroAName: heroA.name,
+      heroAAtk: heroA.atk,
+      heroBId: heroB.id,
+      heroBName: heroB.name,
+      heroBAtk: heroB.atk,
+      nowMs: this.simTimeMs,
+      isPairComboPartner: isPartner,
+      bypassCooldown,
+    });
+    if (!evt) return null;
+
+    const groundY = this.getSurfaceGroundY();
+    const primaryTarget = this.liveEnemies.find((e) => e.hp > 0 && e.sprite.active);
+    const impactX = primaryTarget
+      ? primaryTarget.sprite.x
+      : Math.max(heroA.sprite.x, heroB.sprite.x) + 170;
+    const impactY = primaryTarget
+      ? primaryTarget.flying
+        ? primaryTarget.sprite.y - 26
+        : groundY - (primaryTarget.isGiant ? 66 : 26)
+      : groundY - 34;
+
+    // 1. 雙人特寫 Cut-in 演出
+    this.game.events.emit('combo:cutin', {
+      title: evt.bannerTitle,
+      subtitle: evt.subtitle,
+      kind: 'pair_combo',
+      leftUnitId: heroA.id,
+      rightUnitId: heroB.id,
+      colors: isPartner
+        ? [PALETTE_HEX.GOLD_BRIGHT, PALETTE_HEX.CYBER_CYAN]
+        : [PALETTE_HEX.CYBER_CYAN, PALETTE_HEX.AMBER_ORANGE],
+    } satisfies ComboCutinPayload);
+
+    // 2. 雙人能量光束交會＋衝擊波特效
+    const g = this.comboFxGraphics;
+    g.clear();
+    const ax = heroA.sprite.x;
+    const ay = heroA.sprite.y - 28;
+    const bx = heroB.sprite.x;
+    const by = heroB.sprite.y - 28;
+    g.lineStyle(10, PALETTE_HEX.GOLD_BRIGHT, 0.55);
+    g.lineBetween(ax, ay, impactX, impactY);
+    g.lineStyle(10, PALETTE_HEX.CYBER_CYAN, 0.55);
+    g.lineBetween(bx, by, impactX, impactY);
+    g.lineStyle(3, PALETTE_HEX.PURE_WHITE, 0.96);
+    g.lineBetween(ax, ay, impactX, impactY);
+    g.lineBetween(bx, by, impactX, impactY);
+    g.lineStyle(4, PALETTE_HEX.GOLD_BRIGHT, 0.95);
+    g.strokeCircle(impactX, impactY, 46);
+    this.time.delayedCall(380, () => {
+      if (this.scene.isActive()) g.clear();
+    });
+
+    if (heroA.heroActionSpec) {
+      this.playGiantActionAnim(heroA.sprite, heroA.heroActionSpec.anims.special, 'high');
+    }
+    if (heroB.heroActionSpec) {
+      this.playGiantActionAnim(heroB.sprite, heroB.heroActionSpec.anims.special, 'high');
+    }
+    this.battleParticlePool.spawnSpecialBurst(
+      impactX,
+      impactY,
+      PALETTE_HEX.GOLD_BRIGHT,
+      PALETTE_HEX.CYBER_CYAN,
+      true
+    );
+    audioSystem.playSfx('special');
+    audioSystem.playSfx('laser');
+    if (this.visualEffectsEnabled && isScreenShakeEnabled()) {
+      this.cameras.main.shake(220, 0.008);
+    }
+
+    // 3. 範圍傷害結算
+    let hitCount = 0;
+    for (let i = 0; i < this.liveEnemies.length; i += 1) {
+      const e = this.liveEnemies[i]!;
+      if (!e.sprite.active || e.hp <= 0) continue;
+      if (Math.abs(e.sprite.x - impactX) <= evt.aoeRadiusPx) {
+        const dealt = this.applyHeroTechHitToEnemy(e, evt.bonusDamage, false, null, undefined, true);
+        hitCount += 1;
+        const ey = e.flying ? e.sprite.y - 24 : groundY - (e.isGiant ? 64 : 24);
+        this.spawnDamageNumber(e.sprite.x, ey - 20, dealt, 'crit');
+        this.spawnSurfaceExplosion(e.sprite.x, ey, e.isGiant || i === 0);
+      }
+    }
+
+    this.spawnStatusPopup(impactX, impactY - 46, `★ ${evt.bannerTitle}`, PALETTE.GOLD_BRIGHT);
+    this.lastMessage = `🔥 ${evt.bannerTitle} ${evt.subtitle}（命中 ${hitCount} 敵，冷卻 ${Math.ceil(evt.cooldownMs / 1000)}s）`;
+    return evt;
+  }
+
+  private readonly onTriggerDualHeroCombo = (): void => {
+    const evt = this.executeDualHeroOnFieldCombo(false);
+    if (!evt) {
+      const cdSec = Math.ceil(this.comboSystem.getDualComboCooldownRemainingMs(this.simTimeMs) / 1000);
+      this.lastMessage =
+        cdSec > 0
+          ? `雙英雄連攜技冷卻中（尚餘 ${cdSec} 秒）！`
+          : '需要至少 2 位英雄同時在場先可以發動連攜技！';
+      audioSystem.playSfx('alert');
+    }
+    this.emitHudState();
+  };
+
+  /**
+   * 批28：設施升級樹檢查與彈窗發送（Lv.1 → Lv.2 → Lv.3，需工程師在場＋資金）
+   */
+  private emitRoomInspectModal(roomId: number): void {
+    const room = this.roomSystem.getRoomById(roomId);
+    if (!room) return;
+    this.roomSystem.normalizeRoom(room);
+    this.inspectedRoomId = room.id;
+    const preview = getRoomUpgradePreview(room.type, room.level);
+    const engineerCount = this.staffHiringSystem.counts.engineer ?? 0;
+    const hasEngineer = engineerCount > 0;
+    const currentFunds = this.economySystem.state.funds;
+    let blockReason: string | null = null;
+    if (preview.nextLevel === null || preview.upgradeCost === null) {
+      blockReason = `已達最高等級 Lv.${MAX_ROOM_LEVEL}`;
+    } else if (room.status === 'constructing') {
+      blockReason = '設施仍在建造中';
+    } else if (!hasEngineer) {
+      blockReason = '缺少工程師在場（請到「管理→聘用」聘用工程師）';
+    } else if (currentFunds < preview.upgradeCost) {
+      blockReason = `資金不足（需 ${preview.upgradeCost.toLocaleString()} 萬）`;
+    }
+
+    const payload: RoomUpgradeModalPayload = {
+      roomId: room.id,
+      roomType: room.type,
+      roomName: preview.roomName,
+      tx: room.tx,
+      ty: room.ty,
+      status: this.describeRoomStatus(room),
+      hp: room.hp,
+      maxHp: room.maxHp,
+      preview,
+      currentFunds,
+      engineerCount,
+      hasEngineer,
+      canUpgrade: blockReason === null,
+      blockReason,
+    };
+    this.game.events.emit('room:inspect', payload);
+  }
+
+  private readonly onUpgradeRoom = (roomId: number): void => {
+    const hasEngineer = (this.staffHiringSystem.counts.engineer ?? 0) > 0;
+    const res = this.roomSystem.upgradeRoomById(
+      roomId,
+      this.economySystem.state.funds,
+      hasEngineer,
+      false
+    );
+    if (res.ok && res.affectedRoom) {
+      if (res.fundsDelta) {
+        this.economySystem.addFunds(res.fundsDelta);
+        this.applyHeroTechCostRebate(res.fundsDelta);
+      }
+      this.spawnPixelBurst(res.affectedRoom.tx, res.affectedRoom.ty, 'fx-gold', 8);
+      audioSystem.playSfx('victory');
+      this.economySystem.state.dailyMaintenance =
+        this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
+      this.rebuildRoomVisuals();
+      this.emitRoomInspectModal(res.affectedRoom.id);
+    } else {
+      audioSystem.playSfx('alert');
+      if (this.inspectedRoomId === roomId) {
+        this.emitRoomInspectModal(roomId);
+      }
+    }
+    this.lastMessage = res.message;
+    this.emitHudState();
+  };
+
+  private readonly onRoomInspectClose = (): void => {
+    this.inspectedRoomId = null;
+  };
+
   private installDevModeIfEnabled(): void {
     if (!isDevModeEnabled()) return;
     this.devModeActive = true;
@@ -25068,7 +25650,12 @@ export class BaseScene extends Phaser.Scene {
         tx: r.tx,
         ty: r.ty,
         status: r.status,
+        level: clampRoomLevel(r.level),
+        hp: r.hp,
+        maxHp: r.maxHp,
       })),
+      enemyStance: this.enemyStanceSystem.getSnapshot(this.simTimeMs),
+      heroCombo: this.comboSystem.getSnapshot(this.simTimeMs),
       suddenEvents: this.suddenEventSystem.getTelemetry(),
     });
     const hook: DevModeHook = {
@@ -25136,6 +25723,79 @@ export class BaseScene extends Phaser.Scene {
         if (!active) return { ok: false, reason: '目前沒有開啟中嘅突發事件彈窗' };
         this.onSuddenEventAction({ uid: active.uid, actionId: 'dismiss' });
         return { ok: true, dismissedUid: active.uid, ...devState() };
+      },
+      forceEnemyStance: (state: EnemyStance): Record<string, unknown> => {
+        if (state !== 'counterattack' && state !== 'defensive') {
+          return { ok: false, reason: `未知態勢 ${String(state)}（支援 counterattack / defensive）` };
+        }
+        const res = this.enemyStanceSystem.forceStance(state, this.simTimeMs, {
+          triggerImmediately: true,
+        });
+        this.applyEnemyStanceTickResult(res, true);
+        this.emitHudState();
+        return { ok: true, result: res, ...devState() };
+      },
+      triggerCombo: (): Record<string, unknown> => {
+        // 若尚未在戰鬥中，先以現有小隊或 QA 單位確保場上有兩位英雄與敵人
+        if (!this.liveBattleActive && this.qaHookRef) {
+          this.qaHookRef.forceBattleBypassGates();
+        }
+        const aliveDefs = this.liveDefenders.filter(
+          (d) => d.hp > 0 && d.sprite.active && !d.fusedHidden
+        );
+        if (aliveDefs.length < 2 && this.qaHookRef) {
+          // 英雄 id 全名 hero_h01/hero_h03（羈絆配對），短 id 招募唔到
+          this.qaHookRef.spawnQaUnit('hero_h01', 'player');
+          this.qaHookRef.spawnQaUnit('hero_h03', 'player');
+        }
+        if (this.liveEnemies.length === 0 && this.qaHookRef) {
+          this.qaHookRef.spawnQaUnit('m01', 'enemy');
+        }
+        const evt = this.executeDualHeroOnFieldCombo(true);
+        this.emitHudState();
+        return { ok: Boolean(evt), event: evt, ...devState() };
+      },
+      upgradeRoomFree: (roomId: number | string): Record<string, unknown> => {
+        let target: RoomInstance | null = null;
+        if (typeof roomId === 'number') {
+          target = this.roomSystem.getRoomById(roomId);
+        } else {
+          const asNum = Number(roomId);
+          if (Number.isInteger(asNum) && asNum > 0) {
+            target = this.roomSystem.getRoomById(asNum);
+          }
+          if (!target) {
+            target =
+              this.roomSystem.rooms.find(
+                (r) => r.type === roomId && clampRoomLevel(r.level) < MAX_ROOM_LEVEL
+              ) ??
+              this.roomSystem.rooms.find((r) => r.type === roomId) ??
+              null;
+          }
+        }
+        if (!target) {
+          return { ok: false, reason: `找不到房間 ${String(roomId)}`, ...devState() };
+        }
+        if (target.status === 'constructing' && target.remainingBuildHours > 0) {
+          this.roomSystem.advanceBuildQueue(target.remainingBuildHours, this.mapSystem);
+        }
+        const res = this.roomSystem.upgradeRoom(target, this.economySystem.state.funds, true, true);
+        if (res.ok) {
+          this.spawnPixelBurst(target.tx, target.ty, 'fx-gold', 8);
+          audioSystem.playSfx('victory');
+          this.rebuildRoomVisuals();
+          this.emitRoomInspectModal(target.id);
+        }
+        this.lastMessage = res.message;
+        this.emitHudState();
+        return {
+          ok: res.ok,
+          message: res.message,
+          roomId: target.id,
+          roomType: target.type,
+          level: clampRoomLevel(target.level),
+          ...devState(),
+        };
       },
     };
     window.__SECRET_BASE_DEV__ = hook;
