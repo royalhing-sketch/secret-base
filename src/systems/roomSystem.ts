@@ -1,11 +1,15 @@
 import {
   ALL_ROOMS,
+  clampRoomLevel,
   clampTrapLevel,
+  getRoomLevelSpec,
+  getRoomUpgradeCost,
   getTrapDamage,
   getTrapMaxCharges,
   getTrapRearmCost,
   getTrapTriggerChance,
   getTrapUpgradeCost,
+  MAX_ROOM_LEVEL,
   MAX_TRAP_LEVEL,
   RoomDefinition,
   RoomId,
@@ -34,6 +38,8 @@ export interface RoomInstance {
   powered: boolean;
   status: RoomStatus;
   workActive: boolean;
+  /** 批28：設施升級等級（1–3，additive optional 兼容舊存檔） */
+  level?: 1 | 2 | 3;
 }
 
 export interface TrapInstance {
@@ -102,6 +108,26 @@ export class RoomSystem {
     return null;
   }
 
+  public getRoomById(roomId: number): RoomInstance | null {
+    for (let i = 0; i < this.rooms.length; i += 1) {
+      const r = this.rooms[i]!;
+      if (r.id === roomId) return r;
+    }
+    return null;
+  }
+
+  public normalizeRoom(room: RoomInstance): RoomInstance {
+    const lv = clampRoomLevel(room.level);
+    room.level = lv;
+    const spec = getRoomLevelSpec(room.type, lv);
+    const expectedMaxHp = Math.round(100 * spec.maxHpMult);
+    if (room.maxHp < expectedMaxHp) {
+      room.maxHp = expectedMaxHp;
+    }
+    room.hp = Math.max(0, Math.min(room.maxHp, room.hp));
+    return room;
+  }
+
   public getTrapAt(tx: number, ty: number): TrapInstance | null {
     for (let i = 0; i < this.traps.length; i += 1) {
       const t = this.traps[i]!;
@@ -140,7 +166,7 @@ export class RoomSystem {
     this.traps.splice(0, this.traps.length, ...traps);
     let maxRoomId = 0;
     for (let i = 0; i < this.rooms.length; i += 1) {
-      const r = this.rooms[i]!;
+      const r = this.normalizeRoom(this.rooms[i]!);
       if (r.status === 'faulty') {
         r.status = 'operational';
       }
@@ -237,6 +263,7 @@ export class RoomSystem {
       powered: false,
       status: instant ? 'operational' : 'constructing',
       workActive: false,
+      level: 1,
     };
     this.nextRoomId += 1;
     this.rooms.push(room);
@@ -515,6 +542,82 @@ export class RoomSystem {
       return { ok: false, message: '找不到指定陷阱。' };
     }
     return this.upgradeTrap(trap, currentFunds);
+  }
+
+  /**
+   * 批28：升級地下設施（Lv.1 → Lv.2 → Lv.3），需工程師在場與升級資金；升級後即時提升耐久與對應產出／容量效果
+   */
+  public upgradeRoom(
+    room: RoomInstance,
+    currentFunds: number,
+    hasEngineerPresent: boolean,
+    free = false
+  ): RoomActionResult {
+    this.normalizeRoom(room);
+    const def = ALL_ROOMS[room.type];
+    const currentLv = clampRoomLevel(room.level);
+    if (room.status === 'constructing') {
+      return {
+        ok: false,
+        message: `【${def.name}】仍在建造中，完工後才可升級。`,
+      };
+    }
+    if (currentLv >= MAX_ROOM_LEVEL) {
+      return {
+        ok: false,
+        message: `【${def.name}】已達最高等級 Lv.${MAX_ROOM_LEVEL}！`,
+      };
+    }
+    const cost = getRoomUpgradeCost(room.type, currentLv);
+    if (cost === null) {
+      return {
+        ok: false,
+        message: `【${def.name}】已達最高等級 Lv.${MAX_ROOM_LEVEL}！`,
+      };
+    }
+    if (!free && !hasEngineerPresent) {
+      return {
+        ok: false,
+        message: `升級【${def.name}】需要至少 1 名【工程師】在場！請先到「管理→聘用」聘用工程師。`,
+      };
+    }
+    if (!free && currentFunds < cost) {
+      return {
+        ok: false,
+        message: `資金不足：升級【${def.name}】至 Lv.${currentLv + 1} 需要 ${cost.toLocaleString()} 萬元。`,
+      };
+    }
+
+    const nextLv = (currentLv + 1) as 2 | 3;
+    const prevSpec = getRoomLevelSpec(room.type, currentLv);
+    const nextSpec = getRoomLevelSpec(room.type, nextLv);
+    const prevMaxHp = room.maxHp;
+    const nextMaxHp = Math.round(100 * nextSpec.maxHpMult);
+
+    room.level = nextLv;
+    room.maxHp = nextMaxHp;
+    room.hp = Math.min(nextMaxHp, room.hp + Math.max(0, nextMaxHp - prevMaxHp));
+
+    const costNote = free ? '免費測試升級' : `-${cost.toLocaleString()} 萬元`;
+    return {
+      ok: true,
+      message: `⬆ 【${def.name}】升級至 Lv.${nextLv}！（${prevSpec.primaryLabel} ${prevSpec.primaryValue}${prevSpec.primaryUnit} → ${nextSpec.primaryValue}${nextSpec.primaryUnit}，${costNote}）`,
+      fundsDelta: free ? 0 : -cost,
+      affectedRoom: room,
+    };
+  }
+
+  public upgradeRoomById(
+    roomId: number,
+    currentFunds: number,
+    hasEngineerPresent: boolean,
+    free = false
+  ): RoomActionResult {
+    const room = this.getRoomById(roomId);
+    if (!room) {
+      return { ok: false, message: `找不到房間 #${roomId}。` };
+    }
+    return this.upgradeRoom(room, currentFunds, hasEngineerPresent, free);
   }
 
   public advanceBuildQueue(deltaGameHours: number, map: MapSystem): RoomInstance[] {

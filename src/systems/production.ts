@@ -1,4 +1,5 @@
 import { AMMO_RECIPES, GOODS_CATALOG, GoodsDefinition } from '../data/goods';
+import { getRoomLevelSpec } from '../data/rooms';
 import type { RoomInstance } from './roomSystem';
 
 /**
@@ -22,10 +23,26 @@ export class ProductionSystem {
   public queue: ProductionTask[] = [];
 
   public getEffectiveHours(baseHours: number, rooms: RoomInstance[]): number {
-    const auxCount = rooms.filter(
-      (r) => r.type === 'aux_power' && r.status !== 'constructing'
-    ).length;
-    return Math.max(1, baseHours - auxCount * 2);
+    let savedHours = 0;
+    for (let i = 0; i < rooms.length; i += 1) {
+      const r = rooms[i]!;
+      if (r.type === 'aux_power' && r.status !== 'constructing') {
+        savedHours += getRoomLevelSpec('aux_power', r.level).secondaryValue;
+      }
+    }
+    return Math.max(1, baseHours - savedHours);
+  }
+
+  public getFactoryOutputMultiplier(rooms: RoomInstance[]): number {
+    let bestPct = 100;
+    for (let i = 0; i < rooms.length; i += 1) {
+      const r = rooms[i]!;
+      if (r.type === 'factory' && r.status === 'operational') {
+        const pct = getRoomLevelSpec('factory', r.level).secondaryValue;
+        if (pct > bestPct) bestPct = pct;
+      }
+    }
+    return bestPct / 100;
   }
 
   public enqueueItem(
@@ -52,21 +69,24 @@ export class ProductionSystem {
 
     const effectiveHours = this.getEffectiveHours(def.productionHours, rooms);
     const saved = def.productionHours - effectiveHours;
+    const outputMult = this.getFactoryOutputMultiplier(rooms);
+    const scaledOutput = Math.max(def.batchOutput, Math.round(def.batchOutput * outputMult));
     this.queue.push({
       id: `pq_${Date.now()}_${def.id}`,
       goodsId: def.id,
       name: def.name,
       category: def.category,
-      batchOutput: def.batchOutput,
+      batchOutput: scaledOutput,
       remainingHours: effectiveHours,
       totalHours: effectiveHours,
       paused: false,
     });
 
     const auxNote = saved > 0 ? `（輔助動力室減時 -${saved}h）` : '';
+    const outNote = scaledOutput > def.batchOutput ? `・升級產量 ${scaledOutput}` : '';
     return {
       ok: true,
-      message: `工場排程生產【${def.name}】（-${def.productionCost} 萬，需時 ${effectiveHours}h${auxNote}）。`,
+      message: `工場排程生產【${def.name}】（-${def.productionCost} 萬，需時 ${effectiveHours}h${auxNote}${outNote}）。`,
       fundsDelta: -def.productionCost,
     };
   }
