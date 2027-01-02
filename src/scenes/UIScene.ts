@@ -80,6 +80,7 @@ import {
   SQUAD_COMBOS,
 } from '../data/units';
 import {
+  getGiantActionAnimSpec,
   getGiantMonsterSheetFrame,
   getGiantMonsterVariantVisual,
   getGiantRobotSheetFrame,
@@ -816,14 +817,19 @@ export class UIScene extends Phaser.Scene {
   private achievementToast!: Phaser.GameObjects.Container;
   private achievementToastTitle!: Phaser.GameObjects.Text;
   private achievementToastDesc!: Phaser.GameObjects.Text;
-  private achievementToastQueue: Array<{ title: string; description: string }> = [];
-  private achievementToastActive = false;
+  private topBannerQueue: Array<
+    | { kind: 'waveWarning'; payload: WaveWarningPayload }
+    | { kind: 'achievement'; title: string; description: string }
+  > = [];
+  private activeTopBanner: 'waveWarning' | 'achievement' | null = null;
 
   // 手機橫屏建議提示與抽屜觸控捲動
   private landscapePromptOverlay!: Phaser.GameObjects.Container;
   private portraitPromptDismissed = false;
   private drawerTouchScrollPointerId: number | null = null;
+  private drawerTouchScrollStartY = 0;
   private drawerTouchScrollLastY = 0;
+  private drawerTouchScrollMoved = false;
 
   // 拍照模式（Photo Mode）
   private photoModeBar!: Phaser.GameObjects.Container;
@@ -1121,12 +1127,40 @@ export class UIScene extends Phaser.Scene {
     const onBossIntro = (payload: BossIntroPayload): void => {
       this.playBossIntroSequence(payload);
     };
+    const onQaClearOverlays = (): void => {
+      this.topBannerQueue = [];
+      this.dismissActiveTopBanners();
+      if (this.invasionAlarmBanner) {
+        this.tweens.killTweensOf(this.invasionAlarmBanner);
+        this.invasionAlarmBanner.setVisible(false);
+      }
+      if (this.specialBanner) {
+        this.tweens.killTweensOf(this.specialBanner);
+        this.specialBanner.setVisible(false);
+      }
+      if (this.comboCutinOverlay) {
+        this.tweens.killTweensOf(this.comboCutinOverlay);
+        this.comboCutinOverlay.setVisible(false);
+      }
+      if (this.stingerContainer) {
+        this.tweens.killTweensOf(this.stingerContainer);
+        this.stingerContainer.setVisible(false);
+      }
+      if (this.drawerOpen) {
+        this.drawerOpen = false;
+        this.rightPanel.setVisible(false);
+        this.syncDialogueDrawerAvoidance();
+        this.syncTopDrawerButtons();
+      }
+      this.portraitDialogueOverlay?.skipAll();
+    };
     this.game.events.on('transition:chapter', onChapterTransition);
     this.game.events.on('transition:waveWarning', onWaveWarning);
     this.game.events.on('transition:stinger', onStinger);
     this.game.events.on('boss:phaseChange', onBossPhaseChange);
     this.game.events.on('boss:telegraph', onBossTelegraph);
     this.game.events.on('boss:intro', onBossIntro);
+    this.game.events.on('qa:clearOverlays', onQaClearOverlays);
 
     const isStoryInputFocused = (): boolean => {
       const el = document.activeElement;
@@ -1246,6 +1280,7 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('boss:phaseChange', onBossPhaseChange);
       this.game.events.off('boss:telegraph', onBossTelegraph);
       this.game.events.off('boss:intro', onBossIntro);
+      this.game.events.off('qa:clearOverlays', onQaClearOverlays);
       this.input.keyboard?.off('keydown-ONE', onKeyOne);
       this.input.keyboard?.off('keydown-TWO', onKeyTwo);
       this.input.keyboard?.off('keydown-THREE', onKeyThree);
@@ -1684,7 +1719,33 @@ export class UIScene extends Phaser.Scene {
         this.renderDrawerState(this.lastHudPayload);
       }
     }
+    this.syncDialogueDrawerAvoidance();
     this.syncTopDrawerButtons();
+  }
+
+  /**
+   * 抽屜開啟時令底部通訊對話框避讓右側抽屜區域（寬螢幕左移不重疊、窄螢幕暫降對話層級至抽屜下方，
+   * 兩者皆保持低於結算／設定等模態面板 10000+，避免對話框遮擋下半截工具並吸收點擊）。
+   */
+  private syncDialogueDrawerAvoidance(): void {
+    if (!this.portraitDialogueOverlay || !this.rightPanel) return;
+    const w = this.scale.width;
+    if (this.drawerOpen && this.rightPanel.visible) {
+      if (w >= 480) {
+        const reservedRight = Math.max(0, w - this.rightPanel.x + 12);
+        this.rightPanel.setDepth(0);
+        this.portraitDialogueOverlay.setDepth();
+        this.portraitDialogueOverlay.setRightReservedPx(reservedRight);
+      } else {
+        this.portraitDialogueOverlay.setRightReservedPx(0);
+        this.rightPanel.setDepth(9900);
+        this.portraitDialogueOverlay.setDepth(9890);
+      }
+    } else {
+      this.rightPanel.setDepth(0);
+      this.portraitDialogueOverlay.setRightReservedPx(0);
+      this.portraitDialogueOverlay.setDepth();
+    }
   }
 
   private setTextIfChanged(txt: Phaser.GameObjects.Text | undefined, next: string): void {
@@ -2818,6 +2879,7 @@ export class UIScene extends Phaser.Scene {
       this.drawerOpen = false;
       this.rightPanel.setVisible(false);
       this.registry.set('pointerOverUI', false);
+      this.syncDialogueDrawerAvoidance();
       this.syncTopDrawerButtons();
     });
     const closeDrawerTxt = this.add.text(panelW - 30, 32, '✕', {
@@ -2869,7 +2931,9 @@ export class UIScene extends Phaser.Scene {
       const rh = DRAWER_VIEW_H * sy;
       if (pointer.x >= rx && pointer.x <= rx + rw && pointer.y >= ry && pointer.y <= ry + rh) {
         this.drawerTouchScrollPointerId = pointer.id;
+        this.drawerTouchScrollStartY = pointer.y;
         this.drawerTouchScrollLastY = pointer.y;
+        this.drawerTouchScrollMoved = false;
       }
     });
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
@@ -2877,6 +2941,9 @@ export class UIScene extends Phaser.Scene {
       if (!this.drawerOpen || !this.rightPanel.visible) {
         this.drawerTouchScrollPointerId = null;
         return;
+      }
+      if (!this.drawerTouchScrollMoved && Math.abs(pointer.y - this.drawerTouchScrollStartY) >= 8) {
+        this.drawerTouchScrollMoved = true;
       }
       const dy = this.drawerTouchScrollLastY - pointer.y;
       if (Math.abs(dy) >= 2) {
@@ -2966,6 +3033,27 @@ export class UIScene extends Phaser.Scene {
         g.fillStyle(PALETTE_HEX.GOLD_BRIGHT, 0.85);
         g.fillRect(trackX, thumbY, 4, thumbH);
       }
+    }
+  }
+
+  private isPointerInDrawerViewport(pointer: Phaser.Input.Pointer): boolean {
+    if (!this.drawerOpen || !this.rightPanel || !this.rightPanel.visible) return false;
+    const sx = this.rightPanel.scaleX || 1;
+    const sy = this.rightPanel.scaleY || 1;
+    const rx = this.rightPanel.x;
+    const ry = this.rightPanel.y + DRAWER_VIEW_Y * sy;
+    const rw = DRAWER_W * sx;
+    const rh = DRAWER_VIEW_H * sy;
+    return pointer.x >= rx && pointer.x <= rx + rw && pointer.y >= ry && pointer.y <= ry + rh;
+  }
+
+  private selectBuildDrawerTool(tool: BaseToolMode): void {
+    this.game.events.emit('tool:select', tool);
+    if (this.narrowMode) {
+      this.drawerOpen = false;
+      this.rightPanel.setVisible(false);
+      this.syncDialogueDrawerAvoidance();
+      this.syncTopDrawerButtons();
     }
   }
 
@@ -3070,13 +3158,16 @@ export class UIScene extends Phaser.Scene {
       rect.setOrigin(0, 0);
       rect.setInteractive({ useHandCursor: true });
       this.bindUiHover(rect);
-      rect.on('pointerdown', () => {
-        this.game.events.emit('tool:select', btn.tool);
-        if (this.narrowMode) {
-          this.drawerOpen = false;
-          this.rightPanel.setVisible(false);
-          this.syncTopDrawerButtons();
+      rect.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (!this.isPointerInDrawerViewport(pointer)) return;
+        if (!pointer.wasTouch) {
+          this.selectBuildDrawerTool(btn.tool);
         }
+      });
+      rect.on('pointerup', (pointer: Phaser.Input.Pointer) => {
+        if (!pointer.wasTouch || this.drawerTouchScrollMoved) return;
+        if (!this.isPointerInDrawerViewport(pointer)) return;
+        this.selectBuildDrawerTool(btn.tool);
       });
       const txt = this.add.text(24, y + 21, btn.label, {
         fontFamily: UI_FONT_FAMILY,
@@ -6538,7 +6629,18 @@ export class UIScene extends Phaser.Scene {
       img.setTexture(GIANT_ROBOTS_SHEET_KEY, gFrame).setDisplaySize(size, size).setVisible(true);
       return true;
     }
+    const mActionSpec = getGiantActionAnimSpec(unitId);
     const mFrame = getGiantMonsterSheetFrame(unitId);
+    if (mFrame !== undefined && mActionSpec && this.textures.exists(mActionSpec.sheetKey)) {
+      img
+        .setTexture(mActionSpec.sheetKey, mActionSpec.idleFrame)
+        .setDisplaySize(size, size)
+        .setVisible(true);
+      const variant = getGiantMonsterVariantVisual(unitId);
+      if (variant) img.setTint(variant.tint);
+      else img.clearTint();
+      return true;
+    }
     if (mFrame !== undefined && this.textures.exists(GIANT_MONSTERS_SHEET_KEY)) {
       img.setTexture(GIANT_MONSTERS_SHEET_KEY, mFrame).setDisplaySize(size, size).setVisible(true);
       const variant = getGiantMonsterVariantVisual(unitId);
@@ -6801,12 +6903,7 @@ export class UIScene extends Phaser.Scene {
     }
     this.portraitDialogueOverlay?.clear();
     // 防止 WARNING 三層疊：Boss 全屏登場警告啟動時即時收起其他警示橫幅
-    if (this.waveWarningTimer) {
-      this.waveWarningTimer.remove(false);
-      this.waveWarningTimer = null;
-    }
-    this.waveWarningActiveLevel = null;
-    this.waveWarningContainer?.setVisible(false);
+    this.dismissActiveTopBanners();
     this.invasionAlarmBanner?.setVisible(false);
     this.bossIntroOverlay.play(payload, () => {
       if (this.scene.isActive()) {
@@ -7682,6 +7779,7 @@ export class UIScene extends Phaser.Scene {
           0.88
         );
 
+        const mActionSpec = isMonster ? getGiantActionAnimSpec(u.id) : undefined;
         const sheetKey = isMonster ? GIANT_MONSTERS_SHEET_KEY : GIANT_ROBOTS_SHEET_KEY;
         const frame = isMonster
           ? getGiantMonsterSheetFrame(u.id)
@@ -7694,9 +7792,13 @@ export class UIScene extends Phaser.Scene {
             ? 'hero-mech-sheet'
             : 'hero-mech-0';
         const icon =
-          frame !== undefined && this.textures.exists(sheetKey)
-            ? this.add.image(startX + 42, y + rowHalfH, sheetKey, frame).setDisplaySize(iconDim, iconDim)
-            : this.add.image(startX + 42, y + rowHalfH, fallbackKey, 0).setDisplaySize(iconDim - 6, iconDim);
+          mActionSpec && this.textures.exists(mActionSpec.sheetKey)
+            ? this.add
+                .image(startX + 42, y + rowHalfH, mActionSpec.sheetKey, mActionSpec.idleFrame)
+                .setDisplaySize(iconDim, iconDim)
+            : frame !== undefined && this.textures.exists(sheetKey)
+              ? this.add.image(startX + 42, y + rowHalfH, sheetKey, frame).setDisplaySize(iconDim, iconDim)
+              : this.add.image(startX + 42, y + rowHalfH, fallbackKey, 0).setDisplaySize(iconDim - 6, iconDim);
         if (variantVisual) {
           icon.setTint(variantVisual.tint);
         }
@@ -10119,26 +10221,53 @@ export class UIScene extends Phaser.Scene {
   }
 
   private enqueueAchievementToast(title: string, description: string): void {
-    this.achievementToastQueue.push({ title, description });
-    if (!this.achievementToastActive) {
-      this.showNextAchievementToast();
+    this.topBannerQueue.push({ kind: 'achievement', title, description });
+    this.drainTopBannerQueue();
+  }
+
+  private dismissActiveTopBanners(): void {
+    if (this.waveWarningTimer) {
+      this.waveWarningTimer.remove(false);
+      this.waveWarningTimer = null;
+    }
+    this.waveWarningActiveLevel = null;
+    if (this.waveWarningContainer) {
+      this.tweens.killTweensOf(this.waveWarningContainer);
+      this.waveWarningContainer.setVisible(false);
+    }
+    if (this.achievementToast) {
+      this.tweens.killTweensOf(this.achievementToast);
+      this.achievementToast.setVisible(false);
+    }
+    this.activeTopBanner = null;
+  }
+
+  private drainTopBannerQueue(): void {
+    if (
+      this.activeTopBanner !== null ||
+      this.photoModeActive ||
+      this.bossIntroOverlay?.isActive() ||
+      this.chapterTransitionOverlay?.isActive() ||
+      this.bankruptOverlay?.visible ||
+      this.clearOverlay?.visible ||
+      this.stingerContainer?.visible
+    ) {
+      return;
+    }
+    const next = this.topBannerQueue.shift();
+    if (!next) return;
+    if (next.kind === 'achievement') {
+      this.showAchievementToastNow(next.title, next.description);
+    } else {
+      this.showWaveWarningBannerNow(next.payload);
     }
   }
 
-  private showNextAchievementToast(): void {
-    if (this.photoModeActive) {
-      this.achievementToastActive = false;
-      return;
-    }
-    const next = this.achievementToastQueue.shift();
-    if (!next) {
-      this.achievementToastActive = false;
-      return;
-    }
-    this.achievementToastActive = true;
-    this.achievementToastTitle.setText(`🏆 成就解鎖：${next.title}`);
-    this.achievementToastDesc.setText(next.description);
-    const toastBaseY = this.topBarHeight + 40;
+  private showAchievementToastNow(title: string, description: string): void {
+    this.activeTopBanner = 'achievement';
+    this.achievementToastTitle.setText(`🏆 成就解鎖：${title}`);
+    this.achievementToastDesc.setText(description);
+    const toastBaseY = this.topBarHeight + 92;
     this.achievementToast.setVisible(true);
     this.achievementToast.setAlpha(0);
     this.achievementToast.setY(toastBaseY - 18);
@@ -10155,12 +10284,15 @@ export class UIScene extends Phaser.Scene {
           targets: this.achievementToast,
           alpha: 0,
           y: toastBaseY - 14,
-          delay: 2800,
-          duration: 360,
+          delay: 2200,
+          duration: 320,
           ease: 'Cubic.easeIn',
           onComplete: () => {
             this.achievementToast.setVisible(false);
-            this.showNextAchievementToast();
+            if (this.activeTopBanner === 'achievement') {
+              this.activeTopBanner = null;
+            }
+            this.drainTopBannerQueue();
           },
         });
       },
@@ -10317,9 +10449,7 @@ export class UIScene extends Phaser.Scene {
       });
       this.savedHudVisibility.clear();
       this.registry.set('pointerOverUI', false);
-      if (this.achievementToastQueue.length > 0 && !this.achievementToastActive) {
-        this.showNextAchievementToast();
-      }
+      this.drainTopBannerQueue();
     }
   }
 
@@ -13526,6 +13656,7 @@ export class UIScene extends Phaser.Scene {
     if (this.portraitDialogueOverlay) {
       this.portraitDialogueOverlay.resize(w, h, this.bottomDockHeight, UI_OVERLAY_SCALE[this.fontPreset]);
     }
+    this.syncDialogueDrawerAvoidance();
     const overlayTargetScale = UI_OVERLAY_SCALE[this.fontPreset];
     if (this.tutorialOverlay) {
       const s = Math.min(overlayTargetScale, (w - 28) / 760, (h - 28) / 520);
@@ -13604,18 +13735,19 @@ export class UIScene extends Phaser.Scene {
     if (this.waveWarningContainer) {
       const s = Math.min(1, Math.max(0.7, (w - 24) / 720));
       this.waveWarningContainer.setScale(s, s);
-      this.waveWarningContainer.setPosition(cx, this.topBarHeight + 76);
+      this.waveWarningContainer.setPosition(cx, this.topBarHeight + 96);
     }
     if (this.stingerContainer) {
+      const stingerLayout = this.getStingerLayout(w, h);
       this.stingerFlash?.setSize(w + 80, h + 80);
-      this.stingerContainer.setPosition(cx, cy);
-      const s = Math.min(1, (w - 28) / 640);
-      this.stingerBanner?.setScale(s, s);
+      this.stingerFlash?.setPosition(0, cy - stingerLayout.y);
+      this.stingerContainer.setPosition(cx, stingerLayout.y);
+      this.stingerBanner?.setScale(stingerLayout.scale, stingerLayout.scale);
     }
     if (this.achievementToast) {
       const toastScale = Math.min(UI_OVERLAY_SCALE[this.fontPreset], (w - 20) / 460);
       this.achievementToast.setScale(toastScale, toastScale);
-      this.achievementToast.setPosition(cx, this.topBarHeight + 40);
+      this.achievementToast.setPosition(cx, this.topBarHeight + 92);
     }
     if (this.landscapePromptOverlay) {
       const shouldShowPortraitPrompt =
@@ -14171,6 +14303,7 @@ export class UIScene extends Phaser.Scene {
 
     this.bankruptOverlay.setVisible(state.bankrupt);
     if (state.bankrupt) {
+      this.dismissActiveTopBanners();
       const isCommandFallen = Boolean(state.bankruptReason?.includes('司令室'));
       this.setCrispText(
         this.bankruptHeadingText,
@@ -14204,6 +14337,7 @@ export class UIScene extends Phaser.Scene {
     const score = state.missionClearScore;
     this.clearOverlay.setVisible(score !== null);
     if (score) {
+      this.dismissActiveTopBanners();
       this.currentClearMissionId = score.missionId;
       if (this.lastStingerClearMissionId !== score.missionId) {
         this.lastStingerClearMissionId = score.missionId;
@@ -14492,17 +14626,29 @@ export class UIScene extends Phaser.Scene {
     }
     // 若緊急紅警正在顯示，忽略較低優先級普通警告避免反覆重疊覆寫
     if (
-      this.waveWarningContainer.visible &&
+      this.activeTopBanner === 'waveWarning' &&
       this.waveWarningActiveLevel === 'critical' &&
       payload.level !== 'critical'
     ) {
       return;
     }
+    // 統一排入頂部橫幅佇列，避免同成就解鎖橫幅互相遮擋
+    if (payload.level === 'critical') {
+      this.topBannerQueue.unshift({ kind: 'waveWarning', payload });
+    } else {
+      this.topBannerQueue.push({ kind: 'waveWarning', payload });
+    }
+    this.drainTopBannerQueue();
+  }
+
+  private showWaveWarningBannerNow(payload: WaveWarningPayload): void {
+    if (!this.waveWarningContainer) return;
     if (this.waveWarningTimer) {
       this.waveWarningTimer.remove(false);
       this.waveWarningTimer = null;
     }
     this.tweens.killTweensOf(this.waveWarningContainer);
+    this.activeTopBanner = 'waveWarning';
     this.waveWarningActiveLevel = payload.level;
     // 顯示波次／Boss 警示橫幅時暫時收起地下侵入橫幅，避免兩條紅警疊羅漢
     if (this.invasionAlarmBanner?.visible) {
@@ -14546,7 +14692,7 @@ export class UIScene extends Phaser.Scene {
 
     const baseScale = Math.min(1, Math.max(0.7, (this.scale.width - 24) / 720));
     this.waveWarningContainer
-      .setPosition(this.scale.width / 2, this.topBarHeight + 76)
+      .setPosition(this.scale.width / 2, this.topBarHeight + 96)
       .setVisible(true)
       .setAlpha(0)
       .setScale(baseScale, baseScale * 0.08);
@@ -14583,6 +14729,10 @@ export class UIScene extends Phaser.Scene {
         onComplete: () => {
           this.waveWarningContainer.setVisible(false);
           this.waveWarningActiveLevel = null;
+          if (this.activeTopBanner === 'waveWarning') {
+            this.activeTopBanner = null;
+          }
+          this.drainTopBannerQueue();
         },
       });
     });
@@ -14622,8 +14772,30 @@ export class UIScene extends Phaser.Scene {
     this.stingerContainer.add([this.stingerFlash, this.stingerBanner]);
   }
 
+  private getStingerLayout(w: number, h: number): { y: number; scale: number } {
+    const baseScale = Math.min(1, (w - 28) / 640);
+    const cy = h / 2;
+    const settlementVisible = Boolean(this.bankruptOverlay?.visible || this.clearOverlay?.visible);
+    if (!settlementVisible) {
+      return { y: cy, scale: baseScale };
+    }
+    // 結算面板顯示中：將 stinger 移到頂欄與結算卡之間嘅空帶，避免壓住結算面板文字
+    const overlayScale = Math.min(
+      UI_OVERLAY_SCALE[this.fontPreset],
+      (w - 28) / 640,
+      (h - 28) / 336
+    );
+    const cardTopY = cy - Math.round(168 * overlayScale);
+    const bandTop = this.topBarHeight + 4;
+    const bandH = Math.max(48, cardTopY - bandTop - 6);
+    const fitScale = Math.min(baseScale, Math.max(0.45, bandH / 118));
+    const y = Math.round(bandTop + bandH / 2);
+    return { y, scale: fitScale };
+  }
+
   private playStingerSequence(payload: StingerPayload): void {
     if (!this.stingerContainer) return;
+    this.dismissActiveTopBanners();
     if (this.stingerTimer) {
       this.stingerTimer.remove(false);
       this.stingerTimer = null;
@@ -14671,12 +14843,14 @@ export class UIScene extends Phaser.Scene {
 
     audioSystem.playStinger(payload.kind);
 
-    const baseScale = Math.min(1, (this.scale.width - 28) / 640);
+    const stingerLayout = this.getStingerLayout(this.scale.width, this.scale.height);
+    const baseScale = stingerLayout.scale;
     this.stingerContainer
-      .setPosition(this.scale.width / 2, this.scale.height / 2)
+      .setPosition(this.scale.width / 2, stingerLayout.y)
       .setVisible(true)
       .setAlpha(1);
     this.stingerFlash
+      .setPosition(0, this.scale.height / 2 - stingerLayout.y)
       .setFillStyle(isVictory ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.CRIMSON_RED, 0.32)
       .setAlpha(0.32);
     this.stingerBanner.setScale(baseScale * 1.18, baseScale * 1.18).setAlpha(0);
@@ -14706,6 +14880,7 @@ export class UIScene extends Phaser.Scene {
         ease: 'Cubic.easeIn',
         onComplete: () => {
           this.stingerContainer.setVisible(false);
+          this.drainTopBannerQueue();
         },
       });
     });
