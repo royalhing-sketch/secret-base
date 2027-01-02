@@ -336,6 +336,11 @@ export const VILLAIN_V10_ANIMS = {
   special: 'villain-v10-special',
 } as const;
 
+export const VILLAIN_V11_ACTION_SHEET_KEY = 'villain-v11-action-sheet';
+export const VILLAIN_V11_ANIMS = { walk: 'villain-v11-walk', attackPunch: 'villain-v11-attack-punch', attackClaw: 'villain-v11-attack-claw', block: 'villain-v11-block', hurt: 'villain-v11-hurt', special: 'villain-v11-special' } as const;
+export const VILLAIN_V12_ACTION_SHEET_KEY = 'villain-v12-action-sheet';
+export const VILLAIN_V12_ANIMS = { walk: 'villain-v12-walk', attackPunch: 'villain-v12-attack-punch', attackClaw: 'villain-v12-attack-claw', block: 'villain-v12-block', hurt: 'villain-v12-hurt', special: 'villain-v12-special' } as const;
+
 export interface HeroActionAnimSpec {
   readonly sheetKey: string;
   readonly facesLeft?: boolean;
@@ -380,6 +385,8 @@ export const HERO_ACTION_ANIM_SPECS: Readonly<Record<string, HeroActionAnimSpec>
   villain_v08: { sheetKey: VILLAIN_V08_ACTION_SHEET_KEY, anims: VILLAIN_V08_ANIMS },
   villain_v09: { sheetKey: VILLAIN_V09_ACTION_SHEET_KEY, anims: VILLAIN_V09_ANIMS },
   villain_v10: { sheetKey: VILLAIN_V10_ACTION_SHEET_KEY, anims: VILLAIN_V10_ANIMS },
+  villain_v11: { sheetKey: VILLAIN_V11_ACTION_SHEET_KEY, anims: VILLAIN_V11_ANIMS },
+  villain_v12: { sheetKey: VILLAIN_V12_ACTION_SHEET_KEY, anims: VILLAIN_V12_ANIMS },
 };
 
 export function getHeroActionAnimSpec(unitId: string): HeroActionAnimSpec | undefined {
@@ -452,6 +459,8 @@ const R2_VILLAIN_IDS: ReadonlySet<string> = new Set([
   'villain_v08',
   'villain_v09',
   'villain_v10',
+  'villain_v11',
+  'villain_v12',
 ]);
 
 export function isR2HeroId(unitId: string): boolean {
@@ -500,6 +509,7 @@ export const GIANT_MONSTER_SHEET_FRAME: Readonly<Record<string, number>> = {
   // 批26 已升級獨立 6 態 action/walk 表；此處僅留缺圖時 legacy fallback 與面向左判斷
   monster_m05: 1, // 震地結晶獸・晶（優先用 monster-m05-action-sheet / walk-sheet）
   monster_m06: 3, // 噬核母巢獸・巢（優先用 monster-m06-action-sheet / walk-sheet）
+  monster_m07: 3, // 裂淵獸・淵（優先用 monster-m07-action-sheet / walk-sheet）
 };
 
 export interface GiantMonsterVariantVisual {
@@ -584,6 +594,7 @@ export const GIANT_WALK_ANIM_SPECS: Readonly<Record<string, GiantWalkAnimSpec>> 
     animKey: 'monster-m06-walk',
     defaultFacesLeft: true,
   },
+  monster_m07: { sheetKey: 'monster-m07-walk-sheet', animKey: 'monster-m07-walk', defaultFacesLeft: false },
 };
 
 export function getGiantWalkAnimSpec(unitId: string): GiantWalkAnimSpec | undefined {
@@ -720,6 +731,7 @@ export const GIANT_ACTION_ANIM_SPECS: Readonly<Record<string, GiantActionAnimSpe
     hurtAnimKey: 'monster-m06-hurt',
     specialAnimKey: 'monster-m06-special',
   },
+  monster_m07: { sheetKey: 'monster-m07-action-sheet', idleFrame: 0, attack1AnimKey: 'monster-m07-attack1', attack2AnimKey: 'monster-m07-attack2', attackAxeAnimKey: 'monster-m07-attack1', attackPunchAnimKey: 'monster-m07-attack2', blockAnimKey: 'monster-m07-block', hurtAnimKey: 'monster-m07-hurt', specialAnimKey: 'monster-m07-special' },
 };
 
 export function getGiantActionAnimSpec(unitId: string): GiantActionAnimSpec | undefined {

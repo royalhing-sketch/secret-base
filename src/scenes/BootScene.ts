@@ -299,6 +299,8 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 192,
       frameHeight: 192,
     });
+    this.load.spritesheet('villain-v11-action-sheet', './assets/sprites/villain-v11-action-sheet.png', { frameWidth: 192, frameHeight: 192 });
+    this.load.spritesheet('villain-v12-action-sheet', './assets/sprites/villain-v12-action-sheet.png', { frameWidth: 192, frameHeight: 192 });
     // ROSTER R1：原創邪派反派 5 格精靈表（960x192, 5x 192x192 面向左）
     this.load.spritesheet('roster-r1-villains-sheet', './assets/sprites/roster-r1-villains-sheet.png', {
       frameWidth: 192,
@@ -371,6 +373,8 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
+    this.load.spritesheet('monster-m07-action-sheet', './assets/sprites/monster-m07-action-sheet.png', { frameWidth: 256, frameHeight: 256 });
+    this.load.spritesheet('monster-m07-walk-sheet', './assets/sprites/monster-m07-walk-sheet.png', { frameWidth: 256, frameHeight: 256 });
     this.load.spritesheet('monster-m01-walk-sheet', './assets/sprites/monster-m01-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
@@ -721,6 +725,8 @@ export class BootScene extends Phaser.Scene {
       'villain-v08',
       'villain-v09',
       'villain-v10',
+      'villain-v11',
+      'villain-v12',
     ] as const) {
       const sheetKey = `${prefix}-action-sheet`;
       if (this.textures.exists(sheetKey) && this.textures.get(sheetKey).frameTotal > 33) {
@@ -889,6 +895,7 @@ export class BootScene extends Phaser.Scene {
       ['monster-m04-walk-sheet', 'monster-m04-walk'],
       ['monster-m05-walk-sheet', 'monster-m05-walk'],
       ['monster-m06-walk-sheet', 'monster-m06-walk'],
+      ['monster-m07-walk-sheet', 'monster-m07-walk'],
     ] as const) {
       if (this.textures.exists(sheetKey) && !this.anims.exists(animKey)) {
         this.anims.create({
@@ -981,6 +988,7 @@ export class BootScene extends Phaser.Scene {
         hurtKey: 'monster-m06-hurt',
         specialKey: 'monster-m06-special',
       },
+      { sheetKey: 'monster-m07-action-sheet', attack1Key: 'monster-m07-attack1', attack2Key: 'monster-m07-attack2', blockKey: 'monster-m07-block', hurtKey: 'monster-m07-hurt', specialKey: 'monster-m07-special' },
     ] as const;
 
     for (const entry of giantActionSheets) {
