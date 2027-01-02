@@ -1029,6 +1029,16 @@ export const R2_VILLAIN_UNITS: UnitDefinition[] = [
     hireCost: 1600,
     personality: 'bad',
   },
+  {
+    id: 'villain_v11', name: '墨蝕共生體・蝕', faction: 'evil', category: 'hero', size: 'small', flying: false,
+    element: 'dark', speed: 'fast', level: 4, maxHp: 138, atk: 58, def: 30, special: 94,
+    specialName: '墨潮・千觸絞殺', acquireMethod: 'event', unlockMission: 2, hireCost: 2200, personality: 'worst',
+  },
+  {
+    id: 'villain_v12', name: '緋噬共生體・噬', faction: 'evil', category: 'hero', size: 'small', flying: false,
+    element: 'fire', speed: 'superfast', level: 4, maxHp: 130, atk: 64, def: 26, special: 96,
+    specialName: '緋噬・血骨狂襲', acquireMethod: 'event', unlockMission: 2, hireCost: 2300, personality: 'worst',
+  },
 ];
 
 export const R2_ALL_UNITS: UnitDefinition[] = [
@@ -1589,6 +1599,11 @@ export const GIANT_MONSTER_UNITS: UnitDefinition[] = [
     hireCost: 0,
     personality: 'worst',
   },
+  {
+    id: 'monster_m07', name: '裂淵獸・淵', faction: 'enemy', category: 'enemy_giant', size: 'giant', flying: false,
+    element: 'water', speed: 'normal', level: 12, maxHp: 700, atk: 98, def: 56, special: 158,
+    specialName: '裂淵・深海怒濤', hireCost: 0, personality: 'worst',
+  }
 ];
 
 /**
