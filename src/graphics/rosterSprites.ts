@@ -497,9 +497,9 @@ export const GIANT_MONSTER_SHEET_FRAME: Readonly<Record<string, number>> = {
   monster_m02: 1, // 火山恐龍獸・熔（volcano dinosaur）
   monster_m03: 2, // 機械怪獸・械（mechanical monster）
   monster_m04: 3, // 深海甲殼獸・淵（deep-sea crustacean beast）
-  // 批14 原創變體（fallback：沿用現有精靈表＋著色／縮放／程序特效，未獨立繪製專屬 6 態表）
-  monster_m05: 1, // 震地結晶獸・晶（沿用 m02 骨架＋青藍晶脈著色／縮放 fallback）
-  monster_m06: 3, // 噬核母巢獸・巢（沿用 m04 骨架＋紫紅母巢著色／縮放 fallback）
+  // 批26 已升級獨立 6 態 action/walk 表；此處僅留缺圖時 legacy fallback 與面向左判斷
+  monster_m05: 1, // 震地結晶獸・晶（優先用 monster-m05-action-sheet / walk-sheet）
+  monster_m06: 3, // 噬核母巢獸・巢（優先用 monster-m06-action-sheet / walk-sheet）
 };
 
 export interface GiantMonsterVariantVisual {
@@ -511,24 +511,8 @@ export interface GiantMonsterVariantVisual {
   readonly fallbackNote: string;
 }
 
-export const GIANT_MONSTER_VARIANT_VISUALS: Readonly<Record<string, GiantMonsterVariantVisual>> = {
-  monster_m05: {
-    baseMonsterId: 'monster_m02',
-    tint: 0x67e8f9,
-    auraColor: 0x22d3ee,
-    scaleMult: 1.08,
-    isFallbackVariant: true,
-    fallbackNote: 'fallback 變體（沿用 monster_m02 精靈＋青晶著色／1.08× 縮放／程序晶脈光環）',
-  },
-  monster_m06: {
-    baseMonsterId: 'monster_m04',
-    tint: 0xe879f9,
-    auraColor: 0xc026d3,
-    scaleMult: 1.12,
-    isFallbackVariant: true,
-    fallbackNote: 'fallback 變體（沿用 monster_m04 精靈＋紫紅母巢著色／1.12× 縮放／程序狂暴光環）',
-  },
-};
+// 批26：monster_m05／monster_m06 已具備獨立 6 態 action/walk 精靈表，停用著色／縮放 fallback 變體
+export const GIANT_MONSTER_VARIANT_VISUALS: Readonly<Record<string, GiantMonsterVariantVisual>> = {};
 
 export function getGiantMonsterVariantVisual(unitId: string): GiantMonsterVariantVisual | undefined {
   return GIANT_MONSTER_VARIANT_VISUALS[unitId];
@@ -588,6 +572,16 @@ export const GIANT_WALK_ANIM_SPECS: Readonly<Record<string, GiantWalkAnimSpec>> 
   monster_m04: {
     sheetKey: 'monster-m04-walk-sheet',
     animKey: 'monster-m04-walk',
+    defaultFacesLeft: true,
+  },
+  monster_m05: {
+    sheetKey: 'monster-m05-walk-sheet',
+    animKey: 'monster-m05-walk',
+    defaultFacesLeft: true,
+  },
+  monster_m06: {
+    sheetKey: 'monster-m06-walk-sheet',
+    animKey: 'monster-m06-walk',
     defaultFacesLeft: true,
   },
 };
@@ -703,6 +697,28 @@ export const GIANT_ACTION_ANIM_SPECS: Readonly<Record<string, GiantActionAnimSpe
     blockAnimKey: 'monster-m04-block',
     hurtAnimKey: 'monster-m04-hurt',
     specialAnimKey: 'monster-m04-special',
+  },
+  monster_m05: {
+    sheetKey: 'monster-m05-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'monster-m05-attack1',
+    attack2AnimKey: 'monster-m05-attack2',
+    attackAxeAnimKey: 'monster-m05-attack1',
+    attackPunchAnimKey: 'monster-m05-attack2',
+    blockAnimKey: 'monster-m05-block',
+    hurtAnimKey: 'monster-m05-hurt',
+    specialAnimKey: 'monster-m05-special',
+  },
+  monster_m06: {
+    sheetKey: 'monster-m06-action-sheet',
+    idleFrame: 0,
+    attack1AnimKey: 'monster-m06-attack1',
+    attack2AnimKey: 'monster-m06-attack2',
+    attackAxeAnimKey: 'monster-m06-attack1',
+    attackPunchAnimKey: 'monster-m06-attack2',
+    blockAnimKey: 'monster-m06-block',
+    hurtAnimKey: 'monster-m06-hurt',
+    specialAnimKey: 'monster-m06-special',
   },
 };
 
