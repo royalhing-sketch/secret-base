@@ -41,6 +41,11 @@
 - `villain_v08`（深海墨色流體裝甲武者，原創造型）— `villain-v08-action-sheet.png`（1152×1152，6×6 192×192 面向右，齊全套 6 態動作；walk 行 6 幀雙腳真交替步行循環，全 36 幀腳底基線統一對齊 `y=189`、`offsetY=0`；以 4× 超採樣厚塗分層重組繪製，保留 `r2-villains-sheet` fallback）
 - `villain_v09`（赤銅血晶狂戰士，原創造型）— `villain-v09-action-sheet.png`（1152×1152，6×6 192×192 面向右，齊全套 6 態動作；walk 行 6 幀雙腳真交替步行循環，全 36 幀腳底基線統一對齊 `y=189`、`offsetY=0`；以 4× 超採樣厚塗分層重組繪製，保留 `r2-villains-sheet` fallback）
 
+### 已具備全套 6 態動作精靈表（巨大怪獸，1536×256 面向左）
+- `monster_m01`～`monster_m04` — `monster-m01..m04-action-sheet.png` ＋ `monster-m01..m04-walk-sheet.png`
+- `monster_m05`（震地結晶獸・晶）— `monster-m05-action-sheet.png`（0 idle / 1 attack1 / 2 attack2 / 3 block / 4 hurt / 5 special，1536×256 RGBA 透明底，面向左，全幀腳底貼齊 `y=256`）＋ `monster-m05-walk-sheet.png`（6 幀步行循環，1536×256 RGBA 透明底，全幀腳底貼齊 `y=256`；已停用 m02 著色／縮放 fallback 變體）
+- `monster_m06`（噬核母巢獸・巢）— `monster-m06-action-sheet.png`（0 idle / 1 attack1 / 2 attack2 / 3 block / 4 hurt / 5 special，1536×256 RGBA 透明底，面向左，全幀腳底貼齊 `y=256`）＋ `monster-m06-walk-sheet.png`（6 幀步行循環，1536×256 RGBA 透明底，全幀腳底貼齊 `y=256`；已停用 m04 著色／縮放 fallback 變體）
+
 ### 已接線特效精靈表
 - 爆炸大火球 — `fx-explosion-big-sheet.png`（1152×192，6 幀 192×192，`fx-explosion-big-anim`，已接線至 `big=true` 主爆路徑；細爆與缺圖 fallback 保留 `fx-explosion-sheet.png`）
 
@@ -54,6 +59,4 @@
   - `villain_v05`（詭計之神・詐）
 - **R2 反派（程式化 canvas fallback／待確認）**：
   - `villain_v06`、`villain_v07`、`villain_v10`（`villain_v08`、`villain_v09` 已補齊全套 6×6 動作精靈表並移入已具備清單）
-- **巨型怪獸變體（沿用既有巨獸精靈表著色／縮放＋程序特效 fallback，非獨立 6 態原創精靈表）**：
-  - `monster_m05`（震地結晶獸・晶 — 暫沿用 `monster_m02` 精靈＋青藍晶脈著色／1.08× 縮放＋程序震波／護盾特效 fallback）
-  - `monster_m06`（噬核母巢獸・巢 — 暫沿用 `monster_m04` 精靈＋紫紅母巢著色／1.12× 縮放＋程序召喚／狂暴特效 fallback）
+- **巨型怪獸**：`monster_m01`～`monster_m06` 已全數具備獨立 6 態 action/walk 精靈表並移入上方已具備清單。

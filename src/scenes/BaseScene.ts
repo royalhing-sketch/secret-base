@@ -43,6 +43,13 @@ import {
 import { FactionId, MERCHANDISE_RECIPES } from '../data/goods';
 import { WeatherVisualOverlay } from '../graphics/weatherOverlay';
 import {
+  classifySpaceConnections,
+  getConnectedCorridorVariant,
+  isBuildToolMode,
+  SpaceClassificationResult,
+} from '../systems/spaceConnection';
+import { isDevModeEnabled, DevModeHook } from '../systems/devMode';
+import {
   WeatherCitizenNewsHudSnapshot,
   WeatherCitizenNewsSystem,
 } from '../systems/weatherCitizenNews';
@@ -827,6 +834,33 @@ export interface AmbientStaffCombatSnapshot {
   reaction: 'ambient' | 'flee' | 'engage';
 }
 
+type StaffElevatorState =
+  | 'none'
+  | 'toElevator'
+  | 'boarding'
+  | 'riding'
+  | 'exiting';
+
+interface StaffCrossFloorPlan {
+  state: StaffElevatorState;
+  goalTx: number;
+  goalTy: number;
+  path: TileCoord[];
+  pathIndex: number;
+  elevatorTx: number;
+  fromTy: number;
+  toTy: number;
+  doorX: number;
+  exitTargetX: number;
+  cabinSlotOffsetX: number;
+  stateMs: number;
+  isStairs: boolean;
+  stairsRideMs: number;
+  stairsRideTotalMs: number;
+  stairsFromFloorY: number;
+  stairsToFloorY: number;
+}
+
 interface AmbientStaffAgent {
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Image;
@@ -866,6 +900,7 @@ interface AmbientStaffAgent {
   elevatorRideTotalMs: number;
   elevatorRideFromFloorY: number;
   elevatorRideToFloorY: number;
+  elevatorPlan: StaffCrossFloorPlan;
   emoteCooldownMs: number;
   baseScaleX: number;
   baseScaleY: number;
@@ -975,6 +1010,7 @@ interface QaCommandRoomSnapshot {
 interface QaStateSnapshot {
   liveBattleActive: boolean;
   inBattle: boolean;
+  currentTool: BaseToolMode;
   pendingDeploy: boolean;
   bankrupt: boolean;
   bankruptReason: string | null;
@@ -1113,6 +1149,20 @@ interface BaseSceneQaHook {
   triggerHeroComboTest: () => QaStateSnapshot;
   setupTrapComboTest: () => QaStateSnapshot;
   elevatorTest: (action: string, tx?: number, ty?: number) => Record<string, unknown>;
+  spaceConnectionTest: (
+    action: string,
+    arg?: string | number,
+    arg2?: number,
+    arg3?: number
+  ) => Record<string, unknown>;
+  inspectSurfaceUnits: () => Record<string, unknown>;
+  playQaMonsterAnim: (
+    unitId: string,
+    kind: 'idle' | 'walk' | 'attack1' | 'attack2' | 'block' | 'hurt' | 'special'
+  ) => boolean;
+  setQaPaused: (paused: boolean) => QaStateSnapshot;
+  focusQaCamera: (x: number, y: number, zoom: number) => QaStateSnapshot;
+  clearQaOverlays: () => QaStateSnapshot;
 }
 /** 效能上限與物件池常數（目標穩定 60fps、熱迴圈零配置） */
 const MAX_POOLED_FX = 40;
@@ -1178,12 +1228,25 @@ export class BaseScene extends Phaser.Scene {
   private elevatorForegroundLayer!: Phaser.GameObjects.Container;
   private elevatorCabins: Map<
     number,
-    { sprite: Phaser.GameObjects.Image; currentTy: number; tween: Phaser.Tweens.Tween | null }
+    {
+      sprite: Phaser.GameObjects.Image;
+      currentTy: number;
+      targetTy: number;
+      moving: boolean;
+      tween: Phaser.Tweens.Tween | null;
+    }
   > = new Map();
+  private qaTrackedStaffAgent: AmbientStaffAgent | null = null;
   private geologyDetailSprites: (Phaser.GameObjects.Image | null)[][] = [];
   private undergroundPropSprites: (Phaser.GameObjects.Image | null)[][] = [];
   private geologyBlendGraphics!: Phaser.GameObjects.Graphics;
   private excavationEdgeGraphics!: Phaser.GameObjects.Graphics;
+  private metallicEdgeGraphics!: Phaser.GameObjects.Graphics;
+  private buildHintGraphics!: Phaser.GameObjects.Graphics;
+  private spaceClassification: SpaceClassificationResult | null = null;
+  private spaceConnectionsDirty = false;
+  private buildHintDirty = false;
+  private lastBuildHintTileCount = 0;
   private surfaceBgLayer!: Phaser.GameObjects.Container;
   private surfaceSkyTile: Phaser.GameObjects.TileSprite | null = null;
   private surfaceObjectLayer!: Phaser.GameObjects.Container;
@@ -2095,7 +2158,18 @@ export class BaseScene extends Phaser.Scene {
     this.lastAmbientState = 'underground';
     audioSystem.setAmbientState('underground');
 
+    this.events.on(
+      Phaser.Scenes.Events.PRE_RENDER,
+      this.flushSpaceConnectionsIfDirty,
+      this
+    );
+
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.events.off(
+        Phaser.Scenes.Events.PRE_RENDER,
+        this.flushSpaceConnectionsIfDirty,
+        this
+      );
       if (this.qualityUnsubscribe) {
         this.qualityUnsubscribe();
         this.qualityUnsubscribe = null;
@@ -2140,6 +2214,7 @@ export class BaseScene extends Phaser.Scene {
     });
 
     this.installQaHookIfEnabled();
+    this.installDevModeIfEnabled();
     this.emitHudState();
     if (this.gameMode === 'daily') {
       this.game.events.emit('transition:chapter', {
@@ -3863,12 +3938,13 @@ export class BaseScene extends Phaser.Scene {
         }
       }
     }
-    this.rebuildExcavationEdgeShadows();
     this.mapSystem.hasSpecialDevice = data.map.hasSpecialDevice;
     this.mapSystem.elevatorCount = data.map.elevatorCount;
     this.mapSystem.treasuresFound = data.map.treasuresFound;
 
     this.roomSystem.hydrateFromSave(data.rooms, data.traps ?? []);
+    this.markSpaceConnectionsDirty();
+    this.flushSpaceConnectionsIfDirty();
     this.securityPatrolRoutes.clear();
     if (Array.isArray(data.patrolRoutes)) {
       for (const rawRoute of data.patrolRoutes) {
@@ -4064,6 +4140,7 @@ export class BaseScene extends Phaser.Scene {
     this.cancelSurfaceMode(true);
     this.currentTool = tool;
     this.updateTrapPlacementPreview(this.lastHoverCoord);
+    this.markBuildHintDirty();
     audioSystem.playSfx('click');
     this.emitHudState();
   };
@@ -5980,6 +6057,7 @@ export class BaseScene extends Phaser.Scene {
         : undefined;
 
     this.inBattle = true;
+    this.markBuildHintDirty();
     const mirrorSummary = this.enemyAISystem.getMirrorSummary();
     this.lastMessage =
       mode === 'commander_assault'
@@ -6004,6 +6082,7 @@ export class BaseScene extends Phaser.Scene {
   }
   private readonly onEnemyBaseFinished = (payload: EnemyBaseFinishedPayload): void => {
     this.inBattle = false;
+    this.markBuildHintDirty();
     const casualties = payload.survivors.filter((s) => !s.survived).length;
     this.personnelSystem.applyBattleResults(payload.survivors, payload.victory);
     this.giantWeaponSystem.applyBattleResults(payload.survivors);
@@ -6104,6 +6183,7 @@ export class BaseScene extends Phaser.Scene {
   };
   private readonly onBattleFinished = (payload: BattleFinishedPayload): void => {
     this.inBattle = false;
+    this.markBuildHintDirty();
     const casualties = payload.survivors.filter((s) => !s.survived).length;
     this.personnelSystem.applyBattleResults(payload.survivors, payload.victory);
     this.giantWeaponSystem.applyBattleResults(payload.survivors);
@@ -6458,6 +6538,7 @@ export class BaseScene extends Phaser.Scene {
     }
     this.writeOnboardingStorage(null);
     this.currentTool = 'dig';
+    this.markBuildHintDirty();
     const spec = getOnboardingStepSpec('dig');
     audioSystem.playSfx('click');
     this.lastMessage = `📘 重播新手引導 (1/4) ${spec.shortTitle}：${spec.prompt}`;
@@ -6972,7 +7053,7 @@ export class BaseScene extends Phaser.Scene {
    * 地質層貼圖解析：優先指向 Batch 24 四層 16 變體無縫 Wang 厚塗磚表（tile-art-*-wang），
    * 並依序保留 -rich／-dark／標準版／程式生成地質磚作為 fallback。
    */
-  private getGeologyTextureKey(geology: GeologyType): string {
+  private getGeologyTextureKey(geology: GeologyType, tx?: number, ty?: number): string {
     switch (geology) {
       case 'soft':
         return this.textures.exists('tile-art-soft-wang')
@@ -7014,8 +7095,21 @@ export class BaseScene extends Phaser.Scene {
               : this.textures.exists('tile-art-bedrock')
                 ? 'tile-art-bedrock'
                 : 'tile-bedrock';
-      case 'excavated':
+      case 'excavated': {
+        if (tx !== undefined && ty !== undefined && this.spaceClassification) {
+          const kind = this.spaceClassification.kindGrid[ty]?.[tx] ?? null;
+          if (kind === 'connected') {
+            const cVar = getConnectedCorridorVariant(tx, ty);
+            const cKey = `tile-space-connected-${cVar}`;
+            if (this.textures.exists(cKey)) return cKey;
+          } else if (kind === 'cave') {
+            const v = this.spaceClassification.caveVariantGrid[ty]?.[tx] ?? 0;
+            const vKey = `tile-cave-v${v}`;
+            if (this.textures.exists(vKey)) return vKey;
+          }
+        }
         return 'tile-excavated';
+      }
     }
   }
 
@@ -7025,11 +7119,12 @@ export class BaseScene extends Phaser.Scene {
     ty: number
   ): { key: string; frame?: string; flipX: boolean } {
     if (structure === 'corridor') {
-      if (this.textures.exists('struct-art-corridor')) {
-        const tex = this.textures.get('struct-art-corridor');
-        return tex.has('clean')
-          ? { key: 'struct-art-corridor', frame: 'clean', flipX: false }
-          : { key: 'struct-art-corridor', flipX: false };
+      // 批26修正（2027-01-02 用戶指示）：走廊結構格同已挖掘連通格統一用
+      // tile-space-connected 金屬走廊磚（同格 variant 一致，overlay 同底圖完全重合無縫）。
+      // 舊 struct-art-corridor PNG 係另一套風格兼帶洋紅殘邊，唔再用於走廊。
+      const cKey = `tile-space-connected-${getConnectedCorridorVariant(tx, ty)}`;
+      if (this.textures.exists(cKey)) {
+        return { key: cKey, flipX: false };
       }
       return { key: 'struct-corridor', flipX: false };
     }
@@ -7200,6 +7295,8 @@ export class BaseScene extends Phaser.Scene {
       this.elevatorCabins.set(tx, {
         sprite: cabinImg,
         currentTy: defaultTy,
+        targetTy: defaultTy,
+        moving: false,
         tween: null,
       });
       return;
@@ -7218,55 +7315,244 @@ export class BaseScene extends Phaser.Scene {
       existing.tween?.stop();
       existing.tween = null;
       existing.currentTy = nearestTy;
+      existing.targetTy = nearestTy;
+      existing.moving = false;
       const pos = crossTileToWorld(tx, nearestTy, this.mapOriginX, this.mapOriginY);
       existing.sprite.setPosition(pos.x, pos.y);
     }
   }
 
   /**
-   * 批25：有單位乘搭升降機時，廂體順滑 tween 跟往目標層（多單位同時用則跟最近一次乘搭，唔打架）
+   * 批26：以固定速率逐幀驅動升降機廂體，確保所有乘梯員工與廂體 y 嚴格同步（零脫節／零瞬移）
    */
-  private moveElevatorCabinTo(tx: number, targetTy: number, durationMs: number): void {
-    const tile = this.mapSystem.getTile(tx, targetTy);
-    if (!tile || tile.structure !== 'elevator') {
-      // 若目標格唔係 elevator，檢查上下相鄰格是否屬於同一井道
-      const upElev = this.mapSystem.getTile(tx, targetTy - 1)?.structure === 'elevator';
-      const downElev = this.mapSystem.getTile(tx, targetTy + 1)?.structure === 'elevator';
-      if (!upElev && !downElev) return;
-    }
-    this.syncElevatorCabinForColumn(tx);
-    const entry = this.elevatorCabins.get(tx);
-    if (!entry) return;
+  private updateElevatorCabins(delta: number): void {
+    if (this.elevatorCabins.size === 0) return;
+    const dt = Math.min(0.12, Math.max(0, delta * 0.001));
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const baseCabinCenterY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th * 0.5;
 
-    const targetPos = crossTileToWorld(tx, targetTy, this.mapOriginX, this.mapOriginY);
-    if (entry.tween) {
-      entry.tween.stop();
-      entry.tween = null;
+    for (const [shaftTx, entry] of this.elevatorCabins.entries()) {
+      // 若英雄正以 tween 控制此廂體，讓位給英雄 tween
+      if (entry.tween && entry.tween.isPlaying()) {
+        entry.moving = true;
+        continue;
+      }
+
+      // 優先服務已在廂內 riding 嘅乘客；其次服務喺 doorway 等待 boarding 嘅乘客
+      let desiredTy: number | null = null;
+      let hasRider = false;
+      let bestRiderDist = Infinity;
+      for (let i = 0; i < this.ambientStaff.length; i += 1) {
+        const ag = this.ambientStaff[i]!;
+        if (!ag.sprite.visible || ag.hp <= 0) continue;
+        const plan = ag.elevatorPlan;
+        if (plan.isStairs || plan.elevatorTx !== shaftTx) continue;
+        if (plan.state === 'riding') {
+          hasRider = true;
+          const destY = baseCabinCenterY + plan.toTy * th;
+          const dist = Math.abs(destY - entry.sprite.y);
+          if (dist < bestRiderDist) {
+            bestRiderDist = dist;
+            desiredTy = plan.toTy;
+          }
+        }
+      }
+
+      if (!hasRider) {
+        for (let i = 0; i < this.ambientStaff.length; i += 1) {
+          const ag = this.ambientStaff[i]!;
+          if (!ag.sprite.visible || ag.hp <= 0) continue;
+          const plan = ag.elevatorPlan;
+          if (plan.isStairs || plan.elevatorTx !== shaftTx) continue;
+          if (plan.state === 'boarding') {
+            desiredTy = plan.fromTy;
+            break;
+          }
+        }
+      }
+
+      if (desiredTy === null) {
+        entry.moving = false;
+        continue;
+      }
+
+      entry.targetTy = desiredTy;
+      const targetY = baseCabinCenterY + desiredTy * th;
+      const dy = targetY - entry.sprite.y;
+      if (Math.abs(dy) <= 0.75) {
+        entry.sprite.y = targetY;
+        entry.currentTy = desiredTy;
+        entry.moving = false;
+        continue;
+      }
+
+      const speedPxPerSec = hasRider ? 115 : 135;
+      const maxStep = speedPxPerSec * dt;
+      if (Math.abs(dy) <= maxStep) {
+        entry.sprite.y = targetY;
+        entry.currentTy = desiredTy;
+        entry.moving = false;
+      } else {
+        entry.sprite.y += Math.sign(dy) * maxStep;
+        entry.currentTy = Math.round((entry.sprite.y - baseCabinCenterY) / th);
+        entry.moving = true;
+      }
     }
-    entry.currentTy = targetTy;
-    if (Math.abs(entry.sprite.y - targetPos.y) < 1) {
-      entry.sprite.y = targetPos.y;
+  }
+
+  /**
+   * 統一空間連通刷新入口：合併同一幀／同一批所有地質、結構、房間變動，
+   * 並於 Phaser PRE_RENDER（實際繪製前）或同步讀取前一次過 flush，確保 0 幀顯示舊分類啡格。
+   */
+  private markSpaceConnectionsDirty(): void {
+    this.spaceConnectionsDirty = true;
+    this.buildHintDirty = true;
+  }
+
+  private markBuildHintDirty(): void {
+    this.buildHintDirty = true;
+  }
+
+  private flushSpaceConnectionsIfDirty(): void {
+    if (this.spaceConnectionsDirty) {
+      this.spaceConnectionsDirty = false;
+      this.buildHintDirty = false;
+      this.recomputeSpaceConnectionsAndRefresh();
+    } else if (this.buildHintDirty) {
+      this.buildHintDirty = false;
+      this.rebuildBuildHintOverlay();
+    }
+  }
+
+  private recomputeSpaceClassificationOnly(): SpaceClassificationResult {
+    this.spaceClassification = classifySpaceConnections({
+      width: this.mapSystem.width,
+      height: this.mapSystem.height,
+      seed: this.mapSystem.seed,
+      getTile: (tx, ty) => this.mapSystem.getTile(tx, ty),
+      hasRoomAt: (tx, ty) => this.roomSystem.getRoomAt(tx, ty) !== null,
+    });
+    return this.spaceClassification;
+  }
+
+  private recomputeSpaceConnectionsAndRefresh(): void {
+    this.recomputeSpaceClassificationOnly();
+
+    for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
+      const row = this.tileSprites[ty];
+      if (!row) continue;
+      for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
+        const tile = this.mapSystem.getTile(tx, ty);
+        if (!tile || tile.geology !== 'excavated') continue;
+        const sprite = row[tx];
+        if (!sprite) continue;
+        const desiredKey = this.getGeologyTextureKey('excavated', tx, ty);
+        if (sprite.texture.key !== desiredKey) {
+          sprite.setTexture(desiredKey);
+          this.applyTileSpriteLayout(sprite, 'excavated', tx, ty);
+        }
+      }
+    }
+
+    this.rebuildExcavationEdgeShadows();
+    this.rebuildBuildHintOverlay();
+  }
+
+  private drawDashedLine(
+    g: Phaser.GameObjects.Graphics,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    dashLen: number,
+    gapLen: number
+  ): void {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const total = Math.hypot(dx, dy);
+    if (total <= 0) return;
+    const ux = dx / total;
+    const uy = dy / total;
+    const step = dashLen + gapLen;
+    for (let dist = 0; dist < total; dist += step) {
+      const segEnd = Math.min(dist + dashLen, total);
+      g.lineBetween(
+        x1 + ux * dist,
+        y1 + uy * dist,
+        x1 + ux * segEnd,
+        y1 + uy * segEnd
+      );
+    }
+  }
+
+  private drawDashedRect(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    dashLen = 7,
+    gapLen = 5
+  ): void {
+    this.drawDashedLine(g, x, y, x + w, y, dashLen, gapLen);
+    this.drawDashedLine(g, x + w, y, x + w, y + h, dashLen, gapLen);
+    this.drawDashedLine(g, x + w, y + h, x, y + h, dashLen, gapLen);
+    this.drawDashedLine(g, x, y + h, x, y, dashLen, gapLen);
+  }
+
+  /**
+   * 批26 空間連接：建造工具模式（dig/corridor/stairs/elevator/room:* /trap:*）時，
+   * 於已挖掘且可建造空地格繪製清晰虛線提示框；move/repair/demolish/damage_test 模式完全隱藏無殘影。
+   */
+  private rebuildBuildHintOverlay(): void {
+    if (!this.buildHintGraphics) return;
+    const g = this.buildHintGraphics;
+    g.clear();
+
+    if (this.inBattle || !isBuildToolMode(this.currentTool)) {
+      g.setVisible(false);
+      this.lastBuildHintTileCount = 0;
       return;
     }
-    entry.tween = this.tweens.add({
-      targets: entry.sprite,
-      y: targetPos.y,
-      duration: Math.max(120, Math.min(900, durationMs)),
-      ease: 'Sine.easeInOut',
-      onComplete: () => {
-        entry.sprite.y = targetPos.y;
-        entry.tween = null;
-      },
-    });
-    if (this.simulationPaused && entry.tween) {
-      entry.tween.pause();
+
+    g.setVisible(true);
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const baseOx = this.mapOriginX;
+    const baseOy = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT;
+    const inset = 5;
+    let count = 0;
+
+    for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
+      for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
+        const tile = this.mapSystem.getTile(tx, ty);
+        if (!tile || tile.geology !== 'excavated') continue;
+        if (tile.structure !== 'none') continue;
+        if (this.roomSystem.getRoomAt(tx, ty) !== null) continue;
+        if (this.roomSystem.getTrapAt(tx, ty) !== null) continue;
+
+        const x = baseOx + tx * tw + inset;
+        const y = baseOy + ty * th + inset;
+        const rw = tw - inset * 2;
+        const rh = th - inset * 2;
+
+        // 暗底描邊令淺色金屬走廊與深色洞穴背景同樣清晰可讀
+        g.lineStyle(3, PALETTE_HEX.VOID_BLACK, 0.55);
+        this.drawDashedRect(g, x, y, rw, rh, 7, 5);
+        g.lineStyle(1.5, PALETTE_HEX.CYBER_CYAN, 0.92);
+        this.drawDashedRect(g, x, y, rw, rh, 7, 5);
+        count += 1;
+      }
     }
+    this.lastBuildHintTileCount = count;
   }
 
   private rebuildExcavationEdgeShadows(): void {
     if (!this.excavationEdgeGraphics) return;
     const g = this.excavationEdgeGraphics;
     g.clear();
+    const mg = this.metallicEdgeGraphics;
+    if (mg) mg.clear();
 
     const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
     const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
@@ -7284,39 +7570,84 @@ export class BaseScene extends Phaser.Scene {
         const bottomTile = this.mapSystem.getTile(tx, ty + 1);
         const leftTile = this.mapSystem.getTile(tx - 1, ty);
         const rightTile = this.mapSystem.getTile(tx + 1, ty);
+        const kind = this.spaceClassification?.kindGrid[ty]?.[tx] ?? 'cave';
 
-        // 僅在「已開挖空間 ↔ 未開挖泥岩」交界畫上深暗凹槽陰影與細鋼邊，令基地從深色泥層跳出
-        if (topTile && topTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
-          g.fillRect(x, y - 3, tw, 3);
-          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
-          g.fillRect(x, y, tw, 2);
-          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.3);
-          g.fillRect(x + 4, y + 2, tw - 8, 1);
-        }
-        if (bottomTile && bottomTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
-          g.fillRect(x, y + th, tw, 3);
-          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
-          g.fillRect(x, y + th - 2, tw, 2);
-          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.3);
-          g.fillRect(x + 4, y + th - 3, tw - 8, 1);
-        }
-        if (leftTile && leftTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
-          g.fillRect(x - 3, y, 3, th);
-          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
-          g.fillRect(x, y, 2, th);
-          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.28);
-          g.fillRect(x + 2, y + 4, 1, th - 8);
-        }
-        if (rightTile && rightTile.geology !== 'excavated') {
-          g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
-          g.fillRect(x + tw, y, 3, th);
-          g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
-          g.fillRect(x + tw - 2, y, 2, th);
-          g.fillStyle(PALETTE_HEX.EARTH_MID, 0.28);
-          g.fillRect(x + tw - 3, y + 4, 1, th - 8);
+        if (kind === 'connected' && mg) {
+          // 連通基地空間↔未挖掘泥土：繪製金屬裝甲牆邊收口（無啡泥滲入），相鄰連通格則全開連續
+          if (topTile && topTile.geology !== 'excavated') {
+            mg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.55);
+            mg.fillRect(x, y - 3, tw, 3);
+            mg.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+            mg.fillRect(x, y, tw, 3);
+            mg.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.75);
+            mg.fillRect(x, y + 2, tw, 1);
+          }
+          if (bottomTile && bottomTile.geology !== 'excavated') {
+            mg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.55);
+            mg.fillRect(x, y + th, tw, 3);
+            mg.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+            mg.fillRect(x, y + th - 2, tw, 2);
+          }
+          if (leftTile && leftTile.geology !== 'excavated') {
+            mg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.55);
+            mg.fillRect(x - 3, y, 3, th);
+            mg.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+            mg.fillRect(x, y, 5, th);
+            mg.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+            mg.fillRect(x + 1, y + 2, 3, th - 4);
+            mg.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.9);
+            mg.fillRect(x + 4, y + 2, 1, th - 4);
+            mg.fillStyle(PALETTE_HEX.SILVER_MIST, 0.65);
+            mg.fillRect(x + 2, y + 10, 1, 2);
+            mg.fillRect(x + 2, y + th - 16, 1, 2);
+          }
+          if (rightTile && rightTile.geology !== 'excavated') {
+            mg.fillStyle(PALETTE_HEX.VOID_BLACK, 0.55);
+            mg.fillRect(x + tw, y, 3, th);
+            mg.fillStyle(PALETTE_HEX.DEEP_NAVY, 1);
+            mg.fillRect(x + tw - 5, y, 5, th);
+            mg.fillStyle(PALETTE_HEX.SLATE_BLUE, 1);
+            mg.fillRect(x + tw - 4, y + 2, 3, th - 4);
+            mg.fillStyle(PALETTE_HEX.STEEL_GRAY, 0.9);
+            mg.fillRect(x + tw - 5, y + 2, 1, th - 4);
+            mg.fillStyle(PALETTE_HEX.SILVER_MIST, 0.65);
+            mg.fillRect(x + tw - 3, y + 10, 1, 2);
+            mg.fillRect(x + tw - 3, y + th - 16, 1, 2);
+          }
+        } else {
+          // 未連通洞穴↔未開挖泥岩：保留自然深褐凹槽陰影
+          if (topTile && topTile.geology !== 'excavated') {
+            g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+            g.fillRect(x, y - 3, tw, 3);
+            g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+            g.fillRect(x, y, tw, 2);
+            g.fillStyle(PALETTE_HEX.EARTH_MID, 0.3);
+            g.fillRect(x + 4, y + 2, tw - 8, 1);
+          }
+          if (bottomTile && bottomTile.geology !== 'excavated') {
+            g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+            g.fillRect(x, y + th, tw, 3);
+            g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+            g.fillRect(x, y + th - 2, tw, 2);
+            g.fillStyle(PALETTE_HEX.EARTH_MID, 0.3);
+            g.fillRect(x + 4, y + th - 3, tw - 8, 1);
+          }
+          if (leftTile && leftTile.geology !== 'excavated') {
+            g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+            g.fillRect(x - 3, y, 3, th);
+            g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+            g.fillRect(x, y, 2, th);
+            g.fillStyle(PALETTE_HEX.EARTH_MID, 0.28);
+            g.fillRect(x + 2, y + 4, 1, th - 8);
+          }
+          if (rightTile && rightTile.geology !== 'excavated') {
+            g.fillStyle(PALETTE_HEX.VOID_BLACK, 0.28);
+            g.fillRect(x + tw, y, 3, th);
+            g.fillStyle(PALETTE_HEX.EARTH_DARK, 0.72);
+            g.fillRect(x + tw - 2, y, 2, th);
+            g.fillStyle(PALETTE_HEX.EARTH_MID, 0.28);
+            g.fillRect(x + tw - 3, y + 4, 1, th - 8);
+          }
         }
       }
     }
@@ -8253,6 +8584,7 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private buildCrossSectionMap(): void {
+    this.recomputeSpaceClassificationOnly();
     this.tileSprites = [];
     this.structureSprites = [];
     this.elevatorFgSprites = [];
@@ -8282,7 +8614,7 @@ export class BaseScene extends Phaser.Scene {
         const sprite = this.add.image(
           pos.x,
           pos.y,
-          this.getGeologyTextureKey(geology)
+          this.getGeologyTextureKey(geology, tx, ty)
         );
         sprite.setOrigin(0.5, 0.5);
         this.applyTileSpriteLayout(sprite, geology, tx, ty);
@@ -8316,16 +8648,21 @@ export class BaseScene extends Phaser.Scene {
 
     this.geologyBlendGraphics = this.add.graphics();
     this.geologyBlendGraphics.setDepth(1200);
+    this.metallicEdgeGraphics = this.add.graphics();
+    this.metallicEdgeGraphics.setDepth(2500);
     this.excavationEdgeGraphics = this.add.graphics();
     this.excavationEdgeGraphics.setDepth(4050);
+    this.buildHintGraphics = this.add.graphics();
+    this.buildHintGraphics.setDepth(4100);
     this.rebuildExcavationEdgeShadows();
+    this.rebuildBuildHintOverlay();
   }
 
   private refreshTileVisual(tx: number, ty: number, skipNeighborSync = false): void {
     const tileData = this.mapSystem.getTile(tx, ty);
     const sprite = this.tileSprites[ty]?.[tx];
     if (!tileData || !sprite) return;
-    sprite.setTexture(this.getGeologyTextureKey(tileData.geology));
+    sprite.setTexture(this.getGeologyTextureKey(tileData.geology, tx, ty));
     this.applyTileSpriteLayout(sprite, tileData.geology, tx, ty);
 
     const existingStruct = this.structureSprites[ty]?.[tx] ?? null;
@@ -8347,9 +8684,10 @@ export class BaseScene extends Phaser.Scene {
     this.syncElevatorForegroundAt(tx, ty);
     this.syncUndergroundPropAt(tx, ty);
     this.syncGeologyDetailAt(tx, ty);
+    this.markSpaceConnectionsDirty();
 
     if (!skipNeighborSync) {
-      // 同步上下相鄰電梯井節段與轉折樓梯朝向，並更新廂體與開挖邊緣陰影
+      // 同步上下相鄰電梯井節段與轉折樓梯朝向，並更新廂體；全圖空間分類交由 dirty flag 於渲染前合併刷新
       for (const ny of [ty - 1, ty + 1]) {
         const neighbor = this.mapSystem.getTile(tx, ny);
         if (neighbor && (neighbor.structure === 'elevator' || neighbor.structure === 'stairs')) {
@@ -8357,7 +8695,6 @@ export class BaseScene extends Phaser.Scene {
         }
       }
       this.syncElevatorCabinForColumn(tx);
-      this.rebuildExcavationEdgeShadows();
     }
   }
 
@@ -9391,6 +9728,7 @@ export class BaseScene extends Phaser.Scene {
       elevatorRideTotalMs: 0,
       elevatorRideFromFloorY: 0,
       elevatorRideToFloorY: 0,
+      elevatorPlan: this.createEmptyStaffElevatorPlan(),
       emoteCooldownMs: 5200 + (seedIdx % 6) * 1400,
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
@@ -9881,6 +10219,7 @@ export class BaseScene extends Phaser.Scene {
       elevatorRideTotalMs: 0,
       elevatorRideFromFloorY: 0,
       elevatorRideToFloorY: 0,
+      elevatorPlan: this.createEmptyStaffElevatorPlan(),
       emoteCooldownMs: 3000,
       baseScaleX: spr.scaleX,
       baseScaleY: spr.scaleY,
@@ -10030,9 +10369,8 @@ export class BaseScene extends Phaser.Scene {
           if (next.ty !== curr.ty && requireVerticalStructure) {
             const nextTile = this.mapSystem.getTile(next.tx, next.ty);
             const isVerticalLink =
-              currTile.structure === 'elevator' ||
+              (currTile.structure === 'elevator' && nextTile?.structure === 'elevator') ||
               currTile.structure === 'stairs' ||
-              nextTile?.structure === 'elevator' ||
               nextTile?.structure === 'stairs' ||
               (curr.ty === 0 && next.ty === 1);
             if (!isVerticalLink) continue;
@@ -10619,8 +10957,8 @@ export class BaseScene extends Phaser.Scene {
           staffTarget.hp = Math.max(0, staffTarget.hp - dmg);
           this.spawnDamageNumber(staffTarget.sprite.x, staffTarget.sprite.y - 36, dmg, 'enemy');
           const hitSprite = staffTarget.sprite;
-          hitSprite.setTintFill(PALETTE_HEX.PURE_WHITE);
-          this.time.delayedCall(100, () => {
+          hitSprite.setTint(0xff9c9c);
+          this.time.delayedCall(75, () => {
             if (hitSprite.active) hitSprite.clearTint();
           });
           if (staffTarget.hp <= 0) {
@@ -11263,33 +11601,401 @@ export class BaseScene extends Phaser.Scene {
     }
   }
 
+  private createEmptyStaffElevatorPlan(): StaffCrossFloorPlan {
+    return {
+      state: 'none',
+      goalTx: -1,
+      goalTy: -1,
+      path: [],
+      pathIndex: 0,
+      elevatorTx: -1,
+      fromTy: -1,
+      toTy: -1,
+      doorX: 0,
+      exitTargetX: 0,
+      cabinSlotOffsetX: 0,
+      stateMs: 0,
+      isStairs: false,
+      stairsRideMs: 0,
+      stairsRideTotalMs: 0,
+      stairsFromFloorY: 0,
+      stairsToFloorY: 0,
+    };
+  }
+
+  private resetStaffElevatorPlan(agent: AmbientStaffAgent): void {
+    const p = agent.elevatorPlan;
+    p.state = 'none';
+    p.goalTx = -1;
+    p.goalTy = -1;
+    p.path = [];
+    p.pathIndex = 0;
+    p.elevatorTx = -1;
+    p.fromTy = -1;
+    p.toTy = -1;
+    p.stateMs = 0;
+    p.isStairs = false;
+    p.stairsRideMs = 0;
+    p.stairsRideTotalMs = 0;
+  }
+
   /**
-   * 批25：人員跨層乘搭升降機／樓梯——記錄起訖樓層Y，由
-   * applyStaffProceduralVisual 逐幀插值＋淡出淡入，取代 setPosition 瞬移。
+   * 批26：檢查路徑內下一段跨層垂直段（合併同井道連續樓層為單次乘搭），設定 toElevator 狀態。
+   * 若剩餘路徑無垂直段但仍有同層水平目標，直接進入 exiting 步行至目標。
    */
-  private startStaffElevatorRide(
-    agent: AmbientStaffAgent,
-    linkX: number,
-    nextTy: number,
-    newFloorY: number
-  ): void {
-    agent.elevatorRideFromFloorY = agent.sprite.y - agent.footBottomPadPx;
-    agent.elevatorRideToFloorY = newFloorY;
-    agent.elevatorRideTotalMs = 420;
-    agent.elevatorRideMs = 420;
-    const prevTy = agent.ty;
-    agent.ty = nextTy;
-    agent.sprite.x = linkX;
-    agent.shadow.setPosition(linkX, agent.elevatorRideFromFloorY + 1);
-    agent.pauseMs = Math.max(agent.pauseMs, 460);
-    // 批25：人員經升降機跨層時，廂體順滑跟往目標層
-    const linkTx = Math.floor((linkX - this.mapOriginX) / GAME_CONSTANTS.CROSS_TILE_WIDTH);
-    const isElev =
-      this.mapSystem.getTile(linkTx, prevTy)?.structure === 'elevator' ||
-      this.mapSystem.getTile(linkTx, nextTy)?.structure === 'elevator';
-    if (isElev) {
-      this.moveElevatorCabinTo(linkTx, nextTy, agent.elevatorRideTotalMs);
+  private configureNextVerticalSegment(agent: AmbientStaffAgent): boolean {
+    const plan = agent.elevatorPlan;
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const currTx = Math.floor((agent.sprite.x - ox) / tw);
+    const path = plan.path;
+    if (plan.pathIndex >= path.length) {
+      this.resetStaffElevatorPlan(agent);
+      return false;
     }
+
+    // 尋找由目前 pathIndex 起第一處 ty 變化
+    let prev: TileCoord =
+      plan.pathIndex > 0 ? path[plan.pathIndex - 1]! : { tx: currTx, ty: agent.ty };
+    let vertStartIdx = -1;
+    for (let i = plan.pathIndex; i < path.length; i += 1) {
+      const step = path[i]!;
+      if (step.ty !== prev.ty) {
+        vertStartIdx = i;
+        break;
+      }
+      prev = step;
+    }
+
+    if (vertStartIdx < 0) {
+      // 剩餘全為同層水平路徑：步行至最終格
+      const finalTile = path[path.length - 1]!;
+      plan.elevatorTx = currTx;
+      plan.fromTy = agent.ty;
+      plan.toTy = agent.ty;
+      plan.exitTargetX = ox + finalTile.tx * tw + tw * 0.5;
+      plan.pathIndex = path.length;
+      plan.state = 'exiting';
+      plan.stateMs = 0;
+      plan.isStairs = false;
+      return true;
+    }
+
+    const entryTile = prev;
+    const shaftTx = entryTile.tx;
+    const fromTy = entryTile.ty;
+    let vertEndIdx = vertStartIdx;
+    let toTy = path[vertStartIdx]!.ty;
+    while (
+      vertEndIdx + 1 < path.length &&
+      path[vertEndIdx + 1]!.tx === shaftTx &&
+      path[vertEndIdx + 1]!.ty !== toTy
+    ) {
+      vertEndIdx += 1;
+      toTy = path[vertEndIdx]!.ty;
+    }
+
+    // 判斷此垂直段係咪完整升降機井道（起訖及中間每格均為 elevator）
+    const minTy = Math.min(fromTy, toTy);
+    const maxTy = Math.max(fromTy, toTy);
+    let allElevator = true;
+    for (let y = minTy; y <= maxTy; y += 1) {
+      if (this.mapSystem.getTile(shaftTx, y)?.structure !== 'elevator') {
+        allElevator = false;
+        break;
+      }
+    }
+
+    // 計算出廂後同層目標 X（取垂直段之後同層最遠連續點，直至下一次轉層或終點）
+    let exitTileTx = shaftTx;
+    let nextIdxAfterExit = vertEndIdx + 1;
+    for (let i = vertEndIdx + 1; i < path.length; i += 1) {
+      const s = path[i]!;
+      if (s.ty !== toTy) {
+        nextIdxAfterExit = i;
+        break;
+      }
+      exitTileTx = s.tx;
+      nextIdxAfterExit = i + 1;
+    }
+    if (exitTileTx === shaftTx) {
+      // 若目標正正喺井道格，出廂後略為企向相鄰可行走格避免佔用井道
+      if (this.mapSystem.canWalkOn(shaftTx - 1, toTy)) {
+        exitTileTx = shaftTx - 1;
+      } else if (this.mapSystem.canWalkOn(shaftTx + 1, toTy)) {
+        exitTileTx = shaftTx + 1;
+      }
+    }
+
+    const shaftX = ox + shaftTx * tw + tw * 0.5;
+    // 𨋢口等待位置：行近井道入口邊緣（左右視乎接近方向，已喺井道範圍內則就地準備入廂）
+    let doorX = shaftX;
+    if (agent.sprite.x < shaftX - tw * 0.38) {
+      doorX = shaftX - tw * 0.4;
+    } else if (agent.sprite.x > shaftX + tw * 0.38) {
+      doorX = shaftX + tw * 0.4;
+    }
+
+    // 多人同乘橫向排位偏移（-12..+12 px，完全鎖定喺 72px 廂體內）
+    const slotOffsets = [0, -10, 10, -16, 16];
+    let activeInShaft = 0;
+    for (let i = 0; i < this.ambientStaff.length; i += 1) {
+      const other = this.ambientStaff[i]!;
+      if (other === agent) continue;
+      const op = other.elevatorPlan;
+      if (
+        !op.isStairs &&
+        op.elevatorTx === shaftTx &&
+        (op.state === 'boarding' || op.state === 'riding')
+      ) {
+        activeInShaft += 1;
+      }
+    }
+
+    plan.elevatorTx = shaftTx;
+    plan.fromTy = fromTy;
+    plan.toTy = toTy;
+    plan.doorX = doorX;
+    plan.exitTargetX = ox + exitTileTx * tw + tw * 0.5;
+    plan.cabinSlotOffsetX = slotOffsets[activeInShaft % slotOffsets.length] ?? 0;
+    plan.pathIndex = nextIdxAfterExit;
+    plan.isStairs = !allElevator;
+    plan.state = 'toElevator';
+    plan.stateMs = 0;
+    plan.stairsRideMs = 0;
+    plan.stairsRideTotalMs = 0;
+    return true;
+  }
+
+  /**
+   * 批26：為員工指派跨層目標（經現有 BFS 驗證連通性；無升降機／樓梯連通時拒絕出發，絕不瞬移或跳落）
+   */
+  private assignStaffCrossFloorGoal(
+    agent: AmbientStaffAgent,
+    goalTx: number,
+    goalTy: number
+  ): boolean {
+    if (goalTy < 1 || goalTy >= this.mapSystem.height - 1) return false;
+    if (!this.mapSystem.canWalkOn(goalTx, goalTy)) return false;
+
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const ox = this.mapOriginX;
+    const currTx = Math.floor((agent.sprite.x - ox) / tw);
+    const currTy = agent.ty;
+    if (currTx === goalTx && currTy === goalTy) {
+      return false;
+    }
+
+    const path = this.findUndergroundPath({ tx: currTx, ty: currTy }, { tx: goalTx, ty: goalTy });
+    if (path.length === 0) return false;
+    const last = path[path.length - 1]!;
+    // 嚴格檢查 BFS 是否真正可達目標樓層（未連通時唔准亂跳）
+    if (last.ty !== goalTy) {
+      return false;
+    }
+    // 額外確認唔會經地面 ty=0 繞路
+    for (let i = 0; i < path.length; i += 1) {
+      if (path[i]!.ty < 1) return false;
+    }
+
+    const plan = agent.elevatorPlan;
+    plan.goalTx = last.tx;
+    plan.goalTy = last.ty;
+    plan.path = path;
+    plan.pathIndex = 0;
+    agent.pauseMs = 0;
+    return this.configureNextVerticalSegment(agent);
+  }
+
+  /**
+   * 批26：執行員工升降機段狀態機（toElevator → boarding → riding → exiting）
+   * 回傳 true 代表此幀位置與視覺已由升降機流程接管。
+   */
+  private stepStaffElevatorPlan(
+    agent: AmbientStaffAgent,
+    delta: number,
+    dt: number,
+    baseFloorY: number,
+    tw: number,
+    th: number,
+    ox: number,
+    walkSpeed: number,
+    inView: boolean
+  ): boolean {
+    const plan = agent.elevatorPlan;
+    if (plan.state === 'none') return false;
+
+    const shaftX = ox + plan.elevatorTx * tw + tw * 0.5;
+    const currentFloorY = baseFloorY + agent.ty * th;
+
+    if (plan.state === 'toElevator') {
+      const dx = plan.doorX - agent.sprite.x;
+      const step = walkSpeed * dt;
+      if (Math.abs(dx) <= Math.max(3, step)) {
+        agent.sprite.x = plan.doorX;
+        plan.state = 'boarding';
+        plan.stateMs = 0;
+        // 若係升降機，確保廂體已建立
+        if (!plan.isStairs) {
+          this.syncElevatorCabinForColumn(plan.elevatorTx);
+        }
+        this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'idle', 0, inView);
+        return true;
+      }
+      const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
+      const nextX = agent.sprite.x + moveDir * step;
+      const nextTx = Math.floor((nextX + moveDir * 10 - ox) / tw);
+      if (!this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+        this.resetStaffElevatorPlan(agent);
+        return false;
+      }
+      agent.dir = moveDir;
+      agent.sprite.x = nextX;
+      this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'walk', walkSpeed, inView);
+      return true;
+    }
+
+    if (plan.state === 'boarding') {
+      if (plan.isStairs) {
+        // 樓梯直接行到格心並開始平滑上下
+        const dx = shaftX - agent.sprite.x;
+        const step = walkSpeed * dt;
+        if (Math.abs(dx) > Math.max(2, step)) {
+          const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
+          agent.dir = moveDir;
+          agent.sprite.x += moveDir * step;
+          this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'walk', walkSpeed, inView);
+          return true;
+        }
+        agent.sprite.x = shaftX;
+        plan.stairsFromFloorY = baseFloorY + plan.fromTy * th;
+        plan.stairsToFloorY = baseFloorY + plan.toTy * th;
+        plan.stairsRideTotalMs = Math.max(380, Math.abs(plan.toTy - plan.fromTy) * 420);
+        plan.stairsRideMs = plan.stairsRideTotalMs;
+        plan.state = 'riding';
+        plan.stateMs = 0;
+        this.applyStaffProceduralVisual(agent, delta, plan.stairsFromFloorY, 'walk', walkSpeed, inView);
+        return true;
+      }
+
+      // 升降機：等待廂體到達 fromTy，再開步企入廂體槽位
+      this.syncElevatorCabinForColumn(plan.elevatorTx);
+      const cabin = this.elevatorCabins.get(plan.elevatorTx);
+      if (!cabin) {
+        this.resetStaffElevatorPlan(agent);
+        return false;
+      }
+      const fromCabinY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + plan.fromTy * th + th * 0.5;
+      const cabinAtFloor =
+        Math.abs(cabin.sprite.y - fromCabinY) <= 1.5 &&
+        !cabin.moving &&
+        !(cabin.tween && cabin.tween.isPlaying());
+
+      if (!cabinAtFloor) {
+        // 廂體未到：喺𨋢口面向井道待機等候
+        if (Math.abs(shaftX - agent.sprite.x) > 2) {
+          agent.dir = shaftX >= agent.sprite.x ? 1 : -1;
+        }
+        this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'idle', 0, inView);
+        return true;
+      }
+
+      // 廂體已到：行入廂內橫向排位 slotX
+      const slotX = shaftX + plan.cabinSlotOffsetX;
+      const dx = slotX - agent.sprite.x;
+      const step = walkSpeed * dt;
+      if (Math.abs(dx) > Math.max(2, step)) {
+        const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
+        agent.dir = moveDir;
+        agent.sprite.x += moveDir * step;
+        this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'walk', walkSpeed, inView);
+        return true;
+      }
+
+      // 已企定入廂體內：短暫關門節拍後鎖定乘梯
+      agent.sprite.x = slotX;
+      plan.stateMs += delta;
+      this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'idle', 0, inView);
+      if (plan.stateMs >= 140) {
+        plan.state = 'riding';
+        plan.stateMs = 0;
+      }
+      return true;
+    }
+
+    if (plan.state === 'riding') {
+      if (plan.isStairs) {
+        plan.stairsRideMs = Math.max(0, plan.stairsRideMs - delta);
+        const total = Math.max(1, plan.stairsRideTotalMs);
+        const progress = Phaser.Math.Clamp(1 - plan.stairsRideMs / total, 0, 1);
+        const interpFloorY = Phaser.Math.Linear(
+          plan.stairsFromFloorY,
+          plan.stairsToFloorY,
+          Phaser.Math.Easing.Sine.InOut(progress)
+        );
+        agent.sprite.x = shaftX;
+        agent.ty = Math.round((interpFloorY - baseFloorY) / th);
+        this.applyStaffProceduralVisual(agent, delta, interpFloorY, 'walk', walkSpeed, inView);
+        if (plan.stairsRideMs <= 0) {
+          agent.ty = plan.toTy;
+          plan.state = 'exiting';
+          plan.stateMs = 0;
+        }
+        return true;
+      }
+
+      // 升降機 riding：位置嚴格鎖定於廂體內，y 與廂體 sprite.y 完全同步，不可自行行/跌
+      const cabin = this.elevatorCabins.get(plan.elevatorTx);
+      if (!cabin) {
+        agent.ty = plan.toTy;
+        this.resetStaffElevatorPlan(agent);
+        return false;
+      }
+      const cabinFloorY = cabin.sprite.y + th * 0.5 - 4;
+      const baseCabinCenterY = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th * 0.5;
+      agent.sprite.x = shaftX + plan.cabinSlotOffsetX;
+      agent.ty = Math.round((cabin.sprite.y - baseCabinCenterY) / th);
+      agent.sprite.setAlpha(1);
+      agent.shadow.setAlpha(1);
+      this.applyStaffProceduralVisual(agent, delta, cabinFloorY, 'idle', 0, inView);
+
+      const toCabinY = baseCabinCenterY + plan.toTy * th;
+      if (Math.abs(cabin.sprite.y - toCabinY) <= 1.0) {
+        agent.ty = plan.toTy;
+        plan.state = 'exiting';
+        plan.stateMs = 0;
+      }
+      return true;
+    }
+
+    // plan.state === 'exiting'：廂體到達目標層後出廂並步行至目標位置
+    const destX = plan.exitTargetX;
+    const dx = destX - agent.sprite.x;
+    const step = walkSpeed * dt;
+    if (Math.abs(dx) <= Math.max(3, step)) {
+      agent.sprite.x = destX;
+      this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'idle', 0, inView);
+      if (plan.pathIndex < plan.path.length) {
+        // 若路徑仍有後續轉層段，自動銜接下一段
+        this.configureNextVerticalSegment(agent);
+      } else {
+        this.resetStaffElevatorPlan(agent);
+        agent.pauseMs = 500;
+      }
+      return true;
+    }
+
+    const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
+    const nextX = agent.sprite.x + moveDir * step;
+    const nextTx = Math.floor((nextX + moveDir * 10 - ox) / tw);
+    if (!this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+      this.resetStaffElevatorPlan(agent);
+      return false;
+    }
+    agent.dir = moveDir;
+    agent.sprite.x = nextX;
+    this.applyStaffProceduralVisual(agent, delta, currentFloorY, 'walk', walkSpeed, inView);
+    return true;
   }
 
   /**
@@ -11306,10 +12012,9 @@ export class BaseScene extends Phaser.Scene {
       if (!tCurr || !tNext) continue;
       if (tCurr.geology !== 'excavated' || tNext.geology !== 'excavated') continue;
       const isLink =
+        (tCurr.structure === 'elevator' && tNext.structure === 'elevator') ||
         tCurr.structure === 'stairs' ||
-        tCurr.structure === 'elevator' ||
-        tNext.structure === 'stairs' ||
-        tNext.structure === 'elevator';
+        tNext.structure === 'stairs';
       if (!isLink) continue;
       const d = Math.abs(tx - fromTx);
       if (d < bestDist) {
@@ -11332,7 +12037,13 @@ export class BaseScene extends Phaser.Scene {
     tw: number,
     inView: boolean
   ): boolean {
-    // 批25：乘搭升降機途中唔好俾入侵反應邏輯拉走， ride 完先繼續
+    // 批26：正在入廂或乘搭升降機途中，由升降機狀態機全權接管，唔俾入侵邏輯拉走／瞬移
+    if (
+      agent.elevatorPlan.state === 'boarding' ||
+      agent.elevatorPlan.state === 'riding'
+    ) {
+      return false;
+    }
     if (agent.elevatorRideMs > 0) {
       this.applyStaffProceduralVisual(agent, delta, floorY, 'intercept', 0, inView);
       return true;
@@ -11460,48 +12171,21 @@ export class BaseScene extends Phaser.Scene {
         if (interceptFloor > 0) {
           agent.reaction = 'engage';
           agent.interceptTargetTy = interceptFloor;
-          const stepDir: 1 | -1 = interceptFloor > agent.ty ? 1 : -1;
-          const currTx = Math.floor((agent.sprite.x - this.mapOriginX) / tw);
-          const linkTx = this.findNearestVerticalLinkTx(currTx, agent.ty, stepDir);
-          if (linkTx >= 0) {
-            const linkX = this.mapOriginX + linkTx * tw + tw * 0.5;
-            const dx = linkX - agent.sprite.x;
-            const interceptSpeed = agent.speed * 1.35;
-            if (Math.abs(dx) <= 10) {
-              const nextTy = agent.ty + stepDir;
-              if (this.mapSystem.canWalkOn(linkTx, nextTy)) {
-                const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
-                const newFloorY =
-                  this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + (nextTy + 1) * th - 4;
-                this.startStaffElevatorRide(agent, linkX, nextTy, newFloorY);
-                this.applyStaffProceduralVisual(
-                  agent,
-                  delta,
-                  newFloorY,
-                  'intercept',
-                  interceptSpeed,
-                  inView
-                );
-                return true;
-              }
-            } else {
-              const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
-              agent.dir = moveDir;
-              const nextX = agent.sprite.x + moveDir * interceptSpeed * dt;
-              const nextTx = Math.floor((nextX + moveDir * 12 - this.mapOriginX) / tw);
-              if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
-                agent.sprite.x = nextX;
-                this.applyStaffProceduralVisual(
-                  agent,
-                  delta,
-                  floorY,
-                  'intercept',
-                  interceptSpeed,
-                  inView
-                );
-                return true;
-              }
+          if (agent.elevatorPlan.state === 'none') {
+            const stepDir: 1 | -1 = interceptFloor > agent.ty ? 1 : -1;
+            const currTx = Math.floor((agent.sprite.x - this.mapOriginX) / tw);
+            const linkTx = this.findNearestVerticalLinkTx(currTx, agent.ty, stepDir);
+            if (linkTx >= 0) {
+              const goalTx = this.mapSystem.canWalkOn(linkTx - 1, interceptFloor)
+                ? linkTx - 1
+                : this.mapSystem.canWalkOn(linkTx + 1, interceptFloor)
+                  ? linkTx + 1
+                  : linkTx;
+              this.assignStaffCrossFloorGoal(agent, goalTx, interceptFloor);
             }
+          }
+          if (agent.elevatorPlan.state !== 'none') {
+            return false;
           }
         }
       }
@@ -11566,6 +12250,9 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private updateAmbientStaff(delta: number): void {
+    // 批26：同幀先步進升降機廂體，確保 riding 員工 y 與廂體完全同步
+    this.updateElevatorCabins(delta);
+
     const staff = this.ambientStaff;
     const count = staff.length;
     if (count === 0) return;
@@ -11615,6 +12302,30 @@ export class BaseScene extends Phaser.Scene {
         agent.reaction = 'ambient';
       }
 
+      // 批26：執行中嘅跨層升降機狀態機（無論在屏或離屏都完整步進，杜絕跳層／瞬移／滯留）
+      if (agent.elevatorPlan.state !== 'none') {
+        const planSpeed =
+          agent.reaction === 'engage'
+            ? agent.speed * 1.35
+            : agent.speed * moraleWorkSpeed;
+        if (
+          this.stepStaffElevatorPlan(
+            agent,
+            delta,
+            dt,
+            baseFloorY,
+            tw,
+            th,
+            ox,
+            planSpeed,
+            inView
+          )
+        ) {
+          agent.offscreenAccumMs = 0;
+          continue;
+        }
+      }
+
       // 離屏人員：受每幀更新上限節流，僅維持基礎走廊位移，略過所有細部動畫與表情運算
       if (!inView) {
         if (offscreenUpdated >= offscreenBudget) {
@@ -11659,18 +12370,29 @@ export class BaseScene extends Phaser.Scene {
       const leader = agent.patrolLeader;
       if (leader !== null && leader.sprite.visible && leader.reaction === 'ambient') {
         if (agent.ty !== leader.ty) {
-          const newFloorY = baseFloorY + leader.ty * th;
-          this.startStaffElevatorRide(agent, leader.sprite.x, leader.ty, newFloorY);
-          agent.dir = leader.dir;
-          this.refreshAgentWorkStyle(agent, Math.floor((leader.sprite.x - ox) / tw), agent.ty);
-          this.applyStaffProceduralVisual(
-            agent,
-            delta,
-            newFloorY,
-            agent.workStyle === 'idle' ? 'idle' : 'work',
-            0,
-            true
-          );
+          const leaderTx = Math.floor((leader.sprite.x - ox) / tw);
+          if (this.assignStaffCrossFloorGoal(agent, leaderTx, leader.ty)) {
+            this.stepStaffElevatorPlan(
+              agent,
+              delta,
+              dt,
+              baseFloorY,
+              tw,
+              th,
+              ox,
+              agent.speed * 1.15,
+              true
+            );
+          } else {
+            this.applyStaffProceduralVisual(
+              agent,
+              delta,
+              floorY,
+              agent.workStyle === 'idle' ? 'idle' : 'work',
+              0,
+              true
+            );
+          }
           continue;
         }
 
@@ -11743,27 +12465,27 @@ export class BaseScene extends Phaser.Scene {
             const stepDir: 1 | -1 = desiredFloor > agent.ty ? 1 : -1;
             const linkTx = this.findNearestVerticalLinkTx(currTx, agent.ty, stepDir);
             if (linkTx >= 0) {
-              const linkX = ox + linkTx * tw + tw * 0.5;
-              const dx = linkX - agent.sprite.x;
-              if (Math.abs(dx) <= 10) {
-                const nextTy = agent.ty + stepDir;
-                if (this.mapSystem.canWalkOn(linkTx, nextTy)) {
-                  const newFloorY = baseFloorY + nextTy * th;
-                  this.startStaffElevatorRide(agent, linkX, nextTy, newFloorY);
-                  continue;
-                }
-              } else {
-                const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
-                const nextX = agent.sprite.x + moveDir * walkSpeed * dt;
-                const nextTx = Math.floor((nextX + moveDir * 14 - ox) / tw);
-                if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
-                  agent.dir = moveDir;
-                  agent.sprite.x = nextX;
-                  this.applyStaffProceduralVisual(agent, delta, floorY, 'walk', walkSpeed, true);
-                  continue;
-                }
+              const goalTx = this.mapSystem.canWalkOn(linkTx - 1, desiredFloor)
+                ? linkTx - 1
+                : this.mapSystem.canWalkOn(linkTx + 1, desiredFloor)
+                  ? linkTx + 1
+                  : linkTx;
+              if (this.assignStaffCrossFloorGoal(agent, goalTx, desiredFloor)) {
+                this.stepStaffElevatorPlan(
+                  agent,
+                  delta,
+                  dt,
+                  baseFloorY,
+                  tw,
+                  th,
+                  ox,
+                  walkSpeed,
+                  true
+                );
+                continue;
               }
-            } else if (route.floors.length > 1) {
+            }
+            if (route.floors.length > 1) {
               // 該樓層尚未以樓梯／電梯連通，切往路線下一個可達樓層
               agent.patrolRouteFloorIdx = (agent.patrolRouteFloorIdx + 1) % route.floors.length;
             }
@@ -11795,11 +12517,23 @@ export class BaseScene extends Phaser.Scene {
         ) {
           const tryDir = this.rng() < 0.5 ? -1 : 1;
           const targetTy = agent.ty + tryDir;
-          if (this.mapSystem.canWalkOn(currTx, targetTy)) {
-            const newX = ox + currTx * tw + tw * 0.5;
-            const newFloorY = baseFloorY + targetTy * th;
-            this.startStaffElevatorRide(agent, newX, targetTy, newFloorY);
-            continue;
+          const targetTile = this.mapSystem.getTile(currTx, targetTy);
+          const connected =
+            targetTy >= 1 &&
+            targetTile !== null &&
+            targetTile.geology === 'excavated' &&
+            ((currTile.structure === 'elevator' && targetTile.structure === 'elevator') ||
+              currTile.structure === 'stairs' ||
+              targetTile.structure === 'stairs');
+          if (connected) {
+            const goalTx = this.mapSystem.canWalkOn(currTx - 1, targetTy)
+              ? currTx - 1
+              : this.mapSystem.canWalkOn(currTx + 1, targetTy)
+                ? currTx + 1
+                : currTx;
+            if (this.assignStaffCrossFloorGoal(agent, goalTx, targetTy)) {
+              continue;
+            }
           }
         }
 
@@ -13808,8 +14542,12 @@ export class BaseScene extends Phaser.Scene {
             : hasGiantMonstersSheet && mFrame !== undefined
               ? mFrame
               : undefined;
-        const bossX = ox + (centerTx + 11.4 + bIdx * 1.4) * tw;
         const variantScale = variantVisual?.scaleMult ?? 1;
+        const bossSpacingPx = Math.max(180, Math.round(160 * variantScale) + 20);
+        const maxBossX = ox + (this.mapSystem.width - 1.5) * tw;
+        const totalBossSpan = Math.max(0, bossSpawnCount - 1) * bossSpacingPx;
+        const firstBossX = Math.min(ox + (centerTx + 11.4) * tw, maxBossX - totalBossSpan);
+        const bossX = Math.max(ox + (centerTx + 3.5) * tw, firstBossX + bIdx * bossSpacingPx);
         const bossShadow = this.add
           .image(bossX, groundY + 1, 'unit-shadow')
           .setOrigin(0.5, 0.5)
@@ -13885,6 +14623,7 @@ export class BaseScene extends Phaser.Scene {
         this.liveEnemies.push({
           sprite: bossSpr,
           shadow: bossShadow,
+          unitId: monsterDef.id,
           name: bossDisplayName,
           isGiant: true,
           isGiantMonster: useGiantMonsterArt,
@@ -17724,8 +18463,8 @@ export class BaseScene extends Phaser.Scene {
         isGiant
       );
     } else {
-      sprite.setTintFill(PALETTE_HEX.PURE_WHITE);
-      this.time.delayedCall(110, () => {
+      sprite.setTint(0xff9c9c);
+      this.time.delayedCall(75, () => {
         if (!sprite.active) return;
         if (restoreTint !== undefined) {
           sprite.setTint(restoreTint);
@@ -19095,10 +19834,14 @@ export class BaseScene extends Phaser.Scene {
     enemy.weakPartHits = (enemy.weakPartHits ?? 0) + 1;
     const isPartBreak = enemy.weakPartHits % 3 === 0 || (hitWeakness && enemy.weakPartHits % 2 === 0);
 
-    // 部位受擊高光閃爍（保留變體著色）
+    // 部位受擊高光閃爍（保留變體著色；破部位保留金閃，普通弱點受擊用相乘紅閃避免全白過曝）
     const restoreTint = enemy.variantTint;
-    enemy.sprite.setTintFill(isPartBreak ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.PURE_WHITE);
-    this.time.delayedCall(isPartBreak ? 140 : 90, () => {
+    if (isPartBreak) {
+      enemy.sprite.setTintFill(PALETTE_HEX.GOLD_BRIGHT);
+    } else {
+      enemy.sprite.setTint(0xff9c9c);
+    }
+    this.time.delayedCall(isPartBreak ? 140 : 70, () => {
       if (!enemy.sprite.active) return;
       if (restoreTint !== undefined) {
         enemy.sprite.setTint(restoreTint);
@@ -22884,6 +23627,7 @@ export class BaseScene extends Phaser.Scene {
     if (this.inBattle) return;
     this.currentTool = tool;
     this.updateTrapPlacementPreview(this.lastHoverCoord);
+    this.rebuildBuildHintOverlay();
     this.emitHudState();
   }
 
@@ -22998,6 +23742,7 @@ export class BaseScene extends Phaser.Scene {
         // 起完房自動切返移動工具，避免誤連點再起同款房
         this.currentTool = 'move';
         this.updateTrapPlacementPreview(this.lastHoverCoord);
+        this.markSpaceConnectionsDirty();
       }
       this.lastMessage = res.message;
       if (res.ok) {
@@ -23037,6 +23782,7 @@ export class BaseScene extends Phaser.Scene {
         }
         audioSystem.playSfx('build');
         this.rebuildRoomVisuals();
+        this.markBuildHintDirty();
       }
       this.lastMessage = res.message;
       this.emitHudState();
@@ -23073,6 +23819,7 @@ export class BaseScene extends Phaser.Scene {
         this.spawnPixelBurst(tile.tx, tile.ty, 'fx-gold', 5);
         audioSystem.playSfx('build');
         this.rebuildRoomVisuals();
+        this.markBuildHintDirty();
       }
       this.lastMessage = res.message;
       this.emitHudState();
@@ -23102,6 +23849,7 @@ export class BaseScene extends Phaser.Scene {
           this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
         this.rebuildRoomVisuals();
         this.syncAmbientStaffPopulation();
+        this.markSpaceConnectionsDirty();
       }
       this.lastMessage = res.message;
       this.emitHudState();
@@ -23260,6 +24008,8 @@ export class BaseScene extends Phaser.Scene {
   }
 
   private emitHudState(): void {
+    // dev mode 無限資金：每次 HUD 同步前回填（正常模式 devModeActive=false，零影響）
+    if (this.devModeActive) this.refillDevResources();
     const hoverData = this.lastHoverCoord
       ? this.mapSystem.getTile(this.lastHoverCoord.tx, this.lastHoverCoord.ty)
       : null;
@@ -23746,10 +24496,118 @@ export class BaseScene extends Phaser.Scene {
     if (typeof window === 'undefined' || !window.location) return false;
     try {
       const params = new URLSearchParams(window.location.search);
-      return params.get('qa') === '1';
+      // dev mode（?dev=1）同時啟用 qa hook，方便無限生成／testing
+      return params.get('qa') === '1' || params.get('dev') === '1';
     } catch {
       return false;
     }
+  }
+
+  private devModeActive = false;
+
+  /** dev mode 資源回填上限（無限資金）；正常模式完全唔行呢段 */
+  private refillDevResources(): void {
+    const s = this.economySystem.state;
+    s.funds = ECONOMY_LIMITS.MAX_FUNDS;
+    s.food = ECONOMY_LIMITS.MAX_FOOD;
+    s.ammo = ECONOMY_LIMITS.MAX_AMMO;
+    s.goods = ECONOMY_LIMITS.MAX_GOODS;
+    s.bankrupt = false;
+    s.foodShortage = false;
+  }
+
+  private installDevModeIfEnabled(): void {
+    if (!isDevModeEnabled()) return;
+    this.devModeActive = true;
+    this.refillDevResources();
+    // 畫面標示，避免誤以為正常模式
+    this.add
+      .text(8, 104, 'DEV MODE 無限資金（?dev=1）', {
+        fontSize: '14px',
+        color: '#ffd94d',
+        backgroundColor: 'rgba(0,0,0,0.55)',
+        padding: { x: 6, y: 3 },
+      })
+      .setScrollFactor(0)
+      .setDepth(99999);
+    const devState = (): Record<string, unknown> => ({
+      devMode: true,
+      funds: this.economySystem.state.funds,
+      food: this.economySystem.state.food,
+      ammo: this.economySystem.state.ammo,
+      goods: this.economySystem.state.goods,
+      roomCount: this.roomSystem.rooms.length,
+      rooms: this.roomSystem.rooms.map((r) => ({
+        type: r.type,
+        tx: r.tx,
+        ty: r.ty,
+        status: r.status,
+      })),
+    });
+    const hook: DevModeHook = {
+      state: devState,
+      refill: (): Record<string, unknown> => {
+        this.refillDevResources();
+        this.emitHudState();
+        return devState();
+      },
+      spawnUnit: (id: string, side: 'player' | 'enemy'): Record<string, unknown> => {
+        const qa = this.qaHookRef;
+        if (!qa) return { ok: false, reason: 'qa hook 未掛載' };
+        qa.spawnQaUnit(id, side);
+        return { ok: true, id, side, ...devState() };
+      },
+      buildRoomFree: (roomId: string, tx: number, ty: number): Record<string, unknown> => {
+        const def = ALL_ROOMS[roomId as RoomId];
+        if (!def) return { ok: false, reason: `未知房間 ${roomId}` };
+        for (let dx = 0; dx < def.width; dx += 1) {
+          for (let dy = 0; dy < def.height; dy += 1) {
+            const tile = this.mapSystem.getTile(tx + dx, ty + dy);
+            if (tile && tile.geology !== 'excavated') {
+              tile.geology = 'excavated';
+              tile.structure = 'none';
+              tile.hiddenTreasure = null;
+            }
+            this.refreshTileVisual(tx + dx, ty + dy, true);
+          }
+        }
+        this.refillDevResources();
+        const res = this.roomSystem.buildRoom(
+          roomId as RoomId,
+          tx,
+          ty,
+          this.mapSystem,
+          this.economySystem.state.funds
+        );
+        if (res.ok && res.affectedRoom && res.affectedRoom.remainingBuildHours > 0) {
+          this.roomSystem.advanceBuildQueue(
+            res.affectedRoom.remainingBuildHours,
+            this.mapSystem
+          );
+        }
+        this.roomSystem.recomputePower(this.mapSystem);
+        this.rebuildRoomVisuals();
+        this.markSpaceConnectionsDirty();
+        this.flushSpaceConnectionsIfDirty();
+        this.refillDevResources();
+        this.emitHudState();
+        return {
+          ok: res.ok,
+          message: res.message ?? null,
+          roomId,
+          tx,
+          ty,
+          status: res.affectedRoom?.status ?? null,
+          ...devState(),
+        };
+      },
+    };
+    window.__SECRET_BASE_DEV__ = hook;
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      if (window.__SECRET_BASE_DEV__ === hook) {
+        delete window.__SECRET_BASE_DEV__;
+      }
+    });
   }
 
   private getQaStateSnapshot(): QaStateSnapshot {
@@ -23899,6 +24757,7 @@ export class BaseScene extends Phaser.Scene {
     return {
       liveBattleActive: this.liveBattleActive,
       inBattle: this.inBattle,
+      currentTool: this.currentTool,
       pendingDeploy: this.pendingDeployWave !== null,
       bankrupt: this.economySystem.state.bankrupt,
       bankruptReason: this.economySystem.state.bankruptReason,
@@ -24120,10 +24979,16 @@ export class BaseScene extends Phaser.Scene {
 
     const orderedMobileEnemies = activeEnemies
       .filter((e) => !e.isOutpost && !e.isTurretDefender)
-      .sort((a, b) => (a.heroActionSpec ? 0 : 1) - (b.heroActionSpec ? 0 : 1));
-    for (let i = 0; i < orderedMobileEnemies.length; i += 1) {
-      const e = orderedMobileEnemies[i]!;
-      const ex = enemyFrontX + i * 14;
+      .sort((a, b) => (a.isGiant ? 1 : 0) - (b.isGiant ? 1 : 0) || (a.heroActionSpec ? 0 : 1) - (b.heroActionSpec ? 0 : 1));
+    const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const minEnemyX = this.mapOriginX + 1.5 * tw;
+    const maxEnemyX = this.mapOriginX + (this.mapSystem.width - 1.5) * tw;
+    const regularEnemies = orderedMobileEnemies.filter((e) => !e.isGiant);
+    const giantEnemies = orderedMobileEnemies.filter((e) => e.isGiant);
+
+    for (let i = 0; i < regularEnemies.length; i += 1) {
+      const e = regularEnemies[i]!;
+      const ex = Phaser.Math.Clamp(enemyFrontX + i * 20, minEnemyX, maxEnemyX);
       const ey = e.flying ? e.sprite.y : groundY;
       e.motion.lastAppliedOffsetX = 0;
       const enemyFlipX = !e.motion.defaultFacesLeft;
@@ -24131,6 +24996,24 @@ export class BaseScene extends Phaser.Scene {
       e.motion.currentFlipX = enemyFlipX;
       e.motion.desiredFlipX = enemyFlipX;
       e.shadow.setPosition(ex, groundY + 1);
+    }
+
+    if (giantEnemies.length > 0) {
+      const giantSpacingPx = 176;
+      const totalGiantSpan = (giantEnemies.length - 1) * giantSpacingPx;
+      const preferredStart = enemyFrontX + (regularEnemies.length > 0 ? 72 : 24);
+      const giantStartX = Math.max(minEnemyX, Math.min(preferredStart, maxEnemyX - totalGiantSpan));
+      for (let i = 0; i < giantEnemies.length; i += 1) {
+        const e = giantEnemies[i]!;
+        const ex = Math.min(maxEnemyX, giantStartX + i * giantSpacingPx);
+        const ey = e.flying ? e.sprite.y : groundY;
+        e.motion.lastAppliedOffsetX = 0;
+        const enemyFlipX = !e.motion.defaultFacesLeft;
+        e.sprite.setPosition(ex, ey).setFlipX(enemyFlipX);
+        e.motion.currentFlipX = enemyFlipX;
+        e.motion.desiredFlipX = enemyFlipX;
+        e.shadow.setPosition(ex, groundY + 1);
+      }
     }
   }
 
@@ -24226,6 +25109,7 @@ export class BaseScene extends Phaser.Scene {
               this.economySystem.calculateDailyMaintenance(this.roomSystem.rooms);
             this.rebuildRoomVisuals();
             this.syncAmbientStaffPopulation();
+            this.markSpaceConnectionsDirty();
             this.emitHudState();
             return res.affectedRoom;
           }
@@ -24346,6 +25230,7 @@ export class BaseScene extends Phaser.Scene {
     }
     this.rebuildRoomVisuals();
     this.syncAmbientStaffPopulation();
+    this.markSpaceConnectionsDirty();
     this.emitHudState();
     if (hangar) {
       const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
@@ -24366,12 +25251,185 @@ export class BaseScene extends Phaser.Scene {
     const entranceX = ox + centerTx * tw;
 
     if (side === 'enemy') {
+      const monsterDef = GIANT_MONSTER_UNITS.find((u) => u.id === id);
+      if (monsterDef) {
+        const giantIdx = this.liveEnemies.filter((e) => e.isGiant).length;
+        const variantVisual = getGiantMonsterVariantVisual(monsterDef.id);
+        const mFrame = getGiantMonsterSheetFrame(monsterDef.id);
+        const giantMonstersTexKey = resolveGiantMonstersSheetKey(this.textures);
+        const hasGiantMonstersSheet = this.textures.exists(giantMonstersTexKey);
+        const monsterWalkSpec = getGiantWalkAnimSpec(monsterDef.id);
+        const hasMonsterWalkSheet = Boolean(
+          monsterWalkSpec && this.textures.exists(monsterWalkSpec.sheetKey)
+        );
+        const monsterActionSpec = getGiantActionAnimSpec(monsterDef.id);
+        const hasMonsterActionSheet = Boolean(
+          monsterActionSpec && this.textures.exists(monsterActionSpec.sheetKey)
+        );
+        const useGiantMonsterArt =
+          hasMonsterWalkSheet ||
+          hasMonsterActionSheet ||
+          (hasGiantMonstersSheet && mFrame !== undefined);
+        const monsterIdleTex = hasMonsterWalkSheet
+          ? monsterWalkSpec!.sheetKey
+          : hasMonsterActionSheet
+            ? monsterActionSpec!.sheetKey
+            : hasGiantMonstersSheet && mFrame !== undefined
+              ? giantMonstersTexKey
+              : 'enemy-mech-sheet';
+        const monsterIdleFrame = hasMonsterWalkSheet
+          ? 0
+          : hasMonsterActionSheet
+            ? monsterActionSpec!.idleFrame
+            : hasGiantMonstersSheet && mFrame !== undefined
+              ? mFrame
+              : 0;
+        const variantScale = variantVisual?.scaleMult ?? 1;
+        const qaGiantSpacingPx = Math.max(176, Math.round(156 * variantScale) + 20);
+        const qaMinBossX = Math.round(ox + 1.5 * tw);
+        const qaMaxBossX = Math.round(ox + (this.mapSystem.width - 1.5) * tw);
+        const qaStartBossX = Math.round(ox + (centerTx + 2.2) * tw);
+        const existingGiants = this.liveEnemies
+          .filter((e) => e.isGiant && e.hp > 0 && e.sprite && e.sprite.active)
+          .sort((a, b) => a.sprite.x - b.sprite.x);
+        let bossX =
+          existingGiants.length === 0
+            ? qaStartBossX
+            : Math.round(existingGiants[existingGiants.length - 1]!.sprite.x) + qaGiantSpacingPx;
+        if (bossX > qaMaxBossX) {
+          bossX = qaMaxBossX;
+        }
+        const bossShadow = this.add
+          .image(bossX, groundY + 1, 'unit-shadow')
+          .setOrigin(0.5, 0.5)
+          .setScale(3.1 * variantScale);
+        const bSize = Math.round(156 * variantScale);
+        const bossSpr = this.add
+          .sprite(bossX, groundY, monsterIdleTex, monsterIdleFrame)
+          .setOrigin(0.5, 1)
+          .setDisplaySize(bSize, bSize);
+        if (variantVisual) {
+          bossSpr.setTint(variantVisual.tint);
+        }
+        this.applyFactionOutlineGlow(bossSpr, 'enemy', true);
+        this.surfaceBattleLayer.add([bossShadow, bossSpr]);
+        const monsterWalkAnimKey =
+          hasMonsterWalkSheet &&
+          monsterWalkSpec &&
+          this.anims.exists(monsterWalkSpec.animKey)
+            ? monsterWalkSpec.animKey
+            : undefined;
+        const monsterProfile = resolveBossProfileByNameOrId(
+          monsterDef.id,
+          monsterDef.name,
+          this.missionId
+        );
+        this.liveEnemies.push({
+          sprite: bossSpr,
+          shadow: bossShadow,
+          unitId: monsterDef.id,
+          name: monsterDef.name,
+          isGiant: true,
+          isGiantMonster: useGiantMonsterArt,
+          isR1Villain: false,
+          idleTextureKey: monsterIdleTex,
+          idleFrame: monsterIdleFrame,
+          walkAnimKey: monsterWalkAnimKey,
+          actionSpec: hasMonsterActionSheet ? monsterActionSpec : undefined,
+          attackCount: 0,
+          flying: false,
+          hp: monsterDef.maxHp,
+          maxHp: monsterDef.maxHp,
+          shield: 0,
+          maxShield: 0,
+          atk: monsterDef.atk,
+          speed: monsterDef.speed === 'normal' ? 32 : 24,
+          fireCooldownMs: 950,
+          rangePx: 255,
+          motion: createProceduralMotionState(bossSpr, bossShadow, {
+            isGiant: true,
+            isFlying: false,
+            hasWalkFrames: monsterWalkAnimKey !== undefined,
+            hasActionFrames: hasMonsterActionSheet,
+            weightClass: 'giant',
+            phaseOffset: 0.7 + giantIdx * 1.1,
+            heightOffsetY: Math.round(78 * variantScale),
+            defaultFacesLeft: true,
+            baseTint: variantVisual?.tint,
+          }),
+          burnMs: 0,
+          burnDps: 0,
+          burnTickAccumMs: 0,
+          slowMs: 0,
+          slowPct: 0,
+          freezeMs: 0,
+          bossProfile: monsterProfile,
+          bossPhase: 1,
+          bossMaxPhases: 3,
+          bossBaseAtk: monsterDef.atk,
+          bossBaseSpeed: monsterDef.speed === 'normal' ? 32 : 24,
+          bossBaseFireCooldownMs: 950,
+          weaknessExposedShown: false,
+          telegraphState: 'idle',
+          telegraphCooldownMs: 1200,
+          variantTint: variantVisual?.tint,
+          variantAuraColor: variantVisual?.auraColor,
+          frenzyRemainingMs: 0,
+          weakPartHits: 0,
+        });
+        // 確保連續 spawn（任何次序或已有移位巨獸）時，全體在場巨獸相鄰間距均 >= 176px 且不越右界
+        const activeGiants = this.liveEnemies
+          .filter((e) => e.isGiant && e.hp > 0 && e.sprite && e.sprite.active)
+          .sort((a, b) => a.sprite.x - b.sprite.x);
+        if (activeGiants.length > 1) {
+          const xs = activeGiants.map((g) => Math.round(g.sprite.x));
+          for (let i = 1; i < xs.length; i += 1) {
+            if (xs[i]! < xs[i - 1]! + qaGiantSpacingPx) {
+              xs[i] = xs[i - 1]! + qaGiantSpacingPx;
+            }
+          }
+          const overflow = xs[xs.length - 1]! - qaMaxBossX;
+          if (overflow > 0) {
+            const maxLeftShift = Math.max(0, xs[0]! - qaMinBossX);
+            const shift = Math.min(overflow, maxLeftShift);
+            for (let i = 0; i < xs.length; i += 1) {
+              xs[i] = xs[i]! - shift;
+            }
+            // 若仍微幅超右界（極多巨獸情境），從右界向左回填保持 >= qaGiantSpacingPx
+            if (xs[xs.length - 1]! > qaMaxBossX) {
+              xs[xs.length - 1] = qaMaxBossX;
+              for (let i = xs.length - 2; i >= 0; i -= 1) {
+                xs[i] = Math.max(qaMinBossX, Math.min(xs[i]!, xs[i + 1]! - qaGiantSpacingPx));
+              }
+            }
+          }
+          for (let i = 0; i < activeGiants.length; i += 1) {
+            const g = activeGiants[i]!;
+            const nx = xs[i]!;
+            g.motion.lastAppliedOffsetX = 0;
+            g.sprite.setPosition(nx, g.sprite.y);
+            g.shadow.setPosition(nx, groundY + 1);
+          }
+        }
+        this.assignEnemyTacticsForCurrentWave();
+        return;
+      }
       const villainDef = ALL_EXPANDED_VILLAIN_UNITS.find((u) => u.id === id);
       if (!villainDef) return;
       const vIdx = this.liveEnemies.length;
       const spawnX = ox + (centerTx + 9.5 + vIdx * 0.85) * tw;
       this.spawnExpandedVillainEnemy(villainDef, spawnX, groundY, vIdx, 1, 1);
       this.assignEnemyTacticsForCurrentWave();
+      return;
+    }
+
+    if (GIANT_HERO_UNITS.some((g) => g.id === id)) {
+      const squad = this.personnelSystem.getSquadMembers();
+      this.spawnSurfacePlayerForces(squad, entranceX, groundY, {
+        giantIds: [id],
+        heroIds: [],
+        includeSentaiGroup: false,
+      });
       return;
     }
 
@@ -24586,22 +25644,45 @@ export class BaseScene extends Phaser.Scene {
         return this.getQaStateSnapshot();
       },
       elevatorTest: (action: string, tx = 0, ty = 0): Record<string, unknown> => {
-        // 批25 QA：英雄BFS移動／入侵者落槽／人員跨層ride狀態
+        // 批25/26 QA：英雄BFS移動／入侵者落槽／員工跨層升降機狀態機
+        let actionAccepted: boolean | undefined;
+        const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+        const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
         if (action === 'moveHero') this.moveUnitTo({ tx, ty });
         if (action === 'spawnInvader') this.spawnSingleUndergroundInvader(0, 'event');
+        if (action === 'staffMoveTo') {
+          // 優先揀選同目標唔同層嘅工程師，否則揀任何唔同層嘅可見員工，否則揀第一位可見員工
+          const candidates = this.ambientStaff.filter(
+            (a) => a.sprite.visible && a.hp > 0 && !a.isTemporaryHero
+          );
+          const chosen =
+            (this.qaTrackedStaffAgent &&
+            this.qaTrackedStaffAgent.sprite.visible &&
+            this.qaTrackedStaffAgent.hp > 0 &&
+            this.qaTrackedStaffAgent.ty !== ty
+              ? this.qaTrackedStaffAgent
+              : null) ??
+            candidates.find((a) => a.roleKey === 'engineer' && a.ty !== ty) ??
+            candidates.find((a) => a.ty !== ty) ??
+            candidates[0] ??
+            null;
+          if (chosen) {
+            this.qaTrackedStaffAgent = chosen;
+            actionAccepted = this.assignStaffCrossFloorGoal(chosen, tx, ty);
+          } else {
+            actionAccepted = false;
+          }
+        }
         if (action === 'staffRide') {
           const agent = this.ambientStaff.find((a) => a.sprite.visible && a.hp > 0);
           if (agent) {
-            const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
-            const baseFloorY =
-              this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + th - 4;
+            this.qaTrackedStaffAgent = agent;
             const nextTy = agent.ty >= 2 ? agent.ty - 1 : agent.ty + 1;
-            this.startStaffElevatorRide(
-              agent,
-              agent.sprite.x,
-              nextTy,
-              baseFloorY + nextTy * th
-            );
+            const currTx = Math.floor((agent.sprite.x - this.mapOriginX) / tw);
+            const goalTx = this.mapSystem.canWalkOn(currTx - 1, nextTy)
+              ? currTx - 1
+              : currTx;
+            actionAccepted = this.assignStaffCrossFloorGoal(agent, goalTx, nextTy);
           }
         }
         if (action === 'path') {
@@ -24610,8 +25691,34 @@ export class BaseScene extends Phaser.Scene {
             unitTile: { ...this.unitTile },
           };
         }
-        const riding = this.ambientStaff.filter((a) => a.elevatorRideMs > 0);
+        const serializeStaff = (a: AmbientStaffAgent) => {
+          const p = a.elevatorPlan;
+          return {
+            roleKey: a.roleKey,
+            tx: Math.floor((a.sprite.x - this.mapOriginX) / tw),
+            ty: a.ty,
+            x: Number(a.sprite.x.toFixed(1)),
+            y: Number(a.sprite.y.toFixed(1)),
+            floorY: Number((a.sprite.y - a.footBottomPadPx).toFixed(1)),
+            footBottomPadPx: a.footBottomPadPx,
+            alpha: Number(a.sprite.alpha.toFixed(2)),
+            state: p.state,
+            elevatorTx: p.elevatorTx,
+            fromTy: p.fromTy,
+            toTy: p.toTy,
+            goalTx: p.goalTx,
+            goalTy: p.goalTy,
+            isStairs: p.isStairs,
+          };
+        };
+        const activeElevatorStaff = this.ambientStaff
+          .filter((a) => a.elevatorPlan.state !== 'none')
+          .map(serializeStaff);
+        const riding = this.ambientStaff.filter(
+          (a) => a.elevatorRideMs > 0 || a.elevatorPlan.state === 'riding'
+        );
         return {
+          actionAccepted,
           unitTile: { ...this.unitTile },
           heroX: Math.round(this.testUnit.x),
           heroY: Math.round(this.wolverineBaseY),
@@ -24625,8 +25732,11 @@ export class BaseScene extends Phaser.Scene {
             wpLeft: u.waypoints.length - u.waypointIndex,
             nextWp: u.waypoints[u.waypointIndex] ?? null,
           })),
+          trackedStaff: this.qaTrackedStaffAgent ? serializeStaff(this.qaTrackedStaffAgent) : null,
+          activeElevatorStaff,
           ridingStaff: riding.map((a) => ({
             ty: a.ty,
+            state: a.elevatorPlan.state,
             rideMs: Math.round(a.elevatorRideMs),
             alpha: Number(a.sprite.alpha.toFixed(2)),
             y: Math.round(a.sprite.y),
@@ -24634,8 +25744,10 @@ export class BaseScene extends Phaser.Scene {
           cabins: Array.from(this.elevatorCabins.entries()).map(([ctx, c]) => ({
             tx: ctx,
             ty: c.currentTy,
-            y: Math.round(c.sprite.y),
-            moving: Boolean(c.tween && c.tween.isPlaying()),
+            targetTy: c.targetTy,
+            y: Number(c.sprite.y.toFixed(1)),
+            floorY: Number((c.sprite.y + th * 0.5 - 4).toFixed(1)),
+            moving: Boolean(c.moving || (c.tween && c.tween.isPlaying())),
           })),
         };
       },
@@ -24658,7 +25770,563 @@ export class BaseScene extends Phaser.Scene {
           offset += TRAP_DEFS[types[i]!].width;
         }
         this.rebuildRoomVisuals();
+        this.markSpaceConnectionsDirty();
+        this.flushSpaceConnectionsIfDirty();
         this.emitHudState();
+        return this.getQaStateSnapshot();
+      },
+      spaceConnectionTest: (
+        action: string,
+        arg?: string | number,
+        arg2?: number,
+        arg3?: number
+      ): Record<string, unknown> => {
+        const centerTx = Math.floor(this.mapSystem.width / 2);
+        const pocketX = Math.max(2, centerTx - 9);
+        const pocketY = 4;
+        const pocketW = 4;
+        const pocketH = 2;
+        const tw = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+        const th = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+        const baseOy = this.mapOriginY + GAME_CONSTANTS.SURFACE_STRIP_HEIGHT;
+
+        let perfResult: Record<string, unknown> | undefined;
+
+        if (action === 'setupSample') {
+          for (let dy = 0; dy < pocketH; dy += 1) {
+            for (let dx = 0; dx < pocketW; dx += 1) {
+              const tx = pocketX + dx;
+              const ty = pocketY + dy;
+              const tile = this.mapSystem.getTile(tx, ty);
+              if (tile) {
+                tile.geology = 'excavated';
+                tile.structure = 'none';
+                tile.hiddenTreasure = null;
+                this.refreshTileVisual(tx, ty, true);
+              }
+            }
+          }
+          this.flushSpaceConnectionsIfDirty();
+        } else if (action === 'setupFullBase') {
+          this.onboardingActive = false;
+          const setCell = (
+            tx: number,
+            ty: number,
+            geology: GeologyType,
+            structure: 'none' | 'corridor' | 'stairs' | 'elevator' = 'none'
+          ): void => {
+            const tile = this.mapSystem.getTile(tx, ty);
+            if (!tile) return;
+            tile.geology = geology;
+            tile.structure = structure;
+            tile.hiddenTreasure = null;
+            this.refreshTileVisual(tx, ty, true);
+          };
+
+          // 1. 多層連通網絡：中央電梯井 (tx=18, ty=1..8) + 3 層橫向連通走廊 (B2/B5/B8) + 樓梯連接
+          for (let ty = 1; ty <= 8; ty += 1) {
+            setCell(centerTx, ty, 'excavated', 'elevator');
+          }
+          const floors: ReadonlyArray<{
+            ty: number;
+            xMin: number;
+            xMax: number;
+            corrMin: number;
+            corrMax: number;
+          }> = [
+            { ty: 2, xMin: 10, xMax: 26, corrMin: 14, corrMax: 22 },
+            { ty: 5, xMin: 9, xMax: 27, corrMin: 15, corrMax: 21 },
+            { ty: 8, xMin: 10, xMax: 26, corrMin: 16, corrMax: 20 },
+          ];
+          for (const fl of floors) {
+            for (let tx = fl.xMin; tx <= fl.xMax; tx += 1) {
+              if (tx === centerTx) continue;
+              const struct = tx >= fl.corrMin && tx <= fl.corrMax ? 'corridor' : 'none';
+              setCell(tx, fl.ty, 'excavated', struct);
+            }
+          }
+          // 樓梯連接 B2<->B5 (tx=12) 同 B5<->B8 (tx=24)
+          for (let ty = 2; ty <= 5; ty += 1) {
+            setCell(12, ty, 'excavated', 'stairs');
+          }
+          for (let ty = 5; ty <= 8; ty += 1) {
+            setCell(24, ty, 'excavated', 'stairs');
+          }
+
+          // 至少 2 間房（實起 3 間：command、power、research）貼住連通格
+          const tryBuildQaRoom = (roomId: RoomId, tx: number, ty: number): void => {
+            const def = ALL_ROOMS[roomId];
+            for (let dx = 0; dx < def.width; dx += 1) {
+              for (let dy = 0; dy < def.height; dy += 1) {
+                if (this.roomSystem.getRoomAt(tx + dx, ty + dy) !== null) return;
+                setCell(tx + dx, ty + dy, 'excavated', 'none');
+              }
+            }
+            const res = this.roomSystem.buildRoom(
+              roomId,
+              tx,
+              ty,
+              this.mapSystem,
+              Math.max(this.economySystem.state.funds, def.cost + 10000)
+            );
+            if (res.ok && res.affectedRoom && res.affectedRoom.remainingBuildHours > 0) {
+              this.roomSystem.advanceBuildQueue(
+                res.affectedRoom.remainingBuildHours,
+                this.mapSystem
+              );
+            }
+          };
+          tryBuildQaRoom('command', centerTx + 1, 2); // 3×1 貼住中央電梯與 B2 走廊
+          tryBuildQaRoom('power', centerTx - 4, 5); // 2×1 貼住 B5 走廊
+          tryBuildQaRoom('research', centerTx + 2, 8); // 2×1 貼住 B8 走廊
+
+          // 2. 多個未連通洞穴口袋（先保證外圍 1 格未挖掘隔離帶，再挖口袋）
+          const carveIsolatedPocket = (cells: ReadonlyArray<readonly [number, number]>): void => {
+            const cellSet = new Set<string>(cells.map(([x, y]) => `${x},${y}`));
+            for (const [cx, cy] of cells) {
+              for (let oy = -1; oy <= 1; oy += 1) {
+                for (let ox = -1; ox <= 1; ox += 1) {
+                  const nx = cx + ox;
+                  const ny = cy + oy;
+                  if (cellSet.has(`${nx},${ny}`)) continue;
+                  if (this.roomSystem.getRoomAt(nx, ny) !== null) continue;
+                  const nt = this.mapSystem.getTile(nx, ny);
+                  if (nt && nt.geology === 'excavated' && nt.structure === 'none') {
+                    setCell(nx, ny, 'hard', 'none');
+                  }
+                }
+              }
+            }
+            for (const [cx, cy] of cells) {
+              setCell(cx, cy, 'excavated', 'none');
+            }
+          };
+
+          // 單格口袋 (4, 3)
+          carveIsolatedPocket([[4, 3]]);
+          // L 形口袋 (3..5, 7) + (3, 8..9)
+          carveIsolatedPocket([
+            [3, 7],
+            [4, 7],
+            [5, 7],
+            [3, 8],
+            [3, 9],
+          ]);
+          // 6×3 大口袋 (29..34, 4..6)
+          const bigPocket: Array<[number, number]> = [];
+          for (let py = 4; py <= 6; py += 1) {
+            for (let px = 29; px <= 34; px += 1) {
+              bigPocket.push([px, py]);
+            }
+          }
+          carveIsolatedPocket(bigPocket);
+          // 額外 4×2 深層口袋 (11..14, 12..13)
+          const deepPocket: Array<[number, number]> = [];
+          for (let py = 12; py <= 13; py += 1) {
+            for (let px = 11; px <= 14; px += 1) {
+              deepPocket.push([px, py]);
+            }
+          }
+          carveIsolatedPocket(deepPocket);
+
+          this.syncElevatorCabinForColumn(centerTx);
+          this.roomSystem.recomputePower(this.mapSystem);
+          this.rebuildRoomVisuals();
+          this.syncAmbientStaffPopulation();
+          this.markSpaceConnectionsDirty();
+          this.flushSpaceConnectionsIfDirty();
+          this.emitHudState();
+        } else if (action === 'setTool') {
+          const nextTool = (typeof arg === 'string' && arg.length > 0
+            ? arg
+            : 'move') as BaseToolMode;
+          this.selectTool(nextTool);
+          this.flushSpaceConnectionsIfDirty();
+        } else if (action === 'focusPanorama') {
+          const cam = this.cameras.main;
+          const totalW = this.mapSystem.width * tw;
+          const totalH = GAME_CONSTANTS.SURFACE_STRIP_HEIGHT + this.mapSystem.height * th;
+          const fitZoom = Math.min(cam.width / (totalW * 0.96), cam.height / (totalH * 0.85));
+          const zoom = Phaser.Math.Clamp(
+            typeof arg === 'number' && Number.isFinite(arg) ? arg : fitZoom,
+            0.38,
+            1.2
+          );
+          const worldX = this.mapOriginX + totalW * 0.5;
+          const worldY = baseOy + this.mapSystem.height * th * 0.36;
+          this.focusCameraSmooth(worldX, worldY, zoom, 'none', 0);
+          this.cameras.main.setZoom(this.camTargetZoom);
+          this.cameras.main.centerOn(this.camTargetCenterX, this.camTargetCenterY);
+        } else if (action === 'focusCell') {
+          let tx = centerTx;
+          let ty = 2;
+          let zoom = 1.9;
+          if (typeof arg === 'string' && arg.includes(',')) {
+            const parts = arg.split(',').map((s) => Number(s.trim()));
+            if (Number.isFinite(parts[0])) tx = parts[0]!;
+            if (Number.isFinite(parts[1])) ty = parts[1]!;
+            if (Number.isFinite(parts[2])) zoom = parts[2]!;
+          } else {
+            if (typeof arg === 'number' && Number.isFinite(arg)) tx = arg;
+            if (typeof arg2 === 'number' && Number.isFinite(arg2)) ty = arg2;
+            if (typeof arg3 === 'number' && Number.isFinite(arg3)) zoom = arg3;
+          }
+          const worldX = this.mapOriginX + (tx + 0.5) * tw;
+          const worldY = baseOy + (ty + 0.5) * th;
+          this.focusCameraSmooth(worldX, worldY, zoom, 'none', 0);
+          this.cameras.main.setZoom(this.camTargetZoom);
+          this.cameras.main.centerOn(this.camTargetCenterX, this.camTargetCenterY);
+        } else if (action === 'focusSample') {
+          const target = typeof arg === 'string' ? arg : 'connected';
+          let worldX: number;
+          let worldY: number;
+          let zoom: number;
+          if (target === 'cave') {
+            worldX = this.mapOriginX + (pocketX + pocketW * 0.5) * tw;
+            worldY = baseOy + (pocketY + pocketH * 0.5) * th;
+            zoom = 2.0;
+          } else {
+            worldX = this.mapOriginX + (centerTx - 0.0) * tw;
+            worldY = baseOy + 1.45 * th;
+            zoom = 1.95;
+          }
+          this.focusCameraSmooth(worldX, worldY, zoom, 'none', 0);
+          this.cameras.main.setZoom(this.camTargetZoom);
+          this.cameras.main.centerOn(this.camTargetCenterX, this.camTargetCenterY);
+        } else if (action === 'perf') {
+          this.flushSpaceConnectionsIfDirty();
+          // 1. 單次分類量測（目前地圖 & 滿挖掘 36×24=864 格虛擬情境）
+          const clsRuns = 10;
+          const tCls0 = performance.now();
+          for (let i = 0; i < clsRuns; i += 1) {
+            this.recomputeSpaceClassificationOnly();
+          }
+          const classifyMs = (performance.now() - tCls0) / clsRuns;
+
+          const fullTile = { geology: 'excavated' as GeologyType, structure: 'none' as const };
+          const fullGrid = {
+            width: this.mapSystem.width,
+            height: this.mapSystem.height,
+            seed: this.mapSystem.seed,
+            getTile: (x: number, y: number) =>
+              x >= 0 && y >= 0 && x < this.mapSystem.width && y < this.mapSystem.height
+                ? fullTile
+                : null,
+            hasRoomAt: () => false,
+          };
+          const tFull0 = performance.now();
+          for (let i = 0; i < clsRuns; i += 1) {
+            classifySpaceConnections(fullGrid);
+          }
+          const classifyFull864Ms = (performance.now() - tFull0) / clsRuns;
+
+          // 2. 單次全圖刷新量測（分類＋貼圖＋邊緣＋虛線）
+          const refRuns = 5;
+          const tRef0 = performance.now();
+          for (let i = 0; i < refRuns; i += 1) {
+            this.recomputeSpaceConnectionsAndRefresh();
+          }
+          const refreshMs = (performance.now() - tRef0) / refRuns;
+
+          // 3. 連續挖 20 格量測（dirty flag 合併重算後，還原場地）
+          const targets: Array<{
+            tx: number;
+            ty: number;
+            prevGeology: GeologyType;
+            prevStructure: 'none' | 'corridor' | 'stairs' | 'elevator';
+          }> = [];
+          for (let ty = 14; ty < this.mapSystem.height - 1 && targets.length < 20; ty += 1) {
+            for (let tx = 2; tx < this.mapSystem.width - 2 && targets.length < 20; tx += 1) {
+              const t = this.mapSystem.getTile(tx, ty);
+              if (t && t.geology !== 'excavated' && t.geology !== 'bedrock') {
+                targets.push({
+                  tx,
+                  ty,
+                  prevGeology: t.geology,
+                  prevStructure: t.structure,
+                });
+              }
+            }
+          }
+          const tDig0 = performance.now();
+          for (const item of targets) {
+            const t = this.mapSystem.getTile(item.tx, item.ty);
+            if (t) {
+              t.geology = 'excavated';
+              t.structure = 'none';
+              this.refreshTileVisual(item.tx, item.ty);
+            }
+          }
+          this.flushSpaceConnectionsIfDirty();
+          const dig20Ms = performance.now() - tDig0;
+
+          // 還原測試格
+          for (const item of targets) {
+            const t = this.mapSystem.getTile(item.tx, item.ty);
+            if (t) {
+              t.geology = item.prevGeology;
+              t.structure = item.prevStructure;
+              this.refreshTileVisual(item.tx, item.ty, true);
+            }
+          }
+          this.flushSpaceConnectionsIfDirty();
+
+          perfResult = {
+            mapCells: this.mapSystem.width * this.mapSystem.height,
+            classifyMs: Number(classifyMs.toFixed(4)),
+            classifyFull864Ms: Number(classifyFull864Ms.toFixed(4)),
+            refreshMs: Number(refreshMs.toFixed(4)),
+            dig20Ms: Number(dig20Ms.toFixed(4)),
+            dig20TileCount: targets.length,
+          };
+        }
+
+        this.flushSpaceConnectionsIfDirty();
+        const cls = this.spaceClassification ?? this.recomputeSpaceClassificationOnly();
+
+        // 全圖審計：brownTileCount、adjacentDuplicateCount、textureKeyHistogram
+        let brownTileCount = 0;
+        let adjacentDuplicateCount = 0;
+        const textureKeyHistogram: Record<string, number> = {};
+        // 批26修正：審計埋結構 overlay 層（之前只數地質磚，漏咗走廊兩種風格）
+        const structureTextureHistogram: Record<string, number> = {};
+        let corridorOldArtCount = 0;
+        for (let ty = 0; ty < this.mapSystem.height; ty += 1) {
+          for (let tx = 0; tx < this.mapSystem.width; tx += 1) {
+            const tile = this.mapSystem.getTile(tx, ty);
+            if (!tile || tile.geology !== 'excavated') continue;
+            const key = this.tileSprites[ty]?.[tx]?.texture.key ?? '';
+            textureKeyHistogram[key] = (textureKeyHistogram[key] ?? 0) + 1;
+            const structKey = this.structureSprites[ty]?.[tx]?.texture.key ?? null;
+            if (structKey) {
+              structureTextureHistogram[structKey] =
+                (structureTextureHistogram[structKey] ?? 0) + 1;
+              if (tile.structure === 'corridor' && structKey === 'struct-art-corridor') {
+                corridorOldArtCount += 1;
+              }
+            }
+            if (key === 'tile-excavated') {
+              brownTileCount += 1;
+            }
+            if (cls.kindGrid[ty]?.[tx] === 'cave') {
+              const v = cls.caveVariantGrid[ty]?.[tx] ?? null;
+              if (v !== null) {
+                if (
+                  tx + 1 < this.mapSystem.width &&
+                  cls.kindGrid[ty]?.[tx + 1] === 'cave' &&
+                  cls.caveVariantGrid[ty]?.[tx + 1] === v
+                ) {
+                  adjacentDuplicateCount += 1;
+                }
+                if (
+                  ty + 1 < this.mapSystem.height &&
+                  cls.kindGrid[ty + 1]?.[tx] === 'cave' &&
+                  cls.caveVariantGrid[ty + 1]?.[tx] === v
+                ) {
+                  adjacentDuplicateCount += 1;
+                }
+              }
+            }
+          }
+        }
+
+        const openingTiles: Array<{
+          tx: number;
+          ty: number;
+          kind: string | null;
+          structure: string;
+          textureKey: string;
+        }> = [];
+        for (let ty = 1; ty <= 2; ty += 1) {
+          for (let tx = centerTx - 2; tx <= centerTx + 1; tx += 1) {
+            const tile = this.mapSystem.getTile(tx, ty);
+            openingTiles.push({
+              tx,
+              ty,
+              kind: cls.kindGrid[ty]?.[tx] ?? null,
+              structure: tile?.structure ?? 'none',
+              textureKey: this.tileSprites[ty]?.[tx]?.texture.key ?? '',
+            });
+          }
+        }
+
+        const cavePocketVariants: (number | null)[][] = [];
+        let hasAdjacentDuplicate = false;
+        for (let dy = 0; dy < pocketH; dy += 1) {
+          const row: (number | null)[] = [];
+          for (let dx = 0; dx < pocketW; dx += 1) {
+            const v = cls.caveVariantGrid[pocketY + dy]?.[pocketX + dx] ?? null;
+            row.push(v);
+            if (v !== null) {
+              if (dx > 0 && row[dx - 1] === v) hasAdjacentDuplicate = true;
+              if (dy > 0 && cavePocketVariants[dy - 1]?.[dx] === v) {
+                hasAdjacentDuplicate = true;
+              }
+            }
+          }
+          cavePocketVariants.push(row);
+        }
+
+        return {
+          connectedCount: cls.connectedCount,
+          caveCount: cls.caveCount,
+          caveVariantCounts: cls.caveVariantCounts,
+          brownTileCount,
+          adjacentDuplicateCount,
+          textureKeyHistogram,
+          structureTextureHistogram,
+          corridorOldArtCount,
+          currentTool: this.currentTool,
+          isBuildTool: isBuildToolMode(this.currentTool),
+          buildHintVisible: Boolean(this.buildHintGraphics?.visible),
+          buildHintTileCount: this.lastBuildHintTileCount,
+          roomCount: this.roomSystem.rooms.length,
+          openingTiles,
+          cavePocketOrigin: { tx: pocketX, ty: pocketY, w: pocketW, h: pocketH },
+          cavePocketVariants,
+          hasAdjacentDuplicate,
+          ...(perfResult ? { perf: perfResult } : {}),
+        };
+      },
+      inspectSurfaceUnits: (): Record<string, unknown> => {
+        const mKeys = [
+          'monster-m05-action-sheet',
+          'monster-m05-walk-sheet',
+          'monster-m06-action-sheet',
+          'monster-m06-walk-sheet',
+        ];
+        const aKeys = [
+          'monster-m05-walk',
+          'monster-m05-attack1',
+          'monster-m05-attack2',
+          'monster-m05-block',
+          'monster-m05-hurt',
+          'monster-m05-special',
+          'monster-m06-walk',
+          'monster-m06-attack1',
+          'monster-m06-attack2',
+          'monster-m06-block',
+          'monster-m06-hurt',
+          'monster-m06-special',
+        ];
+        return {
+          textures: Object.fromEntries(mKeys.map((k) => [k, this.textures.exists(k)])),
+          anims: Object.fromEntries(aKeys.map((k) => [k, this.anims.exists(k)])),
+          enemies: this.liveEnemies.map((e) => ({
+            unitId: e.unitId ?? null,
+            name: e.name,
+            isGiant: Boolean(e.isGiant),
+            isGiantMonster: Boolean(e.isGiantMonster),
+            texKey: e.sprite?.texture?.key ?? null,
+            frameName: e.sprite?.frame ? String(e.sprite.frame.name) : null,
+            animKey: e.sprite?.anims?.currentAnim?.key ?? null,
+            isPlaying: Boolean(e.sprite?.anims?.isPlaying),
+            walkAnimKey: e.walkAnimKey ?? null,
+            actionSheet: e.actionSpec?.sheetKey ?? null,
+            isTinted: Boolean(e.sprite?.isTinted),
+            tintTopLeft: e.sprite?.tintTopLeft ?? null,
+            hp: e.hp,
+            maxHp: e.maxHp,
+            x: e.sprite ? Math.round(e.sprite.x) : null,
+            y: e.sprite ? Math.round(e.sprite.y) : null,
+          })),
+          defenders: this.liveDefenders.map((d) => ({
+            id: d.id,
+            name: d.name,
+            texKey: d.sprite?.texture?.key ?? null,
+            animKey: d.sprite?.anims?.currentAnim?.key ?? null,
+            hp: d.hp,
+            maxHp: d.maxHp,
+          })),
+          heroMech: this.liveHeroMech
+            ? {
+                name: this.liveHeroMech.name,
+                texKey: this.liveHeroMech.sprite?.texture?.key ?? null,
+                animKey: this.liveHeroMech.sprite?.anims?.currentAnim?.key ?? null,
+                hp: this.liveHeroMech.hp,
+                maxHp: this.liveHeroMech.maxHp,
+              }
+            : null,
+        };
+      },
+      playQaMonsterAnim: (
+        unitId: string,
+        kind: 'idle' | 'walk' | 'attack1' | 'attack2' | 'block' | 'hurt' | 'special'
+      ): boolean => {
+        const target = this.liveEnemies.find(
+          (e) => e.unitId === unitId && e.sprite && e.sprite.active
+        );
+        if (!target) return false;
+        const spec = target.actionSpec;
+        if (kind === 'idle') {
+          if (spec && this.textures.exists(spec.sheetKey)) {
+            target.sprite.anims.stop();
+            target.sprite.setTexture(spec.sheetKey, spec.idleFrame);
+            return true;
+          }
+          if (target.idleTextureKey && this.textures.exists(target.idleTextureKey)) {
+            target.sprite.anims.stop();
+            target.sprite.setTexture(target.idleTextureKey, target.idleFrame ?? 0);
+            return true;
+          }
+          return false;
+        }
+        if (kind === 'walk') {
+          if (!target.walkAnimKey || !this.anims.exists(target.walkAnimKey)) return false;
+          target.sprite.play(target.walkAnimKey, true);
+          return true;
+        }
+        if (!spec) return false;
+        if (this.simulationPaused && this.textures.exists(spec.sheetKey)) {
+          const frameMap = {
+            attack1: 1,
+            attack2: 2,
+            block: 3,
+            hurt: 4,
+            special: 5,
+          } as const;
+          target.sprite.anims.stop();
+          target.sprite.setTexture(spec.sheetKey, frameMap[kind]);
+          return true;
+        }
+        const map = {
+          attack1: spec.attack1AnimKey,
+          attack2: spec.attack2AnimKey,
+          block: spec.blockAnimKey,
+          hurt: spec.hurtAnimKey,
+          special: spec.specialAnimKey,
+        } as const;
+        const key = map[kind];
+        if (!key || !this.anims.exists(key)) return false;
+        target.sprite.play(key, true);
+        return true;
+      },
+      setQaPaused: (paused: boolean): QaStateSnapshot => {
+        this.applyPauseState(Boolean(paused));
+        return this.getQaStateSnapshot();
+      },
+      focusQaCamera: (x: number, y: number, zoom: number): QaStateSnapshot => {
+        const cam = this.cameras.main;
+        this.camVelX = 0;
+        this.camVelY = 0;
+        this.camAutoMode = 'none';
+        this.camAutoTimerMs = 0;
+        if (Number.isFinite(zoom) && zoom > 0) {
+          this.camTargetZoom = zoom;
+        }
+        if (Number.isFinite(x)) {
+          this.camTargetCenterX = x;
+        }
+        if (Number.isFinite(y)) {
+          this.camTargetCenterY = y;
+        }
+        this.clampCameraTarget();
+        cam.setZoom(this.camTargetZoom);
+        cam.centerOn(this.camTargetCenterX, this.camTargetCenterY);
+        return this.getQaStateSnapshot();
+      },
+      clearQaOverlays: (): QaStateSnapshot => {
+        this.game.events.emit('qa:clearOverlays');
         return this.getQaStateSnapshot();
       },
     };

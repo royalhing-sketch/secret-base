@@ -58,6 +58,7 @@ export interface ProceduralMotionState {
   shakeMaxMs: number;
   shakeAmp: number;
   hitFlashMs: number;
+  hitFlashCooldownMs: number;
   hitFlashActive: boolean;
   blockFlashActive: boolean;
   pulseScale: number;
@@ -142,6 +143,7 @@ export function createProceduralMotionState(
     shakeMaxMs: 1,
     shakeAmp: 0,
     hitFlashMs: 0,
+    hitFlashCooldownMs: 0,
     hitFlashActive: false,
     blockFlashActive: false,
     pulseScale: 0,
@@ -251,7 +253,10 @@ export function triggerProceduralHit(
 ): void {
   if (state.machine.state === 'death') return;
   enterAnimHurt(state.machine, knockbackDir);
-  state.hitFlashMs = 115;
+  if (state.hitFlashCooldownMs <= 0) {
+    state.hitFlashMs = 70;
+    state.hitFlashCooldownMs = 150;
+  }
   state.shakeMaxMs = isGiant ? 175 : 155;
   state.shakeTimeMs = state.shakeMaxMs;
   state.shakeAmp = state.isStationary ? 2.5 : isGiant ? 4.0 : 5.2;
@@ -466,6 +471,9 @@ export function stepProceduralMotion(
   if (state.hitFlashMs > 0) {
     state.hitFlashMs = Math.max(0, state.hitFlashMs - deltaMs);
   }
+  if (state.hitFlashCooldownMs > 0) {
+    state.hitFlashCooldownMs = Math.max(0, state.hitFlashCooldownMs - deltaMs);
+  }
   if (state.chargeMs > 0) {
     state.chargeMs = Math.max(0, state.chargeMs - deltaMs);
   }
@@ -576,7 +584,8 @@ export function stepProceduralMotion(
 
   if (wantHitFlash) {
     if (!state.hitFlashActive) {
-      sprite.setTintFill(PALETTE_HEX.PURE_WHITE);
+      // 使用相乘受擊著色而非純白填滿，保留單位輪廓與細節避免全白過曝
+      sprite.setTint(0xff9c9c);
       state.hitFlashActive = true;
       state.blockFlashActive = false;
     }

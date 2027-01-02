@@ -24,6 +24,7 @@ import {
   WeightClass,
 } from '../graphics/proceduralAnim';
 import {
+  getGiantActionAnimSpec,
   getGiantMonsterSheetFrame,
   getGiantMonsterVariantVisual,
   getGiantRobotSheetFrame,
@@ -795,6 +796,21 @@ export class BattleScene extends Phaser.Scene {
         .sprite(x, y, GIANT_ROBOTS_SHEET_KEY, giantFrame)
         .setOrigin(0.5, 1)
         .setDisplaySize(96, 96);
+    }
+    const monsterActionSpec = getGiantActionAnimSpec(c.id);
+    if (
+      monsterActionSpec &&
+      getGiantMonsterSheetFrame(c.id) !== undefined &&
+      this.textures.exists(monsterActionSpec.sheetKey)
+    ) {
+      const variant = getGiantMonsterVariantVisual(c.id);
+      const size = Math.round(96 * (variant?.scaleMult ?? 1));
+      const spr = this.add
+        .sprite(x, y, monsterActionSpec.sheetKey, monsterActionSpec.idleFrame)
+        .setOrigin(0.5, 1)
+        .setDisplaySize(size, size);
+      if (variant) spr.setTint(variant.tint);
+      return spr;
     }
     const monsterFrame = getGiantMonsterSheetFrame(c.id);
     if (monsterFrame !== undefined && this.textures.exists(GIANT_MONSTERS_SHEET_KEY)) {

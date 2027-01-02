@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { PALETTE, PALETTE_HEX } from '../config';
 import type { FactionId } from '../data/goods';
 import {
+  getGiantActionAnimSpec,
   getGiantMonsterSheetFrame,
   getGiantRobotSheetFrame,
   getR1HeroSheetFrame,
@@ -328,6 +329,17 @@ export function resolvePortraitSpec(
 
     const giantMonsterFrame = getGiantMonsterSheetFrame(matchedUnitId);
     if (giantMonsterFrame !== undefined) {
+      const mActionSpec = getGiantActionAnimSpec(matchedUnitId);
+      if (mActionSpec && textures.exists(mActionSpec.sheetKey)) {
+        return {
+          kind: 'texture',
+          key: mActionSpec.sheetKey,
+          frame: mActionSpec.idleFrame,
+          flipX: side === 'ally',
+          accentHex: matchedAccent,
+          label: cleanName,
+        };
+      }
       const key = resolveGiantMonstersSheetKey(textures);
       if (textures.exists(key)) {
         return {
@@ -953,9 +965,12 @@ export class PortraitDialogueOverlay {
   private lastResizeSh = 720;
   private lastBottomDockH = 54;
   private lastUiOverlayScale = 1;
+  private rightReservedPx = 0;
+  private readonly baseDepth: number;
 
   constructor(scene: Phaser.Scene, depth = 10025) {
     this.scene = scene;
+    this.baseDepth = depth;
     this.container = scene.add.container(scene.scale.width * 0.5, scene.scale.height - 130);
     this.container.setDepth(depth).setVisible(false);
 
@@ -1140,6 +1155,17 @@ export class PortraitDialogueOverlay {
     return this.active;
   }
 
+  public setRightReservedPx(px: number): void {
+    const next = Math.max(0, Math.round(px));
+    if (this.rightReservedPx === next) return;
+    this.rightReservedPx = next;
+    this.applyResponsiveTransform();
+  }
+
+  public setDepth(depth?: number): void {
+    this.container.setDepth(depth ?? this.baseDepth);
+  }
+
   public resize(sw: number, sh: number, bottomDockH: number, uiOverlayScale: number): void {
     this.lastResizeSw = sw;
     this.lastResizeSh = sh;
@@ -1153,11 +1179,13 @@ export class PortraitDialogueOverlay {
     const sh = this.lastResizeSh;
     const bottomDockH = this.lastBottomDockH;
     const uiOverlayScale = this.lastUiOverlayScale;
-    const baseScale = Math.min(uiOverlayScale, Math.max(0.58, (sw - 28) / DIALOGUE_BOX_W));
+    const availW = Math.max(240, sw - 28 - this.rightReservedPx);
+    const baseScale = Math.min(uiOverlayScale, Math.max(0.55, availW / DIALOGUE_BOX_W));
     const scale = this.battleMode ? Math.min(baseScale, 0.72) : baseScale;
     this.container.setScale(scale, scale);
     this.baseY = sh - bottomDockH - Math.round((DIALOGUE_BOX_H * 0.5 + 6) * scale);
-    this.container.setPosition(sw * 0.5, this.baseY);
+    const centerX = this.rightReservedPx > 0 ? Math.round(14 + availW * 0.5) : sw * 0.5;
+    this.container.setPosition(centerX, this.baseY);
   }
 
   public enqueue(payload: DialogueShowPayload): void {

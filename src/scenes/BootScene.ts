@@ -356,6 +356,14 @@ export class BootScene extends Phaser.Scene {
       frameWidth: 256,
       frameHeight: 256,
     });
+    this.load.spritesheet('monster-m05-action-sheet', './assets/sprites/monster-m05-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m06-action-sheet', './assets/sprites/monster-m06-action-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
     this.load.spritesheet('monster-m01-walk-sheet', './assets/sprites/monster-m01-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
@@ -369,6 +377,14 @@ export class BootScene extends Phaser.Scene {
       frameHeight: 256,
     });
     this.load.spritesheet('monster-m04-walk-sheet', './assets/sprites/monster-m04-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m05-walk-sheet', './assets/sprites/monster-m05-walk-sheet.png', {
+      frameWidth: 256,
+      frameHeight: 256,
+    });
+    this.load.spritesheet('monster-m06-walk-sheet', './assets/sprites/monster-m06-walk-sheet.png', {
       frameWidth: 256,
       frameHeight: 256,
     });
@@ -484,10 +500,14 @@ export class BootScene extends Phaser.Scene {
       'monster-m02-walk-sheet',
       'monster-m03-walk-sheet',
       'monster-m04-walk-sheet',
+      'monster-m05-walk-sheet',
+      'monster-m06-walk-sheet',
       'monster-m01-action-sheet',
       'monster-m02-action-sheet',
       'monster-m03-action-sheet',
       'monster-m04-action-sheet',
+      'monster-m05-action-sheet',
+      'monster-m06-action-sheet',
       'sentai-vehicle-jet',
       'sentai-vehicle-tank',
       'sentai-vehicle-car',
@@ -638,8 +658,9 @@ export class BootScene extends Phaser.Scene {
     ] as StaffVarietyRole[]) {
       const sheetKey = getStaffRoleSheetKey(role);
       if (!this.textures.exists(sheetKey)) continue;
+      const walkFps = 8;
       const specs = [
-        { key: `staff-${role}-walk`, frames: [0, 1, 2, 3, 4, 5], frameRate: 9 },
+        { key: `staff-${role}-walk`, frames: [0, 1, 2, 3, 4, 5], frameRate: walkFps },
         { key: `staff-${role}-idle`, frames: [6, 6, 6, 7, 7, 6], frameRate: 2.5 },
         { key: `staff-${role}-work`, frames: [8, 9, 10, 11], frameRate: 4.5 },
       ];
@@ -843,6 +864,8 @@ export class BootScene extends Phaser.Scene {
       ['monster-m02-walk-sheet', 'monster-m02-walk'],
       ['monster-m03-walk-sheet', 'monster-m03-walk'],
       ['monster-m04-walk-sheet', 'monster-m04-walk'],
+      ['monster-m05-walk-sheet', 'monster-m05-walk'],
+      ['monster-m06-walk-sheet', 'monster-m06-walk'],
     ] as const) {
       if (this.textures.exists(sheetKey) && !this.anims.exists(animKey)) {
         this.anims.create({
@@ -919,6 +942,22 @@ export class BootScene extends Phaser.Scene {
         hurtKey: 'monster-m04-hurt',
         specialKey: 'monster-m04-special',
       },
+      {
+        sheetKey: 'monster-m05-action-sheet',
+        attack1Key: 'monster-m05-attack1',
+        attack2Key: 'monster-m05-attack2',
+        blockKey: 'monster-m05-block',
+        hurtKey: 'monster-m05-hurt',
+        specialKey: 'monster-m05-special',
+      },
+      {
+        sheetKey: 'monster-m06-action-sheet',
+        attack1Key: 'monster-m06-attack1',
+        attack2Key: 'monster-m06-attack2',
+        blockKey: 'monster-m06-block',
+        hurtKey: 'monster-m06-hurt',
+        specialKey: 'monster-m06-special',
+      },
     ] as const;
 
     for (const entry of giantActionSheets) {
@@ -948,6 +987,8 @@ export class BootScene extends Phaser.Scene {
     this.createCrossGeologyTile('tile-rock', PALETTE_HEX.ROCK_DARK, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.STEEL_GRAY);
     this.createCrossGeologyTile('tile-bedrock', PALETTE_HEX.DEEP_NAVY, PALETTE_HEX.VOID_BLACK, PALETTE_HEX.SLATE_BLUE);
     this.createExcavatedTile();
+    this.createConnectedCorridorTextures();
+    this.createCaveVariantTextures();
 
     // 通路／樓梯／電梯井／寶箱
     this.createCorridorTexture();
@@ -2137,6 +2178,788 @@ export class BootScene extends Phaser.Scene {
 
     g.generateTexture('tile-excavated', w, h);
     g.destroy();
+  }
+
+  /**
+   * 批26 第二波空間連接：連通基地空間金屬走廊厚塗貼圖（2× 超採樣 144×144，display 72×72；
+   * 採用同 painterlyRooms.ts 一致嘅 Canvas 2D 漸層＋厚塗筆觸 dab＋screen 拉絲 sheen＋暖冷燈光＋鉚釘高光；
+   * 幾何線完全對齊：頂樑 y0–8、管線 y9–14、牆板 y16–55、踢腳 y=h-17..h-14、地板 y=h-14..h，左右 100% 無縫無斷口）。
+   */
+  private createConnectedCorridorTextures(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const SUPERSAMPLE = 2;
+
+    const createSeededRand = (seed: number): (() => number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const drawRivet = (ctx: CanvasRenderingContext2D, x: number, y: number): void => {
+      ctx.fillStyle = 'rgba(6, 14, 18, 0.8)';
+      ctx.fillRect(x, y, 1.8, 1.8);
+      ctx.fillStyle = 'rgba(194, 228, 234, 0.58)';
+      ctx.fillRect(x - 0.25, y - 0.25, 1.0, 1.0);
+    };
+
+    const drawRadialLight = (
+      ctx: CanvasRenderingContext2D,
+      cx: number,
+      cy: number,
+      rInner: number,
+      rOuter: number,
+      rgb: string,
+      alpha: number
+    ): void => {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const g = ctx.createRadialGradient(cx, cy, rInner, cx, cy, rOuter);
+      g.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+      g.addColorStop(0.45, `rgba(${rgb}, ${(alpha * 0.42).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const drawFloorGloss = (
+      ctx: CanvasRenderingContext2D,
+      cx: number,
+      floorY: number,
+      radiusX: number,
+      rgb: string,
+      alpha: number
+    ): void => {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.translate(cx, floorY + 2.5);
+      ctx.scale(1, 0.26);
+      const g = ctx.createRadialGradient(0, 0, 1, 0, 0, radiusX);
+      g.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(${rgb}, ${(alpha * 0.36).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, radiusX, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    for (let variant = 0; variant < 2; variant += 1) {
+      const key = `tile-space-connected-${variant}`;
+      if (this.textures.exists(key)) {
+        this.textures.remove(key);
+      }
+
+      const canvasTex = this.textures.createCanvas(key, w * SUPERSAMPLE, h * SUPERSAMPLE);
+      if (!canvasTex) continue;
+
+      const ctx = canvasTex.getContext();
+      ctx.save();
+      ctx.clearRect(0, 0, w * SUPERSAMPLE, h * SUPERSAMPLE);
+      ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+
+      const rand = createSeededRand((variant === 0 ? 0x26a0c11d : 0x26b1d23f) ^ 0x9e3779b9);
+      const panelTop = 16;
+      const panelH = h - 33; // y = 16..55
+      const skirtY = h - 17; // 55
+      const floorY = h - 14; // 58
+
+      // 1. 縱向漸層青鋼色牆身（對齊 struct-art-corridor 青鋼色調；左右 0..w 完全一致，確保橫向無限無縫拼接）
+      const wallGrad = ctx.createLinearGradient(0, 0, 0, floorY);
+      wallGrad.addColorStop(0, '#162a31');
+      wallGrad.addColorStop(0.22, '#223f48');
+      wallGrad.addColorStop(0.52, '#2f555f');
+      wallGrad.addColorStop(0.84, '#26454e');
+      wallGrad.addColorStop(1, '#193037');
+      ctx.fillStyle = wallGrad;
+      ctx.fillRect(0, 0, w, floorY);
+
+      // 2. 兩塊對稱裝甲牆板（斜向刷絲青鋼金屬漸層＋凹縫暗溝＋斜角亮邊＋四角高光鉚釘）
+      const drawArmorPanel = (px: number, pw: number): void => {
+        const pGrad = ctx.createLinearGradient(px, panelTop, px + pw, panelTop + panelH);
+        pGrad.addColorStop(0, '#3d646f');
+        pGrad.addColorStop(0.38, '#345761');
+        pGrad.addColorStop(0.74, '#2a4a52');
+        pGrad.addColorStop(1, '#365b65');
+        ctx.fillStyle = pGrad;
+        ctx.fillRect(px, panelTop, pw, panelH);
+
+        // 牆板斜向微弱金屬光澤疊層
+        const glossGrad = ctx.createLinearGradient(px, panelTop, px + pw, panelTop + panelH);
+        glossGrad.addColorStop(0, 'rgba(188, 228, 234, 0.09)');
+        glossGrad.addColorStop(0.4, 'rgba(148, 198, 206, 0.025)');
+        glossGrad.addColorStop(0.7, 'rgba(8, 18, 22, 0.08)');
+        glossGrad.addColorStop(1, 'rgba(178, 220, 226, 0.06)');
+        ctx.fillStyle = glossGrad;
+        ctx.fillRect(px, panelTop, pw, panelH);
+
+        // 外凹縫（下／右深溝）＋內斜角亮邊（上／左反光）
+        ctx.fillStyle = 'rgba(8, 18, 22, 0.72)';
+        ctx.fillRect(px, panelTop + panelH - 1, pw, 1.2);
+        ctx.fillRect(px + pw - 1, panelTop, 1.2, panelH);
+        ctx.fillStyle = 'rgba(184, 224, 230, 0.26)';
+        ctx.fillRect(px, panelTop, pw - 1, 1);
+        ctx.fillRect(px, panelTop, 1, panelH - 1);
+
+        // 中段護牆橫向凹縫＋亮邊
+        const dadoY = panelTop + Math.round(panelH * 0.54);
+        ctx.fillStyle = 'rgba(8, 18, 22, 0.45)';
+        ctx.fillRect(px + 1, dadoY, pw - 2, 1.2);
+        ctx.fillStyle = 'rgba(184, 224, 230, 0.14)';
+        ctx.fillRect(px + 1, dadoY + 1.2, pw - 2, 0.9);
+
+        // 四角高光鉚釘
+        drawRivet(ctx, px + 2.5, panelTop + 2.5);
+        drawRivet(ctx, px + pw - 4.3, panelTop + 2.5);
+        drawRivet(ctx, px + 2.5, panelTop + panelH - 4.3);
+        drawRivet(ctx, px + pw - 4.3, panelTop + panelH - 4.3);
+      };
+      drawArmorPanel(2, 32);
+      drawArmorPanel(38, 32);
+
+      // 3. Seeded 厚塗筆觸 dab（低透明短闊筆觸，暖／冷色交替；限制於安全內距避免左右邊切斷）
+      const dabCount = 34;
+      for (let i = 0; i < dabCount; i += 1) {
+        const bw = 4 + rand() * 8.5;
+        const bh = 1.6 + rand() * 3.2;
+        const bx = 6 + rand() * (w - 12);
+        const by = panelTop + 2 + rand() * (panelH - 4);
+        const roll = rand();
+        const alpha = 0.025 + rand() * 0.045;
+        if (roll < 0.36) {
+          // 暖金工業反射筆觸
+          ctx.fillStyle = `rgba(230, 186, 110, ${alpha.toFixed(3)})`;
+        } else if (roll < 0.7) {
+          // 青鋼反光筆觸
+          ctx.fillStyle = `rgba(112, 194, 204, ${alpha.toFixed(3)})`;
+        } else {
+          // 深青暗厚塗壓色筆觸
+          ctx.fillStyle = `rgba(10, 22, 26, ${(alpha * 1.45).toFixed(3)})`;
+        }
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate((rand() - 0.5) * 0.3);
+        ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+        ctx.restore();
+      }
+
+      // 4. Screen 合成拉絲金屬 sheen 斜帶（左右兩端衰減至 0，保證左右接縫無色差斷層）
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const sheenGrad = ctx.createLinearGradient(2, panelTop, w - 2, panelTop + panelH);
+      sheenGrad.addColorStop(0.0, 'rgba(170, 222, 228, 0.0)');
+      sheenGrad.addColorStop(0.24, 'rgba(170, 222, 228, 0.075)');
+      sheenGrad.addColorStop(0.46, 'rgba(170, 222, 228, 0.0)');
+      sheenGrad.addColorStop(0.72, 'rgba(232, 212, 176, 0.06)');
+      sheenGrad.addColorStop(1.0, 'rgba(170, 222, 228, 0.0)');
+      ctx.fillStyle = sheenGrad;
+      ctx.fillRect(2, panelTop, w - 4, panelH);
+      ctx.restore();
+
+      // 5. 兩款變體專屬細節（所有光暈／光錐控制在安全半徑內，唔越過左右格邊）
+      if (variant === 0) {
+        // 左板：立體金屬通風百葉窗
+        ctx.fillStyle = 'rgba(8, 17, 21, 0.55)';
+        ctx.fillRect(10, 24, 18, 16);
+        const ventGrad = ctx.createLinearGradient(9, 23, 9, 39);
+        ventGrad.addColorStop(0, '#0d1a20');
+        ventGrad.addColorStop(1, '#182c34');
+        ctx.fillStyle = ventGrad;
+        ctx.fillRect(9, 23, 18, 16);
+        for (let ly = 25; ly <= 36; ly += 3) {
+          ctx.fillStyle = '#446c77';
+          ctx.fillRect(11, ly, 14, 1.4);
+          ctx.fillStyle = 'rgba(186, 226, 232, 0.28)';
+          ctx.fillRect(11, ly, 14, 0.6);
+        }
+        ctx.strokeStyle = 'rgba(136, 188, 198, 0.55)';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(9.45, 23.45, 17.1, 15.1);
+
+        // 右板：暖光光錐（由燈具 cx=52 向下散射至地板，左右收斂於 [34..70]，完全唔碰右邊 x=72）
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const coneGrad = ctx.createLinearGradient(52, 14, 52, floorY);
+        coneGrad.addColorStop(0, 'rgba(248, 202, 114, 0.34)');
+        coneGrad.addColorStop(0.55, 'rgba(234, 162, 74, 0.14)');
+        coneGrad.addColorStop(1, 'rgba(234, 162, 74, 0.02)');
+        ctx.fillStyle = coneGrad;
+        ctx.beginPath();
+        ctx.moveTo(45, 14);
+        ctx.lineTo(59, 14);
+        ctx.lineTo(69, floorY);
+        ctx.lineTo(35, floorY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        // 燈下徑向暖光暈（cx=52, rOuter=19 -> 最右 71 < 72，零邊界切斷）
+        drawRadialLight(ctx, 52, 21, 2, 19, '246, 194, 104', 0.34);
+      } else {
+        // 左板：立體檢修蓋板＋冷色青藍狀態燈
+        ctx.fillStyle = 'rgba(7, 16, 20, 0.55)';
+        ctx.fillRect(11.5, 27.5, 16, 20);
+        const hatchGrad = ctx.createLinearGradient(10, 26, 26, 46);
+        hatchGrad.addColorStop(0, '#3f6873');
+        hatchGrad.addColorStop(0.55, '#2d505a');
+        hatchGrad.addColorStop(1, '#1d363f');
+        ctx.fillStyle = hatchGrad;
+        ctx.fillRect(10, 26, 16, 20);
+        ctx.fillStyle = 'rgba(188, 226, 232, 0.28)';
+        ctx.fillRect(10, 26, 16, 1);
+        ctx.fillRect(10, 26, 1, 20);
+        ctx.strokeStyle = 'rgba(7, 17, 21, 0.85)';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(10.45, 26.45, 15.1, 19.1);
+        drawRivet(ctx, 12, 28);
+        drawRivet(ctx, 22.5, 28);
+        drawRivet(ctx, 12, 42.5);
+        drawRivet(ctx, 22.5, 42.5);
+
+        // 冷色青藍狀態燈＋微弱點光暈（cx=15.5, rOuter=9 -> 左緣 6.5 > 0，無縫）
+        ctx.fillStyle = '#0d1d24';
+        ctx.fillRect(13, 31, 10, 4);
+        ctx.fillStyle = '#5ee8ff';
+        ctx.fillRect(14, 32, 3.5, 2);
+        ctx.fillStyle = '#e5a852';
+        ctx.fillRect(19.5, 32, 2, 2);
+        drawRadialLight(ctx, 15.8, 33, 0.8, 9.5, '92, 224, 248', 0.42);
+
+        // 右板：垂直金屬管線＋圓柱高光＋接線／壓力錶盒
+        const vPipeGrad = ctx.createLinearGradient(50, 0, 56, 0);
+        vPipeGrad.addColorStop(0, '#152830');
+        vPipeGrad.addColorStop(0.35, '#5e919d');
+        vPipeGrad.addColorStop(0.7, '#335964');
+        vPipeGrad.addColorStop(1, '#112229');
+        ctx.fillStyle = vPipeGrad;
+        ctx.fillRect(50.5, panelTop, 5, panelH);
+
+        // 接線盒（含投影、斜角金屬漸層、儀表條與冷光微點）
+        ctx.fillStyle = 'rgba(7, 16, 20, 0.55)';
+        ctx.fillRect(46.5, 25.5, 14, 11);
+        const boxGrad = ctx.createLinearGradient(45, 24, 59, 35);
+        boxGrad.addColorStop(0, '#4a7580');
+        boxGrad.addColorStop(0.55, '#315762');
+        boxGrad.addColorStop(1, '#1d3740');
+        ctx.fillStyle = boxGrad;
+        ctx.fillRect(45, 24, 14, 11);
+        ctx.fillStyle = 'rgba(190, 228, 234, 0.34)';
+        ctx.fillRect(45, 24, 14, 1);
+        ctx.strokeStyle = 'rgba(8, 18, 22, 0.82)';
+        ctx.lineWidth = 0.85;
+        ctx.strokeRect(45.45, 24.45, 13.1, 10.1);
+        // 儀表讀數槽
+        ctx.fillStyle = '#0e1f26';
+        ctx.fillRect(47, 27, 10, 4.5);
+        ctx.fillStyle = '#6ad4ea';
+        ctx.fillRect(48, 28.5, 5.5, 1.5);
+        ctx.fillStyle = 'rgba(232, 244, 255, 0.72)';
+        ctx.fillRect(54.5, 28.5, 1.5, 1.5);
+        drawRadialLight(ctx, 51, 29, 1, 9, '96, 208, 236', 0.24);
+      }
+
+      // 6. 連續頂部鋼梁（y = 0..8，全寬 0..w 無斷口）
+      ctx.fillStyle = '#0a151a';
+      ctx.fillRect(0, 0, w, 2);
+      const topBeamGrad = ctx.createLinearGradient(0, 2, 0, 8);
+      topBeamGrad.addColorStop(0, '#5f8c97');
+      topBeamGrad.addColorStop(0.28, '#416a75');
+      topBeamGrad.addColorStop(0.75, '#284952');
+      topBeamGrad.addColorStop(1, '#152930');
+      ctx.fillStyle = topBeamGrad;
+      ctx.fillRect(0, 2, w, 6);
+      ctx.fillStyle = 'rgba(192, 230, 236, 0.36)';
+      ctx.fillRect(0, 2, w, 0.9);
+      ctx.fillStyle = 'rgba(7, 17, 21, 0.85)';
+      ctx.fillRect(0, 7.2, w, 0.8);
+      for (let rx = 6; rx < w; rx += 12) {
+        drawRivet(ctx, rx, 3.6);
+      }
+
+      // 7. 連續架空管線（y = 9..14，全寬 0..w 無斷口，圓柱縱向漸層）
+      const pipeGrad = ctx.createLinearGradient(0, 9, 0, 14);
+      pipeGrad.addColorStop(0, '#152931');
+      pipeGrad.addColorStop(0.28, '#689ca8');
+      pipeGrad.addColorStop(0.62, '#37606b');
+      pipeGrad.addColorStop(1, '#12232a');
+      ctx.fillStyle = pipeGrad;
+      ctx.fillRect(0, 9, w, 5);
+      // 管箍接頭
+      for (const cx of [18, 50]) {
+        ctx.fillStyle = 'rgba(8, 18, 22, 0.8)';
+        ctx.fillRect(cx, 8.8, 3.2, 5.4);
+        ctx.fillStyle = 'rgba(190, 228, 234, 0.45)';
+        ctx.fillRect(cx + 1, 9, 1.1, 5);
+      }
+
+      // variant 0 頂部嵌入暖光燈具（壓在管線前，y = 8..15）
+      if (variant === 0) {
+        ctx.fillStyle = '#14252c';
+        ctx.fillRect(42, 8, 20, 7);
+        ctx.fillStyle = '#5d8a96';
+        ctx.fillRect(43, 9, 18, 1.6);
+        const bulbGrad = ctx.createLinearGradient(45, 11, 45, 15);
+        bulbGrad.addColorStop(0, '#fff7dc');
+        bulbGrad.addColorStop(0.5, '#f5c768');
+        bulbGrad.addColorStop(1, '#d98834');
+        ctx.fillStyle = bulbGrad;
+        ctx.fillRect(45, 11, 14, 3.8);
+        drawRadialLight(ctx, 52, 13, 1, 14, '255, 224, 148', 0.55);
+      }
+
+      // 8. 連續底部牆腳踢腳護板（y = h-17..h-14，全寬 0..w）
+      const skirtGrad = ctx.createLinearGradient(0, skirtY, 0, floorY);
+      skirtGrad.addColorStop(0, '#325660');
+      skirtGrad.addColorStop(0.45, '#203b43');
+      skirtGrad.addColorStop(1, '#122329');
+      ctx.fillStyle = skirtGrad;
+      ctx.fillRect(0, skirtY, w, 3);
+      ctx.fillStyle = 'rgba(164, 212, 220, 0.36)';
+      ctx.fillRect(0, skirtY, w, 0.8);
+
+      // 9. 連續金屬走道地板（y = h-14..h，全寬 0..w，漸層＋反光＋鉚釘）
+      const deckGrad = ctx.createLinearGradient(0, floorY, 0, h - 9);
+      deckGrad.addColorStop(0, '#547e88');
+      deckGrad.addColorStop(0.45, '#436a74');
+      deckGrad.addColorStop(1, '#345760');
+      ctx.fillStyle = deckGrad;
+      ctx.fillRect(0, floorY, w, 5);
+
+      // 地板微透視頂緣亮線＋內部分板接縫（唔放喺 x=0/w 邊界）
+      ctx.fillStyle = 'rgba(190, 230, 236, 0.26)';
+      ctx.fillRect(0, floorY + 0.5, w, 1);
+      for (const fx of [24, 48]) {
+        ctx.fillStyle = 'rgba(9, 20, 25, 0.65)';
+        ctx.fillRect(fx, floorY, 1, 5);
+        ctx.fillStyle = 'rgba(188, 228, 234, 0.16)';
+        ctx.fillRect(fx + 1, floorY, 1, 5);
+      }
+
+      // 地板光池反光（variant 0 暖金光池，variant 1 微弱冷青反光；半徑均內收唔碰左右邊）
+      if (variant === 0) {
+        drawFloorGloss(ctx, 52, floorY, 18, '248, 204, 118', 0.44);
+      } else {
+        drawFloorGloss(ctx, 16, floorY, 13, '98, 218, 228', 0.24);
+      }
+
+      // 走道前緣金屬亮邊（y = h-9..h-7）
+      const lipGrad = ctx.createLinearGradient(0, h - 9, 0, h - 7);
+      lipGrad.addColorStop(0, '#a8cfd6');
+      lipGrad.addColorStop(1, '#6c97a2');
+      ctx.fillStyle = lipGrad;
+      ctx.fillRect(0, h - 9, w, 2);
+
+      // 前立面鋼梁（y = h-7..h-3）＋週期鉚釘
+      const fasciaGrad = ctx.createLinearGradient(0, h - 7, 0, h - 2);
+      fasciaGrad.addColorStop(0, '#456e78');
+      fasciaGrad.addColorStop(0.65, '#2c4e57');
+      fasciaGrad.addColorStop(1, '#15282f');
+      ctx.fillStyle = fasciaGrad;
+      ctx.fillRect(0, h - 7, w, 5);
+      for (let rx = 6; rx < w; rx += 12) {
+        drawRivet(ctx, rx, h - 5.8);
+      }
+
+      // 地板底邊深陰影（y = h-2..h）
+      ctx.fillStyle = '#0a151a';
+      ctx.fillRect(0, h - 2, w, 2);
+
+      // 10. 純上下環境光遮蔽暗角（刻意唔做左右暗角，保證左右相鄰連通格零接縫斷層）
+      const topAO = ctx.createLinearGradient(0, 0, 0, 18);
+      topAO.addColorStop(0, 'rgba(7, 16, 20, 0.30)');
+      topAO.addColorStop(1, 'rgba(7, 16, 20, 0)');
+      ctx.fillStyle = topAO;
+      ctx.fillRect(0, 0, w, 18);
+
+      const botAO = ctx.createLinearGradient(0, h - 10, 0, h);
+      botAO.addColorStop(0, 'rgba(6, 15, 19, 0)');
+      botAO.addColorStop(1, 'rgba(6, 15, 19, 0.34)');
+      ctx.fillStyle = botAO;
+      ctx.fillRect(0, h - 10, w, 10);
+
+      ctx.restore();
+      canvasTex.refresh();
+      canvasTex.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    }
+  }
+
+  /**
+   * 批26 第二波空間連接：未連通洞穴支撐樑 4 變體（2× 超採樣 Canvas 厚塗顆粒底紋＋清晰支撐樑辨識度）：
+   * v0 雙木柱橫樑、v1 斜撐木架、v2 工業鋼架、v3 單柱吊燈碎石。
+   */
+  private createCaveVariantTextures(): void {
+    const w = GAME_CONSTANTS.CROSS_TILE_WIDTH;
+    const h = GAME_CONSTANTS.CROSS_TILE_HEIGHT;
+    const SUPERSAMPLE = 2;
+
+    const createSeededRand = (seed: number): (() => number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const drawCaveBackdrop = (ctx: CanvasRenderingContext2D, seedOffset: number): void => {
+      const rand = createSeededRand((0x51c4e001 + seedOffset * 0x9e3779b9) >>> 0);
+
+      // 深暖褐縱向洞壁底色
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+      bgGrad.addColorStop(0, '#1a100a');
+      bgGrad.addColorStop(0.35, '#2b1b12');
+      bgGrad.addColorStop(0.78, '#23160e');
+      bgGrad.addColorStop(1, '#170e09');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // 凹凸洞壁土層斑塊（每款偏移不同）
+      const drawSoftBlob = (cx: number, cy: number, rx: number, ry: number, color: string): void => {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1, ry / rx);
+        const g = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
+        g.addColorStop(0, color);
+        g.addColorStop(1, 'rgba(26, 16, 10, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+      drawSoftBlob(w * (0.25 + seedOffset * 0.08), h * 0.34, w * 0.34, h * 0.25, 'rgba(72, 46, 29, 0.55)');
+      drawSoftBlob(w * (0.72 - seedOffset * 0.06), h * 0.58, w * 0.3, h * 0.24, 'rgba(64, 41, 26, 0.5)');
+      drawSoftBlob(w * 0.5, h * (0.22 + seedOffset * 0.05), w * 0.28, h * 0.18, 'rgba(18, 10, 6, 0.55)');
+
+      // Seeded 厚塗泥岩筆觸 dab 與細碎礦物顆粒（令洞穴質感同房間／走廊統一）
+      for (let i = 0; i < 42; i += 1) {
+        const bw = 3 + rand() * 8;
+        const bh = 1.4 + rand() * 3.2;
+        const bx = 4 + rand() * (w - 8);
+        const by = 6 + rand() * (h - 14);
+        const alpha = 0.04 + rand() * 0.075;
+        const tone = rand();
+        ctx.fillStyle =
+          tone < 0.42
+            ? `rgba(128, 86, 54, ${alpha.toFixed(3)})`
+            : tone < 0.72
+              ? `rgba(88, 60, 40, ${alpha.toFixed(3)})`
+              : `rgba(14, 9, 6, ${(alpha * 1.35).toFixed(3)})`;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate((rand() - 0.5) * 0.5);
+        ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+        ctx.restore();
+      }
+      for (let i = 0; i < 28; i += 1) {
+        const gx = 3 + rand() * (w - 6);
+        const gy = 6 + rand() * (h - 12);
+        const sz = 0.8 + rand() * 1.4;
+        ctx.fillStyle =
+          rand() > 0.5 ? 'rgba(164, 120, 82, 0.16)' : 'rgba(12, 8, 5, 0.34)';
+        ctx.fillRect(gx, gy, sz, sz);
+      }
+
+      // 洞頂不規則垂土陰影
+      ctx.fillStyle = 'rgba(20, 12, 7, 0.9)';
+      ctx.fillRect(0, 0, w, 4);
+      ctx.fillStyle = 'rgba(66, 43, 27, 0.78)';
+      ctx.fillRect(0, 4, w, 2);
+
+      // 夯土洞底
+      const floorGrad = ctx.createLinearGradient(0, h - 7, 0, h);
+      floorGrad.addColorStop(0, '#4c3220');
+      floorGrad.addColorStop(0.55, '#332014');
+      floorGrad.addColorStop(1, '#140c07');
+      ctx.fillStyle = floorGrad;
+      ctx.fillRect(0, h - 6, w, 6);
+      ctx.fillStyle = 'rgba(122, 82, 52, 0.45)';
+      ctx.fillRect(4, h - 6.5, 22, 1.5);
+      ctx.fillRect(36, h - 6, 26, 1.5);
+      ctx.fillStyle = '#120a06';
+      ctx.fillRect(0, h - 2, w, 2);
+    };
+
+    const drawCaveVariant = (
+      variantIndex: number,
+      paintProps: (ctx: CanvasRenderingContext2D) => void
+    ): void => {
+      const key = `tile-cave-v${variantIndex}`;
+      if (this.textures.exists(key)) {
+        this.textures.remove(key);
+      }
+      const canvasTex = this.textures.createCanvas(key, w * SUPERSAMPLE, h * SUPERSAMPLE);
+      if (!canvasTex) return;
+      const ctx = canvasTex.getContext();
+      ctx.save();
+      ctx.clearRect(0, 0, w * SUPERSAMPLE, h * SUPERSAMPLE);
+      ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+
+      drawCaveBackdrop(ctx, variantIndex);
+      paintProps(ctx);
+
+      // 上下自然洞穴深度陰影
+      const topAO = ctx.createLinearGradient(0, 0, 0, 12);
+      topAO.addColorStop(0, 'rgba(10, 6, 4, 0.42)');
+      topAO.addColorStop(1, 'rgba(10, 6, 4, 0)');
+      ctx.fillStyle = topAO;
+      ctx.fillRect(0, 0, w, 12);
+
+      ctx.restore();
+      canvasTex.refresh();
+      canvasTex.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    };
+
+    // Variant 0：雙木柱 + 頂部粗木橫樑 + 鐵片角碼
+    drawCaveVariant(0, (ctx) => {
+      // 橫樑陰影
+      ctx.fillStyle = 'rgba(6, 4, 3, 0.48)';
+      ctx.fillRect(4, 12, w - 8, 3);
+      // 頂部木橫樑
+      const beamG = ctx.createLinearGradient(0, 5, 0, 12);
+      beamG.addColorStop(0, '#7c5033');
+      beamG.addColorStop(0.4, '#5d3a24');
+      beamG.addColorStop(1, '#361f12');
+      ctx.fillStyle = beamG;
+      ctx.fillRect(3, 5, w - 6, 7);
+      ctx.fillStyle = 'rgba(196, 146, 102, 0.42)';
+      ctx.fillRect(4, 6, w - 8, 1.5);
+
+      // 左、右雙木柱
+      for (const px of [8, w - 15]) {
+        ctx.fillStyle = 'rgba(6, 4, 3, 0.42)';
+        ctx.fillRect(px + 7, 12, 2, h - 18);
+        const postG = ctx.createLinearGradient(px, 0, px + 7, 0);
+        postG.addColorStop(0, '#7a4f32');
+        postG.addColorStop(0.35, '#5a3822');
+        postG.addColorStop(1, '#321c10');
+        ctx.fillStyle = postG;
+        ctx.fillRect(px, 12, 7, h - 18);
+        // 頂部鐵角碼與高光鉚釘
+        ctx.fillStyle = '#333b44';
+        ctx.fillRect(px - 1, 10, 9, 5);
+        ctx.fillStyle = 'rgba(210, 224, 238, 0.65)';
+        ctx.fillRect(px + 1, 11.8, 1.8, 1.2);
+        ctx.fillRect(px + 5, 11.8, 1.8, 1.2);
+      }
+
+      // 牆面掘削鑿痕
+      ctx.fillStyle = 'rgba(148, 104, 68, 0.36)';
+      ctx.fillRect(24, 24, 16, 1.8);
+      ctx.fillRect(30, 38, 18, 1.8);
+      ctx.fillRect(22, 50, 14, 1.8);
+    });
+
+    // Variant 1：斜撐木架（梯形坑道木拱＋雙斜撐＋背牆護木橫板）
+    drawCaveVariant(1, (ctx) => {
+      // 背牆護木橫板（兩條）
+      for (const py of [24, 43]) {
+        ctx.fillStyle = '#472c1c';
+        ctx.fillRect(6, py, w - 12, 5);
+        ctx.fillStyle = 'rgba(156, 108, 72, 0.45)';
+        ctx.fillRect(6, py, w - 12, 1.2);
+        ctx.fillStyle = 'rgba(24, 13, 7, 0.85)';
+        ctx.fillRect(6, py + 4, w - 12, 1);
+      }
+
+      // 左右細柱
+      for (const px of [5, w - 10]) {
+        const postG = ctx.createLinearGradient(px, 0, px + 5, 0);
+        postG.addColorStop(0, '#784e32');
+        postG.addColorStop(0.5, '#5a3822');
+        postG.addColorStop(1, '#301b0f');
+        ctx.fillStyle = postG;
+        ctx.fillRect(px, 11, 5, h - 17);
+      }
+
+      // 頂部橫樑
+      const beamG = ctx.createLinearGradient(0, 5, 0, 11);
+      beamG.addColorStop(0, '#825537');
+      beamG.addColorStop(0.5, '#633e27');
+      beamG.addColorStop(1, '#382113');
+      ctx.fillStyle = beamG;
+      ctx.fillRect(4, 5, w - 8, 6);
+
+      // 左右 45° 斜撐木樑（明顯區別於 v0）
+      ctx.lineCap = 'butt';
+      const drawBrace = (x1: number, y1: number, x2: number, y2: number): void => {
+        ctx.strokeStyle = '#361e11';
+        ctx.lineWidth = 5.2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#73492e';
+        ctx.lineWidth = 3.1;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(202, 152, 108, 0.55)';
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1 - 1);
+        ctx.lineTo(x2, y2 - 0.5);
+        ctx.stroke();
+      };
+      drawBrace(9, 28, 26, 11);
+      drawBrace(w - 9, 28, w - 26, 11);
+
+      // 底部碎石
+      ctx.fillStyle = '#3b3c42';
+      ctx.fillRect(16, h - 9, 7, 4);
+      ctx.fillRect(46, h - 8, 9, 3);
+      ctx.fillStyle = 'rgba(176, 184, 194, 0.35)';
+      ctx.fillRect(17, h - 9, 4, 1);
+      ctx.fillRect(47, h - 8, 5, 1);
+    });
+
+    // Variant 2：簡易工業鋼架（工字鋼門框＋三角肋板＋水平拉桿）
+    drawCaveVariant(2, (ctx) => {
+      // 中段水平鋼拉桿
+      ctx.fillStyle = '#141e2b';
+      ctx.fillRect(14, 34, w - 28, 3);
+      ctx.fillStyle = '#6f87a2';
+      ctx.fillRect(14, 34, w - 28, 1.1);
+      // 中央花蘭螺絲扣
+      ctx.fillStyle = '#5c738f';
+      ctx.fillRect(Math.floor(w / 2) - 4, 32, 8, 7);
+      ctx.fillStyle = '#182434';
+      ctx.fillRect(Math.floor(w / 2) - 2, 34, 4, 3);
+
+      // 頂部工字鋼樑
+      ctx.fillStyle = '#131d2b';
+      ctx.fillRect(6, 5, w - 12, 8);
+      const topG = ctx.createLinearGradient(0, 6, 0, 12);
+      topG.addColorStop(0, '#6a829e');
+      topG.addColorStop(0.5, '#3b4f68');
+      topG.addColorStop(1, '#1c2838');
+      ctx.fillStyle = topG;
+      ctx.fillRect(7, 6, w - 14, 6);
+
+      // 左右工字鋼柱＋腳座
+      for (const px of [10, w - 16]) {
+        ctx.fillStyle = '#131d2b';
+        ctx.fillRect(px, 12, 6, h - 18);
+        const colG = ctx.createLinearGradient(px + 1, 0, px + 5, 0);
+        colG.addColorStop(0, '#728aa6');
+        colG.addColorStop(0.45, '#3d516a');
+        colG.addColorStop(1, '#1e2b3c');
+        ctx.fillStyle = colG;
+        ctx.fillRect(px + 1, 12, 4, h - 18);
+        // 底座鋼板
+        ctx.fillStyle = '#2d3540';
+        ctx.fillRect(px - 2, h - 9, 10, 4);
+        ctx.fillStyle = 'rgba(205, 220, 236, 0.35)';
+        ctx.fillRect(px - 2, h - 9, 10, 1);
+      }
+
+      // 左右上角三角鋼肋板
+      ctx.fillStyle = '#3f546e';
+      ctx.beginPath();
+      ctx.moveTo(16, 13);
+      ctx.lineTo(27, 13);
+      ctx.lineTo(16, 24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(w - 16, 13);
+      ctx.lineTo(w - 27, 13);
+      ctx.lineTo(w - 16, 24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(220, 234, 248, 0.72)';
+      ctx.fillRect(18, 15, 1.8, 1.8);
+      ctx.fillRect(w - 19.8, 15, 1.8, 1.8);
+    });
+
+    // Variant 3：中央 Y 型單木柱 + 礦洞吊燈 + 左側碎石堆
+    drawCaveVariant(3, (ctx) => {
+      // 吊燈柔和 screen 暖光暈（安全半徑內收於格內）
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const glow = ctx.createRadialGradient(53, 25, 1, 53, 25, 18);
+      glow.addColorStop(0, 'rgba(255, 222, 138, 0.56)');
+      glow.addColorStop(0.45, 'rgba(234, 152, 62, 0.24)');
+      glow.addColorStop(1, 'rgba(234, 152, 62, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(53, 25, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 頂部橫樑
+      const beamG = ctx.createLinearGradient(0, 5, 0, 11);
+      beamG.addColorStop(0, '#784e32');
+      beamG.addColorStop(0.5, '#5b3924');
+      beamG.addColorStop(1, '#341e11');
+      ctx.fillStyle = beamG;
+      ctx.fillRect(4, 5, w - 8, 6);
+
+      // 中央單柱＋雙向 Y 型斜撐
+      const cx = Math.floor(w / 2) - 4;
+      const postG = ctx.createLinearGradient(cx, 0, cx + 8, 0);
+      postG.addColorStop(0, '#7a5033');
+      postG.addColorStop(0.4, '#5a3822');
+      postG.addColorStop(1, '#311b0f');
+      ctx.fillStyle = postG;
+      ctx.fillRect(cx, 11, 8, h - 17);
+
+      ctx.strokeStyle = '#5d3a24';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(cx + 1, 25);
+      ctx.lineTo(cx - 12, 11);
+      ctx.moveTo(cx + 7, 25);
+      ctx.lineTo(cx + 20, 11);
+      ctx.stroke();
+
+      // 吊燈（右側掛鉤＋鐵罩＋暖燈芯）
+      ctx.fillStyle = '#2d323a';
+      ctx.fillRect(52, 11, 2, 9);
+      ctx.fillRect(49, 20, 8, 2);
+      ctx.fillStyle = '#e08a2c';
+      ctx.fillRect(50, 22, 6, 7);
+      ctx.fillStyle = '#f8cf68';
+      ctx.fillRect(51, 23, 4, 5);
+      ctx.fillStyle = '#fff9e6';
+      ctx.fillRect(52, 24, 2, 3);
+      ctx.fillStyle = '#2d323a';
+      ctx.fillRect(49, 29, 8, 2);
+
+      // 左下碎石堆（鮮明破重複特徵）
+      ctx.fillStyle = '#31333a';
+      ctx.beginPath();
+      ctx.moveTo(6, h - 5);
+      ctx.lineTo(16, h - 18);
+      ctx.lineTo(28, h - 5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#624836';
+      ctx.beginPath();
+      ctx.moveTo(12, h - 5);
+      ctx.lineTo(20, h - 13);
+      ctx.lineTo(30, h - 5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(164, 174, 188, 0.55)';
+      ctx.fillRect(14, h - 14, 4, 2.5);
+      ctx.fillRect(9, h - 9, 4, 2.5);
+      ctx.fillRect(21, h - 10, 4, 2.5);
+    });
   }
 
   /**
