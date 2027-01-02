@@ -24,6 +24,10 @@ export interface DevModeHook {
   spawnUnit: (id: string, side: 'player' | 'enemy') => Record<string, unknown>;
   /** 免費即時起房（自動挖掘目標格＋跳過建造時間），回傳結果 */
   buildRoomFree: (roomId: string, tx: number, ty: number) => Record<string, unknown>;
+  /** 批27：即時觸發突發事件測試（invasion_warning / resource_crisis / facility_fault / hero_injured） */
+  triggerEvent: (type: string) => Record<string, unknown>;
+  /** 批27：關閉目前突發事件彈窗（可選，方便自動化測試） */
+  dismissEvent?: () => Record<string, unknown>;
 }
 
 declare global {

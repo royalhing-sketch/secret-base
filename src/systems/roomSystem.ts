@@ -18,7 +18,7 @@ import { evaluateTrapCombo, type TrapComboId } from './trapCombo';
 export const MAX_UNDERGROUND_ROOMS = 60; // 設計文件 §5.2
 export const MAX_TRAPS = 20; // 設計文件 §5.2：陷阱合計 20
 
-export type RoomStatus = 'constructing' | 'operational' | 'unpowered';
+export type RoomStatus = 'constructing' | 'operational' | 'unpowered' | 'faulty';
 
 export interface RoomInstance {
   id: number;
@@ -140,7 +140,11 @@ export class RoomSystem {
     this.traps.splice(0, this.traps.length, ...traps);
     let maxRoomId = 0;
     for (let i = 0; i < this.rooms.length; i += 1) {
-      if (this.rooms[i]!.id > maxRoomId) maxRoomId = this.rooms[i]!.id;
+      const r = this.rooms[i]!;
+      if (r.status === 'faulty') {
+        r.status = 'operational';
+      }
+      if (r.id > maxRoomId) maxRoomId = r.id;
     }
     this.nextRoomId = maxRoomId + 1;
 
@@ -627,6 +631,25 @@ export class RoomSystem {
     return { ok: false, message: '該格沒有可削除嘅房間、陷阱或結構。' };
   }
 
+  public setRoomFaulty(roomId: number, map: MapSystem): RoomInstance | null {
+    const room = this.rooms.find((r) => r.id === roomId) ?? null;
+    if (!room || room.status === 'constructing') return null;
+    room.status = 'faulty';
+    room.workActive = false;
+    this.recomputePower(map);
+    return room;
+  }
+
+  public clearRoomFault(roomId: number, map: MapSystem): RoomInstance | null {
+    const room = this.rooms.find((r) => r.id === roomId) ?? null;
+    if (!room) return null;
+    if (room.status === 'faulty') {
+      room.status = 'operational';
+    }
+    this.recomputePower(map);
+    return room;
+  }
+
   public recomputePower(map: MapSystem): PowerNetworkSummary {
     const poweredCoords = new Set<string>();
     const queue: Array<{ tx: number; ty: number }> = [];
@@ -643,7 +666,8 @@ export class RoomSystem {
     for (const room of this.rooms) {
       if (
         (room.type === 'power' || room.type === 'aux_power') &&
-        room.status !== 'constructing'
+        room.status !== 'constructing' &&
+        room.status !== 'faulty'
       ) {
         if (room.type === 'power') hasPowerSource = true;
         for (let dx = 0; dx < room.width; dx += 1) {
@@ -691,6 +715,12 @@ export class RoomSystem {
       if (room.status === 'constructing') {
         room.powered = false;
         room.workActive = false;
+        continue;
+      }
+      if (room.status === 'faulty') {
+        room.workActive = false;
+        if (room.type === 'research') researchPaused = true;
+        if (room.type === 'factory') productionPaused = true;
         continue;
       }
 

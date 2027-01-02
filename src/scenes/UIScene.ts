@@ -7,6 +7,7 @@ import {
   findEventStoryByMessage,
   getDifficultyConfig,
 } from '../data/events';
+import type { SuddenEventModalPayload } from '../systems/eventSystem';
 import type { FactionId } from '../data/goods';
 import { GIANT_WEAPONS } from '../data/giantWeapons';
 import {
@@ -776,6 +777,14 @@ export class UIScene extends Phaser.Scene {
   private replayEndlessFinishText!: Phaser.GameObjects.Text;
   private latestReplayState: ReplayHudState | null = null;
   private eventOverlay!: Phaser.GameObjects.Container;
+  private suddenEventOverlay!: Phaser.GameObjects.Container;
+  private suddenEventCardChrome!: Phaser.GameObjects.Graphics;
+  private suddenEventPortrait!: Phaser.GameObjects.Image;
+  private suddenEventHeaderText!: Phaser.GameObjects.Text;
+  private suddenEventBadgeText!: Phaser.GameObjects.Text;
+  private suddenEventTitleText!: Phaser.GameObjects.Text;
+  private suddenEventDescText!: Phaser.GameObjects.Text;
+  private suddenEventActionContainer!: Phaser.GameObjects.Container;
   private eventCardChrome!: Phaser.GameObjects.Graphics;
   private eventPortrait!: Phaser.GameObjects.Image;
   private eventHeaderText!: Phaser.GameObjects.Text;
@@ -1011,6 +1020,7 @@ export class UIScene extends Phaser.Scene {
     this.createBankruptOverlay();
     this.createMissionClearOverlay();
     this.createEventChoiceOverlay();
+    this.createSuddenEventOverlay();
     this.createSpyOverlay();
     this.createDeployOverlay();
     this.createWaveWarningBanner();
@@ -1083,6 +1093,21 @@ export class UIScene extends Phaser.Scene {
       this.enqueueEventChoiceModal(payload);
     };
     this.game.events.on('event:prompt', onEventPrompt);
+    const onSuddenEventShow = (payload: SuddenEventModalPayload): void => {
+      this.openSuddenEventModal(payload);
+    };
+    const onSuddenEventHide = (): void => {
+      this.closeSuddenEventModal();
+    };
+    const onUiOpenTab = (tab: RightTabId): void => {
+      this.drawerOpen = true;
+      this.switchRightTab(tab);
+      this.layoutResponsiveElements();
+    };
+    this.game.events.on('suddenEvent:show', onSuddenEventShow);
+    this.game.events.on('suddenEvent:hide', onSuddenEventHide);
+    this.game.events.on('suddenEvent:clear', onSuddenEventHide);
+    this.game.events.on('ui:openTab', onUiOpenTab);
     const onDeployPrompt = (payload: DeployPromptPayload): void => {
       this.openDeployOverlay(payload);
     };
@@ -1272,6 +1297,10 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off('special:closeup', onSpecialCloseup);
       this.game.events.off('special:closeupEnd', onSpecialCloseupEnd);
       this.game.events.off('event:prompt', onEventPrompt);
+      this.game.events.off('suddenEvent:show', onSuddenEventShow);
+      this.game.events.off('suddenEvent:hide', onSuddenEventHide);
+      this.game.events.off('suddenEvent:clear', onSuddenEventHide);
+      this.game.events.off('ui:openTab', onUiOpenTab);
       this.game.events.off('deploy:prompt', onDeployPrompt);
       this.game.events.off('deploy:confirm', onDeployConfirmedExternal);
       this.game.events.off('transition:chapter', onChapterTransition);
@@ -12129,6 +12158,210 @@ export class UIScene extends Phaser.Scene {
     }
   }
 
+  private createSuddenEventOverlay(): void {
+    this.suddenEventOverlay = this.add.container(0, 0);
+    this.suddenEventOverlay.setDepth(10050);
+    this.suddenEventOverlay.setVisible(false);
+
+    // 輕微半透明底幕，保持背景基地／戰鬥於 0.25x 降速下仍清晰可見
+    const backdrop = this.add.rectangle(0, 0, 2200, 1500, PALETTE_HEX.VOID_BLACK, 0.38);
+    backdrop.setOrigin(0.5, 0.5);
+    backdrop.setInteractive();
+    this.bindUiHover(backdrop);
+
+    this.suddenEventCardChrome = this.add.graphics();
+    this.suddenEventPortrait = this.add.image(-260, -110, 'portrait-justice');
+    this.applyOperatorPortrait(this.suddenEventPortrait, this.currentFaction, 80, 80);
+
+    this.suddenEventHeaderText = this.add
+      .text(-200, -148, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '14px',
+        color: PALETTE.CRIMSON_RED,
+      })
+      .setOrigin(0, 0.5);
+
+    this.suddenEventBadgeText = this.add
+      .text(308, -148, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '13px',
+        color: PALETTE.VOID_BLACK,
+        backgroundColor: PALETTE.GOLD_BRIGHT,
+        padding: { x: 8, y: 3 },
+      })
+      .setOrigin(1, 0.5);
+
+    this.suddenEventTitleText = this.add
+      .text(-200, -120, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '18px',
+        color: PALETTE.GOLD_BRIGHT,
+      })
+      .setOrigin(0, 0.5);
+
+    this.suddenEventDescText = this.add
+      .text(-196, -96, '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '14.5px',
+        color: PALETTE.PURE_WHITE,
+        wordWrap: { width: 500 },
+        lineSpacing: 6,
+      })
+      .setOrigin(0, 0);
+
+    this.suddenEventActionContainer = this.add.container(0, 0);
+
+    this.suddenEventOverlay.add([
+      backdrop,
+      this.suddenEventCardChrome,
+      this.suddenEventPortrait,
+      this.suddenEventHeaderText,
+      this.suddenEventBadgeText,
+      this.suddenEventTitleText,
+      this.suddenEventDescText,
+      this.suddenEventActionContainer,
+    ]);
+  }
+
+  private closeSuddenEventModal(): void {
+    if (this.suddenEventOverlay) {
+      this.suddenEventOverlay.setVisible(false);
+    }
+    this.registry.set('pointerOverUI', false);
+  }
+
+  private openSuddenEventModal(payload: SuddenEventModalPayload): void {
+    const isCrisis = payload.severity === 'crisis';
+    const isWarn = payload.severity === 'warning';
+
+    const w = 660;
+    const actionCount = Math.max(1, payload.actions.length);
+    const h = 236 + actionCount * 68;
+    const x = -w / 2;
+    const y = -h / 2;
+
+    this.suddenEventCardChrome.clear();
+    this.drawMetalPanel(this.suddenEventCardChrome, x, y, w, h, {
+      baseColor: PALETTE_HEX.DEEP_NAVY,
+      alpha: 0.97,
+      rivets: true,
+      hazardTop: true,
+      hazardColor: isCrisis
+        ? PALETTE_HEX.CRIMSON_RED
+        : isWarn
+          ? PALETTE_HEX.AMBER_ORANGE
+          : PALETTE_HEX.CYBER_CYAN,
+      accentBorder: isCrisis
+        ? PALETTE_HEX.CRIMSON_RED
+        : isWarn
+          ? PALETTE_HEX.AMBER_ORANGE
+          : PALETTE_HEX.CYBER_CYAN,
+    });
+
+    this.drawRecessedWell(
+      this.suddenEventCardChrome,
+      x + 16,
+      y + 22,
+      92,
+      92,
+      PALETTE_HEX.VOID_BLACK,
+      0.95,
+      true
+    );
+    this.drawIndicatorLight(
+      this.suddenEventCardChrome,
+      x + 124,
+      y + 30,
+      isCrisis ? PALETTE_HEX.CRIMSON_RED : PALETTE_HEX.AMBER_ORANGE,
+      true
+    );
+    this.drawRecessedWell(
+      this.suddenEventCardChrome,
+      x + 118,
+      y + 72,
+      w - 134,
+      120,
+      PALETTE_HEX.VOID_BLACK,
+      0.92,
+      true
+    );
+
+    this.suddenEventPortrait.setPosition(x + 62, y + 68);
+    this.applyOperatorPortrait(this.suddenEventPortrait, this.currentFaction, 80, 80);
+
+    this.suddenEventHeaderText.setPosition(x + 136, y + 30);
+    this.setCrispText(this.suddenEventHeaderText, payload.header);
+    this.suddenEventHeaderText.setColor(
+      isCrisis ? PALETTE.CRIMSON_RED : isWarn ? PALETTE.AMBER_ORANGE : PALETTE.CYBER_CYAN
+    );
+
+    this.suddenEventBadgeText.setPosition(x + w - 18, y + 30);
+    const badgeLabel = payload.badgeText ? `${payload.badgeText} · 0.25x` : '0.25x 降速中';
+    this.setCrispText(this.suddenEventBadgeText, badgeLabel);
+
+    this.suddenEventTitleText.setPosition(x + 120, y + 54);
+    this.setCrispText(this.suddenEventTitleText, `【${payload.title}】`);
+
+    this.suddenEventDescText.setPosition(x + 128, y + 80);
+    this.setCrispText(this.suddenEventDescText, payload.description);
+
+    this.suddenEventActionContainer.removeAll(true);
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const btnStartY = y + 206;
+
+    payload.actions.forEach((act, idx) => {
+      const by = btnStartY + idx * 64;
+      const btnW = w - 32;
+      const btnH = 56;
+      const baseFill = act.primary
+        ? isCrisis
+          ? PALETTE_HEX.CRIMSON_RED
+          : PALETTE_HEX.AMBER_ORANGE
+        : PALETTE_HEX.SLATE_BLUE;
+      const hoverFill = act.primary ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.DEEP_NAVY;
+
+      const rect = this.add.rectangle(x + 16, by, btnW, btnH, baseFill, 0.96);
+      rect.setOrigin(0, 0);
+      rect.setStrokeStyle(1.5, act.primary ? PALETTE_HEX.GOLD_BRIGHT : PALETTE_HEX.STEEL_GRAY, 0.9);
+      rect.setInteractive({ useHandCursor: true });
+      this.bindUiHover(rect);
+      rect.on('pointerover', () => rect.setFillStyle(hoverFill, 0.98));
+      rect.on('pointerout', () => rect.setFillStyle(baseFill, 0.96));
+      rect.on('pointerdown', () => {
+        audioSystem.playSfx('click');
+        this.game.events.emit('suddenEvent:action', {
+          uid: payload.uid,
+          actionId: act.id,
+          actionPayload: act.payload,
+        });
+      });
+
+      const labelTxt = this.add.text(x + 30, by + 8, act.label, {
+        fontFamily: UI_FONT_FAMILY,
+        fontStyle: UI_FONT_WEIGHT,
+        fontSize: '15px',
+        color: act.primary ? PALETTE.PURE_WHITE : PALETTE.GOLD_BRIGHT,
+      });
+      labelTxt.setResolution(dpr);
+
+      const hintTxt = this.add.text(x + 30, by + 31, act.hint ?? '', {
+        fontFamily: UI_FONT_FAMILY,
+        fontSize: '12.5px',
+        color: act.primary ? PALETTE.PURE_WHITE : PALETTE.SILVER_MIST,
+      });
+      hintTxt.setResolution(dpr);
+
+      this.suddenEventActionContainer.add([rect, labelTxt, hintTxt]);
+    });
+
+    this.suddenEventOverlay.setVisible(true);
+    this.suddenEventOverlay.setAlpha(1);
+    this.layoutResponsiveElements();
+  }
+
   private createEventChoiceOverlay(): void {
     this.eventOverlay = this.add.container(0, 0);
     this.eventOverlay.setDepth(10005);
@@ -13698,6 +13931,11 @@ export class UIScene extends Phaser.Scene {
       const s = Math.min(overlayTargetScale, (w - 28) / 680, (h - 28) / 440);
       this.eventOverlay.setScale(s, s);
       this.eventOverlay.setPosition(cx, cy);
+    }
+    if (this.suddenEventOverlay) {
+      const s = Math.min(overlayTargetScale, (w - 28) / 660, (h - 28) / 420);
+      this.suddenEventOverlay.setScale(s, s);
+      this.suddenEventOverlay.setPosition(cx, cy);
     }
     if (this.spyOverlay) {
       const s = Math.min(overlayTargetScale, (w - 28) / 760, (h - 28) / 560);
