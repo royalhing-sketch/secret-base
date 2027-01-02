@@ -50,6 +50,13 @@ import {
 } from '../systems/spaceConnection';
 import { isDevModeEnabled, DevModeHook } from '../systems/devMode';
 import {
+  FacilityFaultState,
+  normalizeSuddenEventType,
+  SuddenEventActionId,
+  SuddenEventModalPayload,
+  SuddenEventSystem,
+} from '../systems/eventSystem';
+import {
   WeatherCitizenNewsHudSnapshot,
   WeatherCitizenNewsSystem,
 } from '../systems/weatherCitizenNews';
@@ -1684,6 +1691,9 @@ export class BaseScene extends Phaser.Scene {
   private lastDynamicEventId: string | null = null;
   private lastDynamicEventCategory: DynamicEventCategory | null = null;
   private pendingDynamicEvent: DynamicEventDefinition | null = null;
+  private suddenEventSystem = new SuddenEventSystem();
+  private pendingInvasionWaveData: ReturnType<EnemyAISystem['buildNextIncomingWave']> | null = null;
+  private assignedRepairEngineer: AmbientStaffAgent | null = null;
   private nextWaveHpMult = 1;
   private nextWaveAtkMult = 1;
   private hudSyncAccumMs = 0;
@@ -1850,6 +1860,10 @@ export class BaseScene extends Phaser.Scene {
     this.sabotageBonus = 0;
     this.firedEventDays.clear();
     this.pendingDynamicEvent = null;
+    this.suddenEventSystem.reset();
+    this.pendingInvasionWaveData = null;
+    this.assignedRepairEngineer = null;
+    this.game.events.emit('suddenEvent:clear');
     this.lastDynamicEventId = null;
     this.lastDynamicEventCategory = null;
     this.nextWaveHpMult = 1;
@@ -2376,9 +2390,19 @@ export class BaseScene extends Phaser.Scene {
       this.surfaceSkyTile.tilePositionX = -(camCenterX - worldCenterX) * 0.08;
     }
 
+    const eventTimeScale = this.suddenEventSystem.getTimeScale();
+    const simDelta = delta * eventTimeScale;
+
     if (!isPaused) {
-      this.updateDamageNumbers(delta);
+      this.updateDamageNumbers(simDelta);
     }
+
+    const speedMult =
+      this.speedMode === 'FAST'
+        ? 4
+        : this.speedMode === 'PAUSED'
+          ? 0
+          : GAME_CONSTANTS.SPEED_MULTIPLIERS[this.speedMode];
 
     if (
       !this.inBattle &&
@@ -2387,16 +2411,19 @@ export class BaseScene extends Phaser.Scene {
       !this.enemyAISystem.state.missionCleared &&
       !isPaused
     ) {
-      const speedMult =
-        this.speedMode === 'FAST'
-          ? 4
-          : this.speedMode === 'PAUSED'
-            ? 0
-            : GAME_CONSTANTS.SPEED_MULTIPLIERS[this.speedMode];
       const deltaGameHours =
-        (delta / 1000 / GAME_CONSTANTS.GAME_HOUR_SECONDS) * speedMult;
-      this.personnelSyncAccumMs += delta;
+        (simDelta / 1000 / GAME_CONSTANTS.GAME_HOUR_SECONDS) * speedMult;
+      this.personnelSyncAccumMs += simDelta;
       this.advanceSimulation(deltaGameHours);
+    }
+
+    if (
+      !this.inBattle &&
+      !this.economySystem.state.bankrupt &&
+      !this.enemyAISystem.state.missionCleared &&
+      !isPaused
+    ) {
+      this.updateSuddenEvents(delta, simDelta * speedMult);
     }
 
     this.hudSyncAccumMs += delta;
@@ -2409,10 +2436,10 @@ export class BaseScene extends Phaser.Scene {
     }
 
     if (!this.inBattle && !isPaused) {
-      this.simTimeMs += delta;
+      this.simTimeMs += simDelta;
       this.updateOnboardingWorldHighlight(this.simTimeMs);
       this.battleAuraGraphics.clear();
-      this.updateActiveLaserBeams(delta);
+      this.updateActiveLaserBeams(simDelta);
       const underAlert =
         this.liveBattleActive ||
         this.undergroundInvasionActive ||
@@ -2421,45 +2448,45 @@ export class BaseScene extends Phaser.Scene {
         this.undergroundReinforceDeferred ||
         this.undergroundPostVictoryWavePending;
       if (this.visualEffectsEnabled) {
-        this.roomMicroMotion.update(delta, this.simTimeMs, this.roomParticlePool, underAlert);
-        this.roomLighting?.update(delta);
+        this.roomMicroMotion.update(simDelta, this.simTimeMs, this.roomParticlePool, underAlert);
+        this.roomLighting?.update(simDelta);
       }
-      this.roomParticlePool.update(delta);
+      this.roomParticlePool.update(simDelta);
 
       if (underAlert) {
-        this.updateUndergroundInvasion(delta);
+        this.updateUndergroundInvasion(simDelta);
       }
-      this.updateInvasionAlarmPresentation(delta);
+      this.updateInvasionAlarmPresentation(simDelta);
       if (
         this.undergroundInvasionActive ||
         this.undergroundInvaderUnits.length > 0 ||
         this.qualityProfile.ambientStaffIntervalMs <= 0
       ) {
         this.ambientStaffUpdateAccumMs = 0;
-        this.updateAmbientStaff(delta);
+        this.updateAmbientStaff(simDelta);
       } else {
-        this.ambientStaffUpdateAccumMs += delta;
+        this.ambientStaffUpdateAccumMs += simDelta;
         if (this.ambientStaffUpdateAccumMs >= this.qualityProfile.ambientStaffIntervalMs) {
           const staffStep = Math.min(this.ambientStaffUpdateAccumMs, 200);
           this.ambientStaffUpdateAccumMs = 0;
           this.updateAmbientStaff(staffStep);
         }
       }
-      this.updateWolverineLife(delta);
-      this.updateBaseMascot(delta);
+      this.updateWolverineLife(simDelta);
+      this.updateBaseMascot(simDelta);
       if (this.liveBattleActive) {
-        this.updateLiveSurfaceBattle(delta);
+        this.updateLiveSurfaceBattle(simDelta);
       } else if (this.undergroundInvasionActive || this.undergroundInvaderUnits.length > 0) {
-        this.hpBarRedrawAccumMs += delta;
+        this.hpBarRedrawAccumMs += simDelta;
         if (this.hpBarRedrawAccumMs >= HP_BAR_REDRAW_INTERVAL_MS) {
           this.hpBarRedrawAccumMs = 0;
           this.renderLiveBattleHpBars();
         }
       }
-      this.updateDyingUnits(delta);
-      this.battleParticlePool.update(delta);
+      this.updateDyingUnits(simDelta);
+      this.battleParticlePool.update(simDelta);
       this.weatherOverlay?.update(
-        delta,
+        simDelta,
         this.mapOriginX,
         this.mapOriginY,
         this.getSurfaceGroundY(),
@@ -3877,6 +3904,10 @@ export class BaseScene extends Phaser.Scene {
     }
     this.lastDynamicEventId = extData.lastDynamicEventId ?? null;
     this.pendingDynamicEvent = null;
+    this.suddenEventSystem.reset();
+    this.pendingInvasionWaveData = null;
+    this.assignedRepairEngineer = null;
+    this.game.events.emit('suddenEvent:clear');
     this.nextWaveHpMult = 1;
     this.nextWaveAtkMult = 1;
     const loadoutData = data as SaveDataV1WithLoadout;
@@ -5908,11 +5939,18 @@ export class BaseScene extends Phaser.Scene {
       return;
     }
 
+    if (this.pendingInvasionWaveData === null && this.scene.isActive('UIScene')) {
+      this.startPreInvasionWarning(false);
+      return;
+    }
+
     const turretPower = this.facilitySystem.getTotalTurretPower();
-    const wave = this.enemyAISystem.buildNextIncomingWave(turretPower, {
-      wavesCleared: this.wavesCleared,
-      day: Math.floor(this.gameHours / 24) + 1,
-    });
+    const wave =
+      this.pendingInvasionWaveData ??
+      this.enemyAISystem.buildNextIncomingWave(turretPower, {
+        wavesCleared: this.wavesCleared,
+        day: Math.floor(this.gameHours / 24) + 1,
+      });
     const promptPayload = this.buildDeployPromptPayload(wave, squad);
 
     if (!this.scene.isActive('UIScene')) {
@@ -6892,6 +6930,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.on('time:skipDay', this.onSkipDay);
     this.game.events.on('difficulty:select', this.onSelectDifficulty);
     this.game.events.on('event:resolve', this.onResolveDynamicEvent);
+    this.game.events.on('suddenEvent:action', this.onSuddenEventAction);
     this.game.events.on('economy:buildFarm', this.onBuildFarm);
     this.game.events.on('economy:cycleFood', this.onCycleFood);
     this.game.events.on('facility:buildSurface', this.onBuildSurface);
@@ -6974,6 +7013,7 @@ export class BaseScene extends Phaser.Scene {
     this.game.events.off('time:skipDay', this.onSkipDay);
     this.game.events.off('difficulty:select', this.onSelectDifficulty);
     this.game.events.off('event:resolve', this.onResolveDynamicEvent);
+    this.game.events.off('suddenEvent:action', this.onSuddenEventAction);
     this.game.events.off('economy:buildFarm', this.onBuildFarm);
     this.game.events.off('economy:cycleFood', this.onCycleFood);
     this.game.events.off('facility:buildSurface', this.onBuildSurface);
@@ -9213,6 +9253,10 @@ export class BaseScene extends Phaser.Scene {
               ov.setOrigin(0.5, 0.5);
               this.roomVisualLayer.add(ov);
             }
+          } else if (room.status === 'faulty') {
+            const ov = this.add.image(pos.x, pos.y, 'room-damaged');
+            ov.setOrigin(0.5, 0.5);
+            this.roomVisualLayer.add(ov);
           } else if (room.hp < room.maxHp) {
             const ov = this.add.image(pos.x, pos.y, 'room-damaged');
             ov.setOrigin(0.5, 0.5);
@@ -9238,6 +9282,10 @@ export class BaseScene extends Phaser.Scene {
       } else if (room.status === 'unpowered') {
         badge = `${badge}[停電]`;
         color = PALETTE.CRIMSON_RED;
+        isAlertState = true;
+      } else if (room.status === 'faulty') {
+        badge = `${badge}[故障停工]`;
+        color = PALETTE.AMBER_ORANGE;
         isAlertState = true;
       } else if (room.hp < room.maxHp) {
         badge = `${badge} ${room.hp}%`;
@@ -12326,6 +12374,15 @@ export class BaseScene extends Phaser.Scene {
         }
       }
 
+      // 批27：指派維修工程師專程前往故障房間並進行修復倒數
+      const activeFault = this.suddenEventSystem.getFacilityFault();
+      if (activeFault && agent === this.assignedRepairEngineer) {
+        if (this.stepAssignedRepairEngineer(agent, activeFault, delta, dt, floorY, tw, ox, inView)) {
+          agent.offscreenAccumMs = 0;
+          continue;
+        }
+      }
+
       // 離屏人員：受每幀更新上限節流，僅維持基礎走廊位移，略過所有細部動畫與表情運算
       if (!inView) {
         if (offscreenUpdated >= offscreenBudget) {
@@ -13572,6 +13629,8 @@ export class BaseScene extends Phaser.Scene {
     this.liveJet = null;
     this.liveHeroMech = null;
     this.turretFireCooldowns = this.facilitySystem.turrets.map(() => 250);
+    this.pendingInvasionWaveData = null;
+    this.suddenEventSystem.clearPendingInvasion();
     this.liveBattleActive = true;
     this.liveWaveIsMidBoss = false;
     this.liveWaveIsCounterattack = false;
@@ -13978,6 +14037,8 @@ export class BaseScene extends Phaser.Scene {
     this.liveJet = null;
     this.liveHeroMech = null;
     this.turretFireCooldowns = this.facilitySystem.turrets.map(() => 250);
+    this.pendingInvasionWaveData = null;
+    this.suddenEventSystem.clearPendingInvasion();
     this.liveBattleActive = true;
     this.battleSessionId += 1;
     this.liveWaveIsMidBoss = wave.isMidBossDirect;
@@ -24003,6 +24064,7 @@ export class BaseScene extends Phaser.Scene {
 
   private describeRoomStatus(room: RoomInstance): string {
     if (room.status === 'constructing') return `建造中（剩 ${room.remainingBuildHours.toFixed(1)}h）`;
+    if (room.status === 'faulty') return '故障停工（待工程師維修）';
     if (room.status === 'unpowered') return '停運（斷動力）';
     return '運作中';
   }
@@ -24505,6 +24567,466 @@ export class BaseScene extends Phaser.Scene {
 
   private devModeActive = false;
 
+  // ============================================================================
+  // 批27：突發事件系統（非暫停 0.25x 降速、排隊、四項 must-have 事件）
+  // ============================================================================
+
+  private presentSuddenEventModal(payload: SuddenEventModalPayload): void {
+    audioSystem.playSfx(payload.severity === 'crisis' ? 'alarm' : 'alert');
+    this.lastMessage = `⚠ 突發事件：【${payload.title}】`;
+    this.game.events.emit('suddenEvent:show', payload);
+    this.emitHudState();
+  }
+
+  private summarizeWaveEnemies(
+    wave: ReturnType<EnemyAISystem['buildNextIncomingWave']>
+  ): string {
+    let giants = 0;
+    let bosses = 0;
+    let infantry = 0;
+    for (let i = 0; i < wave.enemies.length; i += 1) {
+      const e = wave.enemies[i]!;
+      if (e.size === 'giant') giants += 1;
+      else if (e.name.includes('Boss') || e.name.includes('隊長')) bosses += 1;
+      else infantry += 1;
+    }
+    const parts: string[] = [];
+    if (bosses > 0) parts.push(`頭目／幹部×${bosses}`);
+    if (giants > 0) parts.push(`巨大兵器×${giants}`);
+    if (infantry > 0) parts.push(`敵軍部隊×${infantry}`);
+    return parts.length > 0 ? parts.join('、') : `敵軍×${wave.enemies.length}`;
+  }
+
+  private startPreInvasionWarning(triggeredFromDev: boolean): SuddenEventModalPayload {
+    const turretPower = this.facilitySystem.getTotalTurretPower();
+    const wave = this.enemyAISystem.buildNextIncomingWave(turretPower, {
+      wavesCleared: this.wavesCleared,
+      day: Math.floor(this.gameHours / 24) + 1,
+    });
+    this.pendingInvasionWaveData = wave;
+    const res = this.suddenEventSystem.triggerInvasionWarning({
+      direction: '東側地面防線',
+      enemyCount: wave.enemies.length,
+      enemySummary: this.summarizeWaveEnemies(wave),
+      waveLabel: wave.label,
+      simTimeMs: this.simTimeMs,
+      triggeredFromDev,
+    });
+    if (res.shownImmediately) {
+      this.presentSuddenEventModal(res.payload);
+    }
+    return res.payload;
+  }
+
+  private launchPendingInvasionWave(): void {
+    if (this.inBattle || this.liveBattleActive || this.economySystem.state.bankrupt) {
+      this.pendingInvasionWaveData = null;
+      return;
+    }
+    const wave =
+      this.pendingInvasionWaveData ??
+      this.enemyAISystem.buildNextIncomingWave(this.facilitySystem.getTotalTurretPower(), {
+        wavesCleared: this.wavesCleared,
+        day: Math.floor(this.gameHours / 24) + 1,
+      });
+    this.pendingInvasionWaveData = null;
+    this.pendingDeployWave = null;
+    const squad = this.personnelSystem.getSquadMembers();
+    const promptPayload = this.buildDeployPromptPayload(wave, squad);
+    this.lastMessage = `🚨 預警倒數結束！【${wave.label}】已抵達地面防線並發動入侵！`;
+    this.startLiveSurfaceWave(wave, squad, promptPayload.initialSelection);
+    this.emitHudState();
+  }
+
+  private dispatchEngineerToFaultyRoom(): boolean {
+    const fault = this.suddenEventSystem.getFacilityFault();
+    if (!fault) return false;
+
+    const targetPos = crossTileToWorld(fault.tx, fault.ty, this.mapOriginX, this.mapOriginY);
+    this.focusCameraSmooth(targetPos.x, targetPos.y, 1.05, 'none', 450);
+
+    // 優先從現有人員清單找工程師；若暫無視覺工程師則找其他在場員工協助
+    let chosen: AmbientStaffAgent | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    const pickFrom = (predicate: (a: AmbientStaffAgent) => boolean): void => {
+      for (let i = 0; i < this.ambientStaff.length; i += 1) {
+        const ag = this.ambientStaff[i]!;
+        if (!ag.sprite.visible || ag.hp <= 0 || !predicate(ag)) continue;
+        const dist =
+          Math.abs(ag.sprite.x - targetPos.x) + Math.abs(ag.ty - fault.ty) * 240;
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = ag;
+        }
+      }
+    };
+    pickFrom((a) => a.hiringRole === 'engineer' || a.roleKey === 'engineer');
+    if (!chosen) {
+      pickFrom(() => true);
+    }
+
+    if (!chosen) {
+      this.lastMessage = `⚠ 目前基地暫無可派遣嘅工程師，請先到管理介面聘用工程師維修【${fault.roomName}】！`;
+      this.game.events.emit('ui:openTab', 'manage');
+      this.emitHudState();
+      return false;
+    }
+
+    const engineer: AmbientStaffAgent = chosen;
+    this.assignedRepairEngineer = engineer;
+    this.suddenEventSystem.markEngineerDispatched();
+    engineer.pauseMs = 0;
+    if (engineer.ty !== fault.ty) {
+      this.assignStaffCrossFloorGoal(engineer, fault.tx, fault.ty);
+    }
+    this.lastMessage = `🔧 已派遣工程師前往 (${fault.tx}, ${fault.ty}) 搶修【${fault.roomName}】！`;
+    this.emitHudState();
+    return true;
+  }
+
+  private stepAssignedRepairEngineer(
+    agent: AmbientStaffAgent,
+    fault: FacilityFaultState,
+    delta: number,
+    dt: number,
+    floorY: number,
+    tw: number,
+    ox: number,
+    inView: boolean
+  ): boolean {
+    const targetX = ox + fault.tx * tw + tw * 0.5;
+    if (agent.ty !== fault.ty) {
+      if (agent.elevatorPlan.state === 'none') {
+        const planned = this.assignStaffCrossFloorGoal(agent, fault.tx, fault.ty);
+        if (!planned) {
+          // 若該層暫無樓梯／電梯連通，讓工程師保持原本移動避免卡死
+          return false;
+        }
+      }
+      return false;
+    }
+
+    const dx = targetX - agent.sprite.x;
+    if (Math.abs(dx) <= 28) {
+      if (!fault.engineerArrived) {
+        this.suddenEventSystem.markEngineerArrived();
+        this.lastMessage = `🔧 工程師已抵達【${fault.roomName}】，開始搶修倒數（${Math.ceil(fault.repairRemainingMs / 1000)} 秒）！`;
+        this.emitHudState();
+      }
+      this.applyStaffProceduralVisual(agent, delta, floorY, 'work', 0, inView);
+      return true;
+    }
+
+    const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
+    agent.dir = moveDir;
+    const stepSpeed = agent.speed * 1.25;
+    const nextX = agent.sprite.x + moveDir * stepSpeed * dt;
+    const nextTx = Math.floor((nextX + moveDir * 10 - ox) / tw);
+    if (this.mapSystem.canWalkOn(nextTx, agent.ty)) {
+      agent.sprite.x = nextX;
+      agent.shadow.x = nextX;
+      this.applyStaffProceduralVisual(agent, delta, floorY, 'walk', moveDir, inView);
+      return true;
+    }
+    return false;
+  }
+
+  private retreatHeroFromLiveBattle(heroId: string): boolean {
+    const def = this.liveDefenders.find((d) => d.id === heroId && d.hp > 0 && !d.fusedHidden);
+    if (!def) {
+      this.lastMessage = '該英雄目前已不在前線或已完成撤退。';
+      this.emitHudState();
+      return false;
+    }
+    const rosterUnit = this.personnelSystem.roster.find((u) => u.id === def.id);
+    if (rosterUnit) {
+      rosterUnit.hp = Math.max(1, Math.min(rosterUnit.maxHp, Math.round(def.hp)));
+    }
+    def.hp = 0;
+    def.fusedHidden = true;
+    def.sprite.setVisible(false);
+    def.sprite.setActive(false);
+    def.shadow.setVisible(false);
+    audioSystem.playSfx('click');
+    this.lastMessage = `🏃 【${def.name}】已緊急撤退返回基地療傷（保留剩餘血量）！`;
+    this.emitHudState();
+    return true;
+  }
+
+  private updateSuddenEvents(realDeltaMs: number, gameTimeDeltaMs: number): void {
+    const timerRes = this.suddenEventSystem.advanceTimers(gameTimeDeltaMs);
+    if (timerRes.invasionReadyToLaunch) {
+      this.launchPendingInvasionWave();
+    }
+    if (timerRes.repairedRoomId !== null) {
+      const repaired = this.roomSystem.clearRoomFault(timerRes.repairedRoomId, this.mapSystem);
+      this.assignedRepairEngineer = null;
+      this.rebuildRoomVisuals();
+      audioSystem.playSfx('build');
+      const roomName = repaired ? ALL_ROOMS[repaired.type].name : '設施';
+      this.lastMessage = `✅ 工程師已完成維修！【${roomName}】已恢復正常運作！`;
+      this.emitHudState();
+    }
+
+    // 250ms 節流檢查，避免每幀全掃熱路徑
+    let hasPowerSource = false;
+    let poweredRooms = 0;
+    let unpoweredRooms = 0;
+    let granaryCount = 0;
+    const faultCandidates: Array<{ id: number; type: string; name: string; tx: number; ty: number }> = [];
+    for (let i = 0; i < this.roomSystem.rooms.length; i += 1) {
+      const r = this.roomSystem.rooms[i]!;
+      if (r.status === 'constructing') continue;
+      if ((r.type === 'power' || r.type === 'aux_power') && r.status !== 'faulty') {
+        if (r.type === 'power') hasPowerSource = true;
+      }
+      if (r.status === 'operational') {
+        poweredRooms += 1;
+        if (r.type === 'granary') granaryCount += 1;
+        if (r.type !== 'command') {
+          faultCandidates.push({
+            id: r.id,
+            type: r.type,
+            name: ALL_ROOMS[r.type].name,
+            tx: r.tx,
+            ty: r.ty,
+          });
+        }
+      } else if (r.status === 'unpowered') {
+        unpoweredRooms += 1;
+      }
+    }
+
+    const totalPowerCheckRooms = poweredRooms + unpoweredRooms;
+    const powerRatio = !hasPowerSource
+      ? 0
+      : totalPowerCheckRooms > 0
+        ? poweredRooms / totalPowerCheckRooms
+        : 1;
+    const powerLabel = hasPowerSource
+      ? `供電房間 ${poweredRooms}/${Math.max(1, totalPowerCheckRooms)}`
+      : '未有運作中動力室';
+
+    const foodMax = Math.min(ECONOMY_LIMITS.MAX_FOOD, 500 + granaryCount * 500);
+    const foodCurrent = this.economySystem.state.food;
+    const foodRatio = foodMax > 0 ? Math.min(1, Math.max(0, foodCurrent / foodMax)) : 1;
+
+    const inCombat = this.liveBattleActive || this.undergroundInvasionActive;
+    const battleHeroes: Array<{ id: string; name: string; hp: number; maxHp: number; retreated?: boolean }> = [];
+    if (this.liveBattleActive) {
+      for (let i = 0; i < this.liveDefenders.length; i += 1) {
+        const d = this.liveDefenders[i]!;
+        if (d.fusedHidden || d.vehicleSpec) continue;
+        battleHeroes.push({
+          id: d.id,
+          name: d.name,
+          hp: d.hp,
+          maxHp: d.maxHp,
+          retreated: d.fusedHidden,
+        });
+      }
+    }
+
+    const checkRes = this.suddenEventSystem.tickThrottledChecks(realDeltaMs, {
+      simTimeMs: this.simTimeMs,
+      gameHours: this.gameHours,
+      inCombat,
+      battleSessionId: this.battleSessionId,
+      powerRatio,
+      powerLabel,
+      foodRatio,
+      foodCurrent,
+      foodMax,
+      battleHeroes,
+      faultCandidateRooms: faultCandidates,
+      rng: this.rng,
+    });
+
+    if (checkRes.faultedRoomId !== null) {
+      this.roomSystem.setRoomFaulty(checkRes.faultedRoomId, this.mapSystem);
+      this.rebuildRoomVisuals();
+    }
+    if (checkRes.newlyShownModal) {
+      this.presentSuddenEventModal(checkRes.newlyShownModal);
+    }
+  }
+
+  private readonly onSuddenEventAction = (payload: {
+    uid: string;
+    actionId: SuddenEventActionId;
+    actionPayload?: Record<string, unknown>;
+  }): void => {
+    const { dismissed, nextModal } = this.suddenEventSystem.dismissActiveModal(payload.uid);
+    if (!dismissed) return;
+
+    if (payload.actionId === 'open_defense') {
+      if (this.pendingInvasionWaveData && !this.liveBattleActive && !this.inBattle) {
+        const squad = this.personnelSystem.getSquadMembers();
+        const promptPayload = this.buildDeployPromptPayload(this.pendingInvasionWaveData, squad);
+        this.pendingDeployWave = { wave: this.pendingInvasionWaveData, squad };
+        this.game.events.emit('deploy:prompt', promptPayload);
+      } else {
+        this.game.events.emit('ui:openTab', 'strategy');
+      }
+    } else if (payload.actionId === 'open_build') {
+      const targetTab =
+        payload.actionPayload?.tab === 'surface' ? 'surface' : 'build';
+      this.game.events.emit('ui:openTab', targetTab);
+    } else if (payload.actionId === 'dispatch_engineer') {
+      this.dispatchEngineerToFaultyRoom();
+    } else if (payload.actionId === 'retreat_hero') {
+      const heroId = String(payload.actionPayload?.heroId ?? '');
+      if (heroId) {
+        this.retreatHeroFromLiveBattle(heroId);
+      }
+    }
+
+    if (nextModal) {
+      this.presentSuddenEventModal(nextModal);
+    } else {
+      this.game.events.emit('suddenEvent:hide');
+    }
+    this.emitHudState();
+  };
+
+  private triggerDevSuddenEvent(rawType: string): Record<string, unknown> {
+    const type = normalizeSuddenEventType(rawType);
+    if (!type) {
+      return {
+        ok: false,
+        reason: `未知事件類型: ${rawType}（可用: invasion_warning | resource_crisis | facility_fault | hero_injured）`,
+      };
+    }
+
+    if (type === 'invasion_warning') {
+      const modal = this.startPreInvasionWarning(true);
+      return {
+        ok: true,
+        type,
+        uid: modal.uid,
+        telemetry: this.suddenEventSystem.getTelemetry(),
+      };
+    }
+
+    if (type === 'resource_crisis') {
+      const isPower = rawType.trim().toLowerCase() === 'power';
+      const evt = this.suddenEventSystem.buildResourceCrisisEvent({
+        kind: isPower ? 'power' : 'food',
+        ratio: 0.12,
+        detailLabel: isPower ? '供電房間 1/6（<20%）' : '60t / 500t（<20%）',
+        simTimeMs: this.simTimeMs,
+      });
+      const res = this.suddenEventSystem.enqueueEvent(evt);
+      if (res.shownImmediately) {
+        this.presentSuddenEventModal(res.payload);
+      }
+      return {
+        ok: true,
+        type,
+        uid: res.payload.uid,
+        queued: res.queued,
+        telemetry: this.suddenEventSystem.getTelemetry(),
+      };
+    }
+
+    if (type === 'facility_fault') {
+      const existing = this.suddenEventSystem.getFacilityFault();
+      if (existing) {
+        this.roomSystem.clearRoomFault(existing.roomId, this.mapSystem);
+        this.suddenEventSystem.clearFacilityFault();
+        this.assignedRepairEngineer = null;
+      }
+      const target =
+        this.roomSystem.rooms.find((r) => r.status === 'operational' && r.type !== 'command') ??
+        this.roomSystem.rooms.find((r) => r.status === 'operational') ??
+        null;
+      if (!target) {
+        return { ok: false, reason: '目前沒有已建成且運作中嘅房間可供故障測試' };
+      }
+      this.roomSystem.setRoomFaulty(target.id, this.mapSystem);
+      this.rebuildRoomVisuals();
+      const res = this.suddenEventSystem.triggerFacilityFault(
+        {
+          id: target.id,
+          type: target.type,
+          name: ALL_ROOMS[target.type].name,
+          tx: target.tx,
+          ty: target.ty,
+        },
+        this.simTimeMs
+      );
+      if (res.shownImmediately) {
+        this.presentSuddenEventModal(res.payload);
+      }
+      return {
+        ok: true,
+        type,
+        uid: res.payload.uid,
+        roomId: target.id,
+        roomType: target.type,
+        queued: res.queued,
+        telemetry: this.suddenEventSystem.getTelemetry(),
+      };
+    }
+
+    // hero_injured
+    const liveDef = this.liveDefenders.find((d) => d.hp > 0 && !d.fusedHidden && !d.vehicleSpec);
+    if (liveDef) {
+      liveDef.hp = Math.max(1, Math.floor(liveDef.maxHp * 0.22));
+      const res = this.suddenEventSystem.enqueueEvent(
+        this.suddenEventSystem.buildHeroInjuredEvent({
+          heroId: liveDef.id,
+          heroName: liveDef.name,
+          hp: Math.round(liveDef.hp),
+          maxHp: Math.round(liveDef.maxHp),
+          simTimeMs: this.simTimeMs,
+        })
+      );
+      if (res.shownImmediately) {
+        this.presentSuddenEventModal(res.payload);
+      }
+      return {
+        ok: true,
+        type,
+        uid: res.payload.uid,
+        inBattle: true,
+        heroId: liveDef.id,
+        heroName: liveDef.name,
+        queued: res.queued,
+        telemetry: this.suddenEventSystem.getTelemetry(),
+      };
+    }
+
+    const rosterHero =
+      this.personnelSystem.getActiveRoster().find((u) => u.category === 'hero') ?? null;
+    const heroId = rosterHero?.id ?? 'hero_h01';
+    const heroName = rosterHero?.name ?? '鋼爪浪人・狼牙';
+    const maxHp = rosterHero?.maxHp ?? 180;
+    const hp = Math.max(1, Math.floor(maxHp * 0.22));
+    const res = this.suddenEventSystem.enqueueEvent(
+      this.suddenEventSystem.buildHeroInjuredEvent({
+        heroId,
+        heroName,
+        hp,
+        maxHp,
+        simTimeMs: this.simTimeMs,
+      })
+    );
+    if (res.shownImmediately) {
+      this.presentSuddenEventModal(res.payload);
+    }
+    return {
+      ok: true,
+      type,
+      uid: res.payload.uid,
+      inBattle: false,
+      heroId,
+      heroName,
+      queued: res.queued,
+      telemetry: this.suddenEventSystem.getTelemetry(),
+    };
+  }
+
   /** dev mode 資源回填上限（無限資金）；正常模式完全唔行呢段 */
   private refillDevResources(): void {
     const s = this.economySystem.state;
@@ -24536,13 +25058,18 @@ export class BaseScene extends Phaser.Scene {
       food: this.economySystem.state.food,
       ammo: this.economySystem.state.ammo,
       goods: this.economySystem.state.goods,
+      gameHours: this.gameHours,
+      simTimeMs: this.simTimeMs,
+      liveBattleActive: this.liveBattleActive,
       roomCount: this.roomSystem.rooms.length,
       rooms: this.roomSystem.rooms.map((r) => ({
+        id: r.id,
         type: r.type,
         tx: r.tx,
         ty: r.ty,
         status: r.status,
       })),
+      suddenEvents: this.suddenEventSystem.getTelemetry(),
     });
     const hook: DevModeHook = {
       state: devState,
@@ -24600,6 +25127,15 @@ export class BaseScene extends Phaser.Scene {
           status: res.affectedRoom?.status ?? null,
           ...devState(),
         };
+      },
+      triggerEvent: (type: string): Record<string, unknown> => {
+        return this.triggerDevSuddenEvent(type);
+      },
+      dismissEvent: (): Record<string, unknown> => {
+        const active = this.suddenEventSystem.getActiveModal();
+        if (!active) return { ok: false, reason: '目前沒有開啟中嘅突發事件彈窗' };
+        this.onSuddenEventAction({ uid: active.uid, actionId: 'dismiss' });
+        return { ok: true, dismissedUid: active.uid, ...devState() };
       },
     };
     window.__SECRET_BASE_DEV__ = hook;
